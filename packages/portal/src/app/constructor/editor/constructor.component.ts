@@ -220,6 +220,13 @@ const MAX_ZOOM = 2;
  *  hand and trackpad jitter would otherwise swallow node clicks. */
 const DRAG_THRESHOLD_PX = 4;
 
+/** Step Configuration panel width: default, floor, and the room kept for the rest. */
+const CONFIG_WIDTH_KEY = "pp.constructor.configWidth";
+const CONFIG_WIDTH_DEFAULT = 340;
+const CONFIG_WIDTH_MIN = 300;
+const PALETTE_WIDTH = 240; // matches .layout's first grid column
+const CANVAS_MIN_WIDTH = 320;
+
 /** A node in a starter flow: a catalog step + config overrides (may carry
  * `${ref.…}` references to earlier nodes in the same flow, rewritten on insert). */
 interface FlowStep {
@@ -398,6 +405,74 @@ export class ConstructorComponent implements OnInit {
   @HostListener("window:beforeunload", ["$event"])
   onBeforeUnload(event: BeforeUnloadEvent): void {
     if (this.dirty()) event.preventDefault();
+  }
+
+  // ---- Resizable configuration panel ----
+  /** Width of the right-hand Step Configuration panel, in px; kept per browser. */
+  readonly configWidth = signal(this.loadConfigWidth());
+  readonly configResizing = signal(false);
+  private configResize: { startX: number; startW: number } | null = null;
+
+  private loadConfigWidth(): number {
+    const saved = Number(localStorage.getItem(CONFIG_WIDTH_KEY));
+    return this.clampConfigWidth(saved || CONFIG_WIDTH_DEFAULT);
+  }
+
+  /** Between the minimum and what leaves the palette plus a usable canvas. */
+  private clampConfigWidth(w: number): number {
+    const room = window.innerWidth - PALETTE_WIDTH - CANVAS_MIN_WIDTH;
+    const max = Math.max(CONFIG_WIDTH_MIN, room);
+    return Math.round(Math.min(Math.max(w, CONFIG_WIDTH_MIN), max));
+  }
+
+  private setConfigWidth(w: number): void {
+    const next = this.clampConfigWidth(w);
+    this.configWidth.set(next);
+    localStorage.setItem(CONFIG_WIDTH_KEY, String(next));
+  }
+
+  onConfigResizeStart(event: PointerEvent): void {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    (event.target as HTMLElement).setPointerCapture(event.pointerId);
+    this.configResize = { startX: event.clientX, startW: this.configWidth() };
+    this.configResizing.set(true);
+  }
+
+  onConfigResizeMove(event: PointerEvent): void {
+    const r = this.configResize;
+    if (!r) return;
+    // The panel is on the right: dragging left makes it wider.
+    this.configWidth.set(
+      this.clampConfigWidth(r.startW + (r.startX - event.clientX)),
+    );
+  }
+
+  onConfigResizeEnd(): void {
+    if (!this.configResize) return;
+    this.configResize = null;
+    this.configResizing.set(false);
+    this.setConfigWidth(this.configWidth());
+  }
+
+  onConfigResizeKey(event: KeyboardEvent): void {
+    const step = event.shiftKey ? 80 : 20;
+    if (event.key === "ArrowLeft") this.setConfigWidth(this.configWidth() + step);
+    else if (event.key === "ArrowRight")
+      this.setConfigWidth(this.configWidth() - step);
+    else if (event.key === "Home") this.setConfigWidth(CONFIG_WIDTH_DEFAULT);
+    else return;
+    event.preventDefault();
+  }
+
+  resetConfigWidth(): void {
+    this.setConfigWidth(CONFIG_WIDTH_DEFAULT);
+  }
+
+  @HostListener("window:resize")
+  onWindowResize(): void {
+    this.configWidth.set(this.clampConfigWidth(this.configWidth()));
   }
 
   @ViewChild("payloadArea")

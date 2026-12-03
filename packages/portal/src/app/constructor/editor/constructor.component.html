@@ -213,7 +213,11 @@
     </div>
   }
 
-  <div class="layout">
+  <div
+    class="layout"
+    [class.layout--resizing]="configResizing()"
+    [style.grid-template-columns]="'240px 1fr ' + configWidth() + 'px'"
+  >
     <!-- Step palette -->
     <aside class="palette">
       <div class="palette__title">
@@ -623,6 +627,25 @@
         </div>
       }
     </main>
+
+    <!-- Config panel resize handle: drag, arrow keys, double-click resets -->
+    <div
+      class="config-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Resize configuration panel"
+      [attr.aria-valuenow]="configWidth()"
+      tabindex="0"
+      title="Drag to resize · double-click to reset"
+      [style.right.px]="configWidth()"
+      (pointerdown)="onConfigResizeStart($event)"
+      (pointermove)="onConfigResizeMove($event)"
+      (pointerup)="onConfigResizeEnd()"
+      (pointercancel)="onConfigResizeEnd()"
+      (lostpointercapture)="onConfigResizeEnd()"
+      (dblclick)="resetConfigWidth()"
+      (keydown)="onConfigResizeKey($event)"
+    ></div>
 
     <!-- Config panel -->
     <aside class="config">

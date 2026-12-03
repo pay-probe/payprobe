@@ -147,10 +147,56 @@
 
 /* ---- Layout ---- */
 .layout {
+  position: relative; // anchors .config-resizer
   display: grid;
+  // The third column is set from configWidth() in the template.
   grid-template-columns: 240px 1fr 340px;
   flex: 1;
   min-height: 0;
+
+  // While dragging the panel edge: no text selection, resize cursor everywhere.
+  &--resizing {
+    user-select: none;
+    cursor: col-resize;
+  }
+
+  // Grid children must be allowed to shrink below their content width.
+  > * {
+    min-width: 0;
+  }
+}
+
+/* Drag handle on the left edge of the configuration panel. */
+.config-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 8px;
+  margin-right: -4px; // centred on the panel border
+  z-index: 5;
+  cursor: col-resize;
+  touch-action: none;
+
+  &::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 3px;
+    width: 2px;
+    background: transparent;
+    transition: background 0.15s;
+  }
+
+  &:hover::after,
+  &:focus-visible::after,
+  .layout--resizing &::after {
+    background: var(--brand);
+  }
+
+  &:focus-visible {
+    outline: none;
+  }
 }
 
 /* ---- Palette ---- */
