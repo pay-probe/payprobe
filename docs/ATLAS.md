@@ -572,7 +572,12 @@ break / ignore, `error` ports, handled failures may pass; Accepted 2026-11-12), 
 2026-12-02, phases 0 to 6 built 2026-12-02/03; no broker in the stack; Kafka
 participants claim `(cluster, topic, group_id)`; guide in `docs/adapters/kafka.md`), 0016 Avro on Kafka with
 the team's Schema Registry, read only (Accepted 2026-12-03, phases 0 to 5 built the same day; no registry in
-the stack; section 2 of the Kafka guide). The finished build specs of the major
+the stack; section 2 of the Kafka guide), 0017 connection wizards in one shell
+(Accepted 2026-12-03: a type picker on "+ New connection", guided ISO 8583 /
+payShield / NATS / Kafka setup proven by a live check before saving the same
+connection the editor saves, and a read-only claim check that mirrors the
+network planner's port and subject rules for one draft; guide in
+`docs/adapters/connection-wizards.md`). The finished build specs of the major
 subsystems live in `docs/history/`, in the order they landed;
 `docs/history/PROGRESS.md` and `docs/history/project-review.md` capture the
 mid-project hardening pass. The

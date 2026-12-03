@@ -986,7 +986,7 @@ export class DocsComponent {
       title: "Configure a connection",
       icon: "send",
       route: "/connections",
-      desc: "Define a switch/HSM endpoint, then test it live.",
+      desc: "+ New connection: a guided setup for ISO 8583, payShield, NATS or Kafka, proven by a live check before it is saved.",
     },
     {
       title: "Author a starter flow",

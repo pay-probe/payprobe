@@ -1,4 +1,8 @@
-import { completionSpecs, replacePrefix } from "./code-completions.model";
+import {
+  completionSpecs,
+  refPrefix,
+  replacePrefix,
+} from "./code-completions.model";
 
 describe("code completions model", () => {
   const hints = {
@@ -41,5 +45,13 @@ describe("code completions model", () => {
       'context["step_001"].resp',
     );
     expect(replacePrefix("x = (")).toBe("");
+  });
+
+  it("finds the open ${... reference a JSON completion replaces", () => {
+    expect(refPrefix('"msgId": "${load_a')).toBe("${load_a");
+    expect(refPrefix('"msgId": "$')).toBe("$");
+    expect(refPrefix('"k": "${a.b[0].c')).toBe("${a.b[0].c");
+    expect(refPrefix('"msgId": "${uuid}"')).toBe("");
+    expect(refPrefix('"plain": "text')).toBe("");
   });
 });

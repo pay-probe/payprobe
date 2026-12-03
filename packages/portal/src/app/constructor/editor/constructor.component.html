@@ -2003,6 +2003,13 @@
                   → Connections.
                 }
               </small>
+              @if (unboundWithoutDefault(step)) {
+                <small class="field__error">
+                  No connection selected and no {{ step.target }} connection is
+                  marked default: the run would use the adapter's built-in
+                  address (for example 127.0.0.1). Pick a connection above.
+                </small>
+              }
             </label>
           }
 
@@ -2132,14 +2139,19 @@
                           (valueChange)="setParamObject(p, $event)"
                         />
                       } @else {
-                        <textarea
-                          class="mono param__control"
-                          rows="2"
-                          [placeholder]="p.placeholder || '{}'"
-                          [appRefAutocomplete]="allRefs()"
-                          [ngModel]="paramStr(p.name)"
-                          (ngModelChange)="setParam(p, $event)"
-                        ></textarea>
+                        <app-code-editor
+                          [value]="paramJson(p)"
+                          language="json"
+                          [height]="p.name === 'body' ? 260 : 120"
+                          [title]="step.id + ' · ' + (p.label || p.name)"
+                          [refs]="allRefs()"
+                          (valueChange)="setParamJson(p, $event)"
+                        ></app-code-editor>
+                        @if (p.placeholder && !paramStr(p.name)) {
+                          <small class="muted mono"
+                            >e.g. {{ p.placeholder }}</small
+                          >
+                        }
                       }
                     }
                     @default {

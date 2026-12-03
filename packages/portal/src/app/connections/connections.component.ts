@@ -11,7 +11,7 @@ import {
 } from "@angular/core";
 import { takeUntilDestroyed } from "@angular/core/rxjs-interop";
 import { FormsModule } from "@angular/forms";
-import { ActivatedRoute, RouterLink } from "@angular/router";
+import { ActivatedRoute } from "@angular/router";
 
 import { ThemeService } from "../shared/theme.service";
 import { UiService } from "../shared/ui.service";
@@ -23,6 +23,7 @@ import {
 } from "../shared/framing-editor.component";
 
 import {
+  AdapterImpl,
   Connection,
   HEALTH_CHECK_MODES,
   blankConnection,
@@ -59,6 +60,7 @@ import {
   ConnectionTestResult,
   ConnectionsService,
 } from "./connections.service";
+import { ConnectionTypePickerComponent } from "./wizard/type-picker.component";
 import { EnvironmentsService } from "../environments/environments.service";
 import { ScenarioApiService } from "../constructor/scenario-api.service";
 import { MessageFormat } from "../constructor/scenario.models";
@@ -79,7 +81,7 @@ import { PageHeaderComponent } from "../shared/ui/page-header.component";
     IconComponent,
     BadgeComponent,
     FramingEditorComponent,
-    RouterLink,
+    ConnectionTypePickerComponent,
   ],
   templateUrl: "./connections.component.html",
   changeDetection: ChangeDetectionStrategy.Eager,
@@ -104,7 +106,7 @@ export class ConnectionsComponent implements OnInit {
 
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
-  /** `?edit=<name>` (the Kafka wizard lands here after saving): opened once
+  /** `?edit=<name>` (a connection wizard lands here after saving): opened once
    *  the list has loaded, and never over a draft with unsaved changes. */
   private readonly pendingEdit = signal<string | null>(null);
 
@@ -917,8 +919,19 @@ export class ConnectionsComponent implements OnInit {
     this.testResult.set(null);
   }
 
-  newConnection(): void {
+  /** The "+ New connection" type picker (ADR-0017 decision 3). */
+  readonly pickerOpen = signal(false);
+
+  /** A blank draft in the full editor, for `adapter` (the picker's *Full
+   *  editor*); the port follows the adapter's default as on a switch. */
+  newConnection(adapter: AdapterImpl = "tcp"): void {
     const blank = blankConnection();
+    if (adapter !== "tcp") {
+      blank.adapter = adapter;
+      blank.port =
+        ({ nats: 4222, kafka: 9092 } as Record<string, number>)[adapter] ??
+        7000;
+    }
     this.draft.set(blank);
     this.initOverrideRows(blank);
     this.initExtraJson(blank);

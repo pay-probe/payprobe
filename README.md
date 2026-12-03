@@ -301,9 +301,10 @@ with trend lines, and resilience certificates at `/resilience`.
 | [Quick Start](docs/getting-started/quick-start.md) | Up and running in 10 minutes |
 | [Showcase network](docs/getting-started/showcase.md) | The full demo network, one command |
 | [ATLAS](docs/ATLAS.md) | Architecture with its reasoning + the honest roadmap |
-| [ADRs](docs/adr/) | Fleet, proxy tap, report gates, networks, insights, NATS, playground, proxy TLS, loop containers + failure routes, Kafka, Kafka Avro + Schema Registry |
+| [ADRs](docs/adr/) | Fleet, proxy tap, report gates, networks, insights, NATS, playground, proxy TLS, loop containers + failure routes, Kafka, Kafka Avro + Schema Registry, connection wizards |
 | [Architecture Overview](docs/architecture/overview.md) | How the system fits together |
 | [Writing an Adapter](docs/adapters/writing-an-adapter.md) | Add support for a new system |
+| [Connection wizards](docs/adapters/connection-wizards.md) | Guided setup for ISO 8583, payShield, NATS and Kafka connections, each proven by a live check; the read-only port / subject claim check |
 | [Testing a Kafka-based system](docs/adapters/kafka.md) | Kafka connection, Avro with a Schema Registry, request/reply, expect-event, responder, topic claim, admin page |
 | [Using the Code Step](docs/scenarios/code-step.md) | Custom Python/TypeScript nodes |
 | [Loops and failure routes](docs/scenarios/loops-and-failures.md) | Loop containers, error ports, On failure, handled failures (ADR-0014) |

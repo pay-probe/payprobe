@@ -27,6 +27,22 @@ export interface ConnectionTestResult {
   latency_ms: number;
   error: string | null;
   detail?: string;
+  /** What the health check did (TCP: mode, the frame sent, the reply;
+   *  payShield: the NC error code, LMK check value and firmware). */
+  health?: {
+    mode?: string | null;
+    healthy?: boolean;
+    error?: string | null;
+    sent?: { bytes: number; hex: string; source?: string } | null;
+    reply?: { bytes: number; hex: string };
+    elapsed_ms?: number;
+    error_code?: string;
+    lmk_check?: string;
+    firmware?: string;
+    detail?: string;
+  };
+  /** TCP only: the socket's journal, oldest first. */
+  wire?: WireEvent[];
   kafka?: {
     brokers: number;
     cluster_id?: string | null;
@@ -37,6 +53,16 @@ export interface ConnectionTestResult {
     /** codec avro only (ADR-0016): the registry and each topic's value subject. */
     registry?: KafkaRegistryResult;
   };
+}
+
+/** One open / tx / rx / close / error on a probed TCP socket, with the
+ *  first bytes as hex (`worker.adapters.tcp.WireJournal`). */
+export interface WireEvent {
+  t_ms: number;
+  dir: "open" | "tx" | "rx" | "close" | "error";
+  bytes: number;
+  hex: string;
+  note: string;
 }
 
 export interface KafkaRegistryResult {

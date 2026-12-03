@@ -14,8 +14,10 @@ images install it. The `avro` codec also needs `fastavro` (`>=1.9,<2`) and
 
 ## 1. Create the connection
 
-The quickest way is the **Kafka wizard** (Connections page, button *Kafka
-wizard*, or `/connections/kafka-wizard`):
+The quickest way is the **Kafka wizard** (Connections page, *+ New
+connection*, Kafka, *Guided setup*; or `/connections/new/kafka`; the old
+`/connections/kafka-wizard` redirects there). It shares its frame with the
+other connection wizards ([connection-wizards.md](connection-wizards.md)):
 
 1. **What PayProbe does**: *sends* (scenario steps and load runs produce,
    request, consume) or *answers* (a responder simulator or a participant flow
@@ -201,7 +203,19 @@ Avro on NATS.
 
 ## 3. Scenario steps
 
-The constructor's **Kafka (messaging)** target has three actions.
+The constructor's **Kafka (messaging)** target has three actions. Pick the
+connection in the step's **Connection** field (under *Action*). A step with
+no connection runs on the Kafka connection marked default; with no default
+either it dials the adapter's built-in `127.0.0.1:9092` and fails with
+`Unable to bootstrap from [('127.0.0.1', 9092, ...)]`. The editor warns
+under the field when that would happen.
+
+JSON parameters (*Message body*, *Headers*, *Match*) open in a JSON editor:
+drag the grip to resize, *Expand* for full screen, type `$` for references
+to earlier steps. A body that is valid JSON is stored as an object, also
+when its string values hold `${...}`, so a later step can address a field of
+what was sent: `${load_acct.request.payload.body.ASMS.msgId}`. Text that is
+not valid JSON (an unquoted `${vars.amount}`) is sent as written.
 
 | Action | What it does | Response fields |
 |---|---|---|

@@ -50,6 +50,11 @@ import {
   ParticipantsService,
 } from "../../participants/participants.service";
 import { FLOW_NODE_KINDS } from "../scenario.models";
+import {
+  draftMatches,
+  jsonParamText,
+  jsonParamValue,
+} from "./json-param.model";
 import { ScenarioApiService } from "../scenario-api.service";
 import {
   AUTO_GAP,
@@ -999,6 +1004,27 @@ export class ConstructorComponent implements OnInit {
     return typeof v === "object" ? JSON.stringify(v) : String(v);
   }
 
+  /** What a `json` param's editor shows: the user's own text while it still
+   *  describes the stored value (so typing is never re-indented under the
+   *  cursor), else the stored value indented. Keyed by step and param. */
+  private readonly jsonDrafts = new Map<string, string>();
+
+  paramJson(p: ParamSpec): string {
+    const step = this.selectedStep();
+    if (!step) return "";
+    const stored = this.payloadObj(step)[p.name];
+    const draft = this.jsonDrafts.get(`${step.id}\u0000${p.name}`);
+    if (draft !== undefined && draftMatches(draft, stored)) return draft;
+    return jsonParamText(stored);
+  }
+
+  setParamJson(p: ParamSpec, text: string): void {
+    const step = this.selectedStep();
+    if (!step) return;
+    this.jsonDrafts.set(`${step.id}\u0000${p.name}`, text);
+    this.setParam(p, text);
+  }
+
   /** Current value of a boolean param. */
   paramBool(name: string): boolean {
     return this.payloadObj(this.selectedStep())[name] === true;
@@ -1078,12 +1104,10 @@ export class ConstructorComponent implements OnInit {
       }
     } else if (p.type === "boolean") {
       value = raw === true || raw === "true";
-    } else if (p.type === "json" && !isRef) {
-      try {
-        value = JSON.parse(text);
-      } catch {
-        value = text;
-      }
+    } else if (p.type === "json") {
+      // parse even when it carries ${...}: a body whose string values hold
+      // references must stay an object, or later steps cannot address it
+      value = jsonParamValue(text);
     } else {
       value = raw;
     }
@@ -2526,7 +2550,13 @@ export class ConstructorComponent implements OnInit {
 
   /** Adapter steps whose target is TCP-backed can run against a saved
    * connection. Matches the registry keys wired to the universal TCP adapter. */
-  private static readonly TCP_TARGETS = new Set([
+  /** Step targets that show the Connection picker: every family
+   *  `targetFamily` maps, the broker families included (ADR-0006, ADR-0015).
+   *  A target missing here cannot be bound in the editor and silently runs
+   *  on the type's default connection, else the adapter's built-in address. */
+  private static readonly BINDABLE_TARGETS = new Set([
+    "nats",
+    "kafka",
     "tcp",
     "tcp_iso8583",
     "switch",
@@ -2544,7 +2574,7 @@ export class ConstructorComponent implements OnInit {
   canBindConnection(step: Step): boolean {
     return (
       (step.kind ?? "action") === "action" &&
-      ConstructorComponent.TCP_TARGETS.has(step.target)
+      ConstructorComponent.BINDABLE_TARGETS.has(step.target)
     );
   }
 
@@ -2627,6 +2657,20 @@ export class ConstructorComponent implements OnInit {
     if (t === "payshield") return "header_echo";
     if (t && t.startsWith("db_probe")) return "db";
     return t || "iso8583";
+  }
+
+  /** No connection chosen and none of the step's family marked default: the
+   *  run then uses the adapter's built-in address (a Kafka step dials
+   *  127.0.0.1:9092), which is almost never what was meant. */
+  unboundWithoutDefault(step: Step): boolean {
+    if (step.config?.connection) return false;
+    const fam = this.targetFamily(step.target);
+    return !this.connections().some(
+      (c) =>
+        c.mode !== "inbound" &&
+        c.default === true &&
+        this.familyOfConnection(c) === fam,
+    );
   }
 
   setStepConnection(step: Step, name: string): void {

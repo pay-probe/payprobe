@@ -113,7 +113,7 @@ const TOPIC_NAME = /^[A-Za-z0-9._-]{1,249}$/;
     @if (!kafkaConnections().length && !store.loading()) {
       <p class="muted">
         No Kafka connections yet.
-        <a routerLink="/connections/kafka-wizard">Connect a cluster</a> with the
+        <a routerLink="/connections/new/kafka">Connect a cluster</a> with the
         wizard (or on the Connections page, adapter Kafka) to inspect it here.
       </p>
     }

@@ -187,7 +187,7 @@ in `docs/adr/`.
 
 - `docs/ATLAS.md` — architecture with reasoning + roadmap (the companion to
   this file).
-- `docs/adr/` — sixteen ADRs; 0001 (fleet), 0004 (networks) and 0006 (NATS)
+- `docs/adr/` — seventeen ADRs; 0001 (fleet), 0004 (networks) and 0006 (NATS)
   are fully implemented, 0002 (proxy tap/intercept/stub) through stage 2 with
   only TLS deferred (now specced as 0008, proposed), 0005 (insight service)
   built as advise-only, 0007 (playground) backend built, portal page written
@@ -223,8 +223,13 @@ in `docs/adr/`.
   framing, JSON value mapping, decode never raises, registry checked by Test
   and diagnostics; no registry in the stack) **Accepted** 2026-12-03, phases
   0 to 5 built the same day, verified against a real broker and registry with
-  a foreign Avro client, host click-through owed; statuses in the files are
-  kept truthful.
+  a foreign Avro client, host click-through owed, 0017 (connection wizards
+  in one shell: "+ New connection" type picker, guided ISO 8583 / payShield /
+  NATS / Kafka setup proven by a live check, read-only
+  `POST /connections/claim-check` for a listener's port or a subscriber's
+  subjects, payShield Test returns the NC detail) **Accepted** 2026-12-03,
+  phases 1 to 4 built the same day, host click-through owed; statuses in the
+  files are kept truthful.
 - `.claude/skills/payprobe-run-and-operate`, `payprobe-config-and-flags` and
   `payprobe-agents` — operator-grade API/env-flag/agent reference, kept current.
 - `docs/history/` — finished build specs, plans and working notes (accurate at

@@ -1,0 +1,644 @@
+<pp-wizard-shell
+  icon="network"
+  subtitle="Connect PayProbe to an ISO 8583 host over TCP: a switch, an acquirer or issuer host, or a terminal that dials in."
+  [steps]="stepLabels"
+  [step]="step()"
+  [canNext]="canNext()"
+  [nextBlockedHint]="blockedHint()"
+  (stepChange)="go($event)"
+>
+  <!-- STEP 1 · who connects + name -->
+  @if (step() === 1) {
+    <section class="card">
+      <h3>Who opens the TCP connection?</h3>
+      <div class="choices">
+        <button
+          type="button"
+          class="choice"
+          [class.choice--on]="f.direction === 'outbound'"
+          (click)="setDirection('outbound')"
+        >
+          <span class="choice__head"
+            ><pp-icon name="send" [size]="16" /> PayProbe connects to your
+            host</span
+          >
+          <span class="muted"
+            >PayProbe dials host:port and sends requests (0100, 0200, …) as the
+            acquirer or terminal would. Scenario steps and load runs use this
+            connection.</span
+          >
+        </button>
+        <button
+          type="button"
+          class="choice"
+          [class.choice--on]="f.direction === 'inbound'"
+          (click)="setDirection('inbound')"
+        >
+          <span class="choice__head"
+            ><pp-icon name="server" [size]="16" /> PayProbe listens (acts as the
+            host)</span
+          >
+          <span class="muted"
+            >PayProbe opens a port; your switch or terminal dials it and a
+            participant flow in a network answers each request.</span
+          >
+        </button>
+      </div>
+      <div class="grid2">
+        <label class="field">
+          <span>Name</span>
+          <input
+            type="text"
+            [(ngModel)]="f.name"
+            placeholder="e.g. acq_host_uat"
+            autocomplete="off"
+          />
+          @if (f.name.trim()) {
+            <small class="muted"
+              >Saved as <code>{{ slugName(f.name) }}</code
+              >; scenario steps and networks refer to it by this name.</small
+            >
+          }
+        </label>
+        <label class="field">
+          <span>Description <small class="muted">(optional)</small></span>
+          <input
+            type="text"
+            [(ngModel)]="f.description"
+            placeholder="What this connection reaches"
+          />
+        </label>
+      </div>
+      <pp-wizard-problems [problems]="directionProblems()" />
+    </section>
+  }
+
+  <!-- STEP 2 · address -->
+  @if (step() === 2) {
+    <section class="card">
+      <h3>{{ inbound() ? "Where PayProbe listens" : "Where your host is" }}</h3>
+      <div class="grid3">
+        <label class="field" [class.field--set]="!!f.host.trim()">
+          <span>{{ inbound() ? "Bind host" : "Host" }}</span>
+          <input
+            type="text"
+            [(ngModel)]="f.host"
+            (ngModelChange)="changed()"
+            [placeholder]="inbound() ? '0.0.0.0' : 'host name or IP'"
+            autocomplete="off"
+          />
+          <small class="muted">{{
+            inbound()
+              ? "0.0.0.0 listens on every address of the orchestrator host (or of the flow host, with fleet hosting)."
+              : "As the orchestrator reaches it: a name it can resolve, or an IP."
+          }}</small>
+        </label>
+        <label class="field" [class.field--set]="f.port !== null">
+          <span>{{ inbound() ? "Listen port" : "Port" }}</span>
+          <input
+            type="number"
+            min="0"
+            max="65535"
+            [(ngModel)]="f.port"
+            (ngModelChange)="changed()"
+          />
+          <small class="muted">{{
+            inbound()
+              ? "0 picks a free port at start; a fixed port is needed when other hosts must know it."
+              : "The port your host accepts connections on."
+          }}</small>
+        </label>
+        @if (!inbound()) {
+          <label class="field">
+            <span>Connect timeout (s)</span>
+            <input
+              type="number"
+              min="1"
+              [(ngModel)]="f.connectTimeoutSec"
+              (ngModelChange)="changed()"
+            />
+            <small class="muted"
+              >How long a connection attempt may take before it fails.</small
+            >
+          </label>
+        }
+      </div>
+      <pp-wizard-problems [problems]="addressProblems()" />
+    </section>
+  }
+
+  <!-- STEP 3 · message format -->
+  @if (step() === 3) {
+    <div class="grid2">
+      <section class="card">
+        <h3>Dialect</h3>
+        <label class="field" [class.field--set]="!!f.messageFormatId">
+          <span>Message format</span>
+          <select [(ngModel)]="f.messageFormatId" (ngModelChange)="changed()">
+            <option value="">Stock ISO 8583:1987 table</option>
+            @for (m of formats(); track m.id) {
+              <option [value]="m.id">
+                {{ m.name }} {{ m.version }} ({{ m.id }})
+              </option>
+            }
+          </select>
+          <small class="muted">
+            @if (formatOf(f.messageFormatId); as m) {
+              {{ m.description || "No description." }}
+            } @else {
+              The field table, encodings and bitmap the messages use. Add your
+              host's dialect on the Message Formats page.
+            }
+          </small>
+        </label>
+
+        <h3>
+          Paste a frame your host sent <small class="muted">(optional)</small>
+        </h3>
+        <label class="field">
+          <span
+            >Hex, from a capture, a log or a terminal tool, starting at the
+            frame's first byte</span
+          >
+          <textarea
+            rows="4"
+            class="hexpaste"
+            [(ngModel)]="pasteHex"
+            placeholder="00 4C 30 38 31 30 82 20 00 00 …"
+          ></textarea>
+        </label>
+        <div class="row">
+          <button class="btn" [disabled]="!pasteHex.trim()" (click)="detect()">
+            <pp-icon name="search" [size]="14" /> Detect the framing
+          </button>
+          <span class="muted"
+            >Tries every preset; nothing leaves the page.</span
+          >
+        </div>
+        @if (detection(); as d) {
+          @if (d.matches.length) {
+            <div class="result result--ok">
+              <span
+                >{{ d.bytes }} bytes read as one whole frame by
+                {{
+                  d.matches.length === 1
+                    ? "one preset"
+                    : d.matches.length + " presets"
+                }}{{
+                  d.matches.length === 1 ? ", selected." : ": pick one."
+                }}</span
+              >
+            </div>
+            @for (m of d.matches; track m.preset + m.tpdu) {
+              <div class="row">
+                <button
+                  class="btn btn--sm"
+                  [class.btn--primary]="matchUsed(m)"
+                  (click)="useMatch(m)"
+                >
+                  {{ m.preset }}{{ m.tpdu ? " + 5-byte TPDU" : "" }}
+                </button>
+                <span class="muted"
+                  >length {{ m.declared }}, message {{ m.bodyBytes }} bytes
+                  @if (m.mti) {
+                    · MTI <code>{{ m.mti }}</code> in {{ m.mtiEncoding }}
+                  }
+                </span>
+              </div>
+            }
+          } @else {
+            <div class="result result--warn">{{ d.note }}</div>
+          }
+        }
+      </section>
+
+      <section class="card">
+        <h3>Framing: how one message is cut out of the TCP stream</h3>
+        <div class="choices">
+          @for (p of visiblePresets(); track p.name) {
+            <button
+              type="button"
+              class="choice choice--small"
+              [class.choice--on]="active() === p.name"
+              (click)="pickPreset(p.name)"
+            >
+              <span class="choice__head">{{ p.name }}</span>
+              <span class="bytes">
+                @for (s of segments(p.name); track $index) {
+                  <span [class]="'b-' + s.kind">{{ s.text }}</span>
+                }
+              </span>
+              <span class="muted">{{ p.desc }}</span>
+            </button>
+          }
+        </div>
+        @if (morePresets() > 0) {
+          <button class="btn btn--ghost btn--sm" (click)="allPresets.set(true)">
+            {{ morePresets() }} more presets
+          </button>
+        }
+        <div class="legend">
+          <span class="bytes"><span class="b-len">&nbsp;</span></span> length
+          <span class="bytes"><span class="b-hdr">&nbsp;</span></span> header /
+          TPDU <span class="bytes"><span class="b-mti">&nbsp;</span></span> MTI
+          <span class="bytes"><span class="b-trl">&nbsp;</span></span> trailer
+        </div>
+        @if (!active()) {
+          <div class="result result--warn">
+            <span
+              >Custom framing:
+              <span class="bytes">
+                @for (s of currentSegments(); track $index) {
+                  <span [class]="'b-' + s.kind">{{ s.text }}</span>
+                }
+              </span>
+              {{ framingSummary(f.framing) }}</span
+            >
+          </div>
+        }
+        <details class="card">
+          <summary>
+            Fine-tune the framing
+            <span class="muted">· {{ framingSummary(f.framing) }}</span>
+          </summary>
+          <pp-framing-editor
+            [framing]="f.framing"
+            [mode]="f.direction"
+            (changed)="changed()"
+          />
+        </details>
+
+        <h3>Matching replies</h3>
+        <label class="field field--narrow">
+          <span>Correlation data element</span>
+          <input
+            type="number"
+            min="2"
+            max="128"
+            [(ngModel)]="f.correlationField"
+            (ngModelChange)="changed()"
+          />
+          <small class="muted"
+            >A reply is matched to its request by this field: 11 (STAN) on most
+            hosts, 37 (RRN) on some. PayProbe fills it on every request.</small
+          >
+        </label>
+      </section>
+    </div>
+    <pp-wizard-problems [problems]="formatProblems()" />
+  }
+
+  <!-- STEP 4 · session + health -->
+  @if (step() === 4) {
+    <section class="card">
+      <h3>At connect and while idle</h3>
+      <label class="pick">
+        <input
+          type="checkbox"
+          [(ngModel)]="f.signOn"
+          (ngModelChange)="changed()"
+        />
+        Sign on
+        <small class="muted">{{
+          inbound()
+            ? "(expect a 0800 sign-on from the client and answer 0810 before traffic)"
+            : "(send a 0800 sign-on and wait for 0810 before any request)"
+        }}</small>
+      </label>
+      <div class="grid3">
+        <label class="pick">
+          <input
+            type="checkbox"
+            [(ngModel)]="f.keepaliveEnabled"
+            (ngModelChange)="changed()"
+          />
+          Keep-alive echo
+        </label>
+        <label class="field">
+          <span>Keep-alive interval (s of silence)</span>
+          <input
+            type="number"
+            min="1"
+            [(ngModel)]="f.keepaliveIntervalSec"
+            [disabled]="!f.keepaliveEnabled"
+            (ngModelChange)="changed()"
+          />
+        </label>
+        <label class="field">
+          <span>Response timeout (s)</span>
+          <input
+            type="number"
+            min="1"
+            [(ngModel)]="f.responseTimeoutSec"
+            (ngModelChange)="changed()"
+          />
+          <small class="muted">{{
+            inbound()
+              ? "How long the listener waits on a downstream answer."
+              : "How long a request waits for its correlated reply."
+          }}</small>
+        </label>
+      </div>
+    </section>
+
+    @if (!inbound()) {
+      <section class="card">
+        <h3>Health check</h3>
+        <p class="muted">
+          What Test connection and the diagnostics put on the wire to call the
+          link healthy.
+        </p>
+        <div class="choices choices--3">
+          @for (h of healthModes; track h.value) {
+            <button
+              type="button"
+              class="choice choice--small"
+              [class.choice--on]="f.healthMode === h.value"
+              (click)="f.healthMode = h.value; changed()"
+            >
+              <span class="choice__head">{{ h.label }}</span>
+              <span class="muted">{{ h.hint }}</span>
+            </button>
+          }
+        </div>
+        @if (f.healthMode === "connect") {
+          <label class="field field--narrow">
+            <span
+              >Settle time (ms) <small class="muted">(default 200)</small></span
+            >
+            <input
+              type="number"
+              min="0"
+              [(ngModel)]="f.healthSettleMs"
+              (ngModelChange)="changed()"
+            />
+          </label>
+        }
+        @if (f.healthMode === "message") {
+          <div class="grid2">
+            <label class="field">
+              <span>Action</span>
+              <input
+                type="text"
+                [(ngModel)]="f.healthAction"
+                (ngModelChange)="changed()"
+                placeholder="send_0800"
+              />
+            </label>
+            <label class="field">
+              <span>Payload <small class="muted">(JSON object)</small></span>
+              <textarea
+                rows="3"
+                [(ngModel)]="f.healthPayloadJson"
+                (ngModelChange)="changed()"
+                placeholder='{ "values": { "70": "301" } }'
+              ></textarea>
+            </label>
+          </div>
+        }
+      </section>
+    }
+    <pp-wizard-problems [problems]="sessionProblems()" />
+  }
+
+  <!-- STEP 5 · prove it -->
+  @if (step() === 5) {
+    @if (!inbound()) {
+      <section class="card">
+        <div class="row">
+          <button
+            class="btn btn--primary"
+            [disabled]="testing()"
+            (click)="runTest()"
+          >
+            <pp-icon name="plug" [size]="14" />
+            {{ testing() ? "Testing…" : "Test now" }}
+          </button>
+          <span class="muted"
+            >Dials {{ f.host }}:{{ f.port }}, runs the
+            {{ f.healthMode === "probe" ? "echo" : f.healthMode }} check, and
+            hangs up. Nothing is saved.</span
+          >
+        </div>
+        @if (test(); as t) {
+          <div
+            class="result"
+            [class.result--ok]="t.ok"
+            [class.result--bad]="!t.ok"
+          >
+            <pp-badge [tone]="t.ok ? 'success' : 'danger'">{{
+              t.ok ? "passed · " + t.latency_ms + " ms" : "failed"
+            }}</pp-badge>
+            <span>{{
+              t.ok
+                ? "The host answered the check: address, framing and dialect work."
+                : t.error
+            }}</span>
+          </div>
+          @if (hint(); as h) {
+            <div class="result result--warn">
+              <span>{{ h.text }}</span>
+              <button class="btn btn--sm" (click)="go(h.step)">
+                Back to {{ stepLabels[h.step - 1] }}
+              </button>
+            </div>
+          }
+          @if (t.wire?.length) {
+            <table class="wire">
+              <thead>
+                <tr>
+                  <th>ms</th>
+                  <th>event</th>
+                  <th>bytes</th>
+                  <th>first bytes (hex)</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (e of t.wire; track $index) {
+                  <tr>
+                    <td>{{ e.t_ms }}</td>
+                    <td>
+                      <pp-badge [tone]="wireTone(e.dir)">{{ e.dir }}</pp-badge>
+                    </td>
+                    <td>{{ e.bytes || "" }}</td>
+                    <td class="hex">
+                      {{ pairs(e.hex) }}
+                      @if (e.note) {
+                        <div class="muted">{{ e.note }}</div>
+                      }
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          }
+          @if (!t.ok) {
+            <label class="pick">
+              <input type="checkbox" [(ngModel)]="f.saveUntested" />
+              Save without a passing test
+              <small class="muted"
+                >(the host is not reachable from this server yet; test again
+                from the editor later)</small
+              >
+            </label>
+          }
+        }
+      </section>
+    } @else {
+      <section class="card">
+        <div class="row">
+          <button
+            class="btn btn--primary"
+            [disabled]="testing()"
+            (click)="runClaims()"
+          >
+            <pp-icon name="shield" [size]="14" />
+            {{ testing() ? "Checking…" : "Check the port" }}
+          </button>
+          <span class="muted"
+            >Read-only: compares port {{ f.port }} with what runs now. Nothing
+            binds the port.</span
+          >
+        </div>
+        @if (claims(); as c) {
+          @if (c.error) {
+            <div class="result result--bad">{{ c.error }}</div>
+          } @else {
+            <table class="wire">
+              <thead>
+                <tr>
+                  <th>check</th>
+                  <th>result</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (r of c.checks; track r.check) {
+                  <tr [class]="'claim--' + r.level">
+                    <td>{{ r.check }}</td>
+                    <td>
+                      <pp-badge
+                        [tone]="
+                          r.level === 'ok'
+                            ? 'success'
+                            : r.level === 'warn'
+                              ? 'warning'
+                              : 'danger'
+                        "
+                        >{{ r.level === "ok" ? "ok" : r.level }}</pp-badge
+                      >
+                      {{ r.detail }}
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+            @if (!c.ok) {
+              <label class="pick">
+                <input type="checkbox" [(ngModel)]="f.saveUntested" />
+                Save anyway
+                <small class="muted"
+                  >(you will free the port before the listener starts, or an
+                  environment overrides it; a network start that still collides
+                  answers 409)</small
+                >
+              </label>
+            }
+          }
+        }
+        <p class="muted">
+          A listener can only be proven once a client dials it: after saving,
+          add a participant on this connection in a network and start it.
+        </p>
+      </section>
+    }
+  }
+
+  <!-- STEP 6 · review + save -->
+  @if (step() === 6) {
+    <section class="card">
+      <h3>Review</h3>
+      <dl class="review">
+        <dt>Name</dt>
+        <dd>
+          <code>{{ slugName(f.name) }}</code>
+          @if (f.description.trim()) {
+            <span class="muted"> · {{ f.description }}</span>
+          }
+        </dd>
+        <dt>Direction</dt>
+        <dd>
+          {{
+            inbound()
+              ? "PayProbe listens on " + (f.host || "0.0.0.0") + ":" + f.port
+              : "PayProbe connects to " + f.host + ":" + f.port
+          }}
+        </dd>
+        <dt>Dialect</dt>
+        <dd>
+          {{
+            f.messageFormatId
+              ? (formatOf(f.messageFormatId)?.name ?? f.messageFormatId)
+              : "Stock ISO 8583:1987 table"
+          }}
+        </dd>
+        <dt>Framing</dt>
+        <dd>
+          <span class="bytes">
+            @for (s of currentSegments(); track $index) {
+              <span [class]="'b-' + s.kind">{{ s.text }}</span>
+            }
+          </span>
+          <span class="muted"> {{ framingSummary(f.framing) }}</span>
+        </dd>
+        <dt>Correlation</dt>
+        <dd>DE {{ f.correlationField }}</dd>
+        <dt>Session</dt>
+        <dd>
+          {{ f.signOn ? "sign-on" : "no sign-on" }} ·
+          {{
+            f.keepaliveEnabled
+              ? "echo after " + f.keepaliveIntervalSec + " s idle"
+              : "no keep-alive"
+          }}
+          · reply timeout {{ f.responseTimeoutSec }} s
+        </dd>
+        @if (!inbound()) {
+          <dt>Health check</dt>
+          <dd>{{ f.healthMode }}</dd>
+        }
+        <dt>Proven</dt>
+        <dd>
+          @if (inbound() && claims()?.ok) {
+            <pp-badge tone="success">port check passed</pp-badge>
+          } @else if (inbound()) {
+            <pp-badge tone="warning">port check failed</pp-badge>
+            <span class="muted">
+              saved anyway, as you chose on the previous step</span
+            >
+          } @else if (test()?.ok) {
+            <pp-badge tone="success"
+              >test passed · {{ test()?.latency_ms }} ms</pp-badge
+            >
+          } @else {
+            <pp-badge tone="warning">not tested</pp-badge>
+            <span class="muted">
+              saved anyway, as you chose on the previous step</span
+            >
+          }
+        </dd>
+      </dl>
+    </section>
+    <section class="card">
+      <div class="row">
+        <button class="btn btn--primary" [disabled]="saving()" (click)="save()">
+          <pp-icon name="check" [size]="14" />
+          {{ saving() ? "Saving…" : "Save connection" }}
+        </button>
+        <span class="muted"
+          >Saved as an ordinary connection; you land in the full editor for pool
+          size, environment overrides, MAC, EMV and other keys.</span
+        >
+      </div>
+    </section>
+  }
+</pp-wizard-shell>

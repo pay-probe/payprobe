@@ -158,14 +158,41 @@ export const routes: Routes = [
             (m) => m.ConnectionsComponent,
           ),
       },
+      // Guided connection setup, one route per type (ADR-0017 decision 2).
       {
-        path: "connections/kafka-wizard",
-        data: { title: "Kafka connection wizard" },
+        path: "connections/new/kafka",
+        data: { title: "New Kafka connection" },
         loadComponent: () =>
           import("./connections/kafka-wizard.component").then(
             (m) => m.KafkaWizardComponent,
           ),
       },
+      {
+        path: "connections/new/iso8583",
+        data: { title: "New ISO 8583 connection" },
+        loadComponent: () =>
+          import("./connections/iso8583-wizard.component").then(
+            (m) => m.Iso8583WizardComponent,
+          ),
+      },
+      {
+        path: "connections/new/payshield",
+        data: { title: "New payShield connection" },
+        loadComponent: () =>
+          import("./connections/payshield-wizard.component").then(
+            (m) => m.PayShieldWizardComponent,
+          ),
+      },
+      {
+        path: "connections/new/nats",
+        data: { title: "New NATS connection" },
+        loadComponent: () =>
+          import("./connections/nats-wizard.component").then(
+            (m) => m.NatsWizardComponent,
+          ),
+      },
+      // the ADR-0015 wizard's first address, kept for bookmarks and docs
+      { path: "connections/kafka-wizard", redirectTo: "connections/new/kafka" },
       {
         path: "insight-categories",
         data: { title: "Failure Taxonomy" },

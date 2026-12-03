@@ -6,17 +6,20 @@
         scenarios</span
       >
     </div>
-    <a
-      class="btn btn--ghost"
-      routerLink="/connections/kafka-wizard"
-      title="Guided setup for a Kafka cluster you already run: brokers, security, a live test, then topics picked from the cluster"
+    <button
+      class="btn btn--primary"
+      title="Pick a type: a guided setup with a live check, or the full editor"
+      (click)="pickerOpen.set(true)"
     >
-      <pp-icon name="message" [size]="14" /> Kafka wizard
-    </a>
-    <button class="btn btn--primary" (click)="newConnection()">
       + New connection
     </button>
   </pp-page-header>
+  @if (pickerOpen()) {
+    <pp-connection-type-picker
+      (closed)="pickerOpen.set(false)"
+      (editor)="pickerOpen.set(false); newConnection($event)"
+    />
+  }
 
   <div class="inst__body">
     <!-- list -->
@@ -2171,7 +2174,7 @@ service Echo &#123; rpc Say (Msg) returns (Msg); &#125;'
         <div class="placeholder">
           <pp-icon name="plug" [size]="28" />
           <p>Select a connection to edit, or create a new one.</p>
-          <button class="btn btn--primary" (click)="newConnection()">
+          <button class="btn btn--primary" (click)="pickerOpen.set(true)">
             <pp-icon name="plus" [size]="14" /> New connection
           </button>
           <div class="legend">

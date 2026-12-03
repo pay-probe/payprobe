@@ -26,6 +26,7 @@ import {
   CodeHints,
   registerCodeCompletions,
   setModelHints,
+  setModelRefs,
 } from "./code-completions.model";
 
 type Lang = "python" | "typescript" | "javascript" | "json";
@@ -42,7 +43,8 @@ const MAX_HEIGHT = 1200;
  * Expandable two ways: drag the grip under the editor to change its height, or
  * press ⤢ to open it full screen (Esc or ⤡ to return; the same editor instance
  * moves, so undo history and cursor survive). With `[hints]` it completes the
- * code step's `inputs` / `context` names; with `runnable` it shows a Run button
+ * code step's `inputs` / `context` names; with `[refs]` (JSON) it completes
+ * `${...}` references after `$`; with `runnable` it shows a Run button
  * (also Ctrl/Cmd+Enter) and the last `[result]` beside the code when expanded.
  *
  * Do not wrap it in a `<label>`: the toolbar buttons would become the label's
@@ -183,6 +185,11 @@ const MAX_HEIGHT = 1200;
             <span class="muted">JSON</span>
           } @else {
             <span class="ce__ok">✓ no syntax errors</span>
+          }
+          @if (refs?.length && language === "json") {
+            <span class="ce__hint muted">
+              Type <code>$</code> for references to earlier steps
+            </span>
           }
           @if (hints && language !== "json") {
             <span class="ce__hint muted">
@@ -429,6 +436,8 @@ export class CodeEditorComponent
   @Input() title = "";
   /** Code-step contract names to complete; null = no custom completions. */
   @Input() hints: CodeHints | null = null;
+  /** `${...}` references to complete in a JSON editor; null = none. */
+  @Input() refs: string[] | null = null;
   /** Show ▶ Run (and Ctrl/Cmd+Enter); the host performs the run. */
   @Input() runnable = false;
   @Input() running = false;
@@ -512,6 +521,7 @@ export class CodeEditorComponent
     });
     this.model = this.editor.getModel();
     setModelHints(this.model.uri.toString(), this.hints);
+    setModelRefs(this.model.uri.toString(), this.refs);
     this.editor.onDidChangeModelContent(() => {
       if (this.applyingExternal) return;
       const v = this.editor.getValue();
@@ -551,6 +561,7 @@ export class CodeEditorComponent
       this.scheduleValidate();
     }
     if (changes["hints"]) setModelHints(this.model.uri.toString(), this.hints);
+    if (changes["refs"]) setModelRefs(this.model.uri.toString(), this.refs);
     if (changes["runnable"]) this.runnableKey?.set(this.runnable);
   }
 
@@ -692,7 +703,10 @@ export class CodeEditorComponent
       this.anchor.remove();
       this.anchor = null;
     }
-    if (this.model) setModelHints(this.model.uri.toString(), null);
+    if (this.model) {
+      setModelHints(this.model.uri.toString(), null);
+      setModelRefs(this.model.uri.toString(), null);
+    }
     this.editor?.dispose();
   }
 }

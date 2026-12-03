@@ -16,6 +16,7 @@ import {
   kafkaUsesTls,
   splitList,
 } from "./connection.models";
+import { nameProblems, slugName } from "./wizard/wizard.model";
 
 /** outbound: scenario steps produce / request / consume against your service.
  *  inbound: a simulator or participant flow consumes requests and replies. */
@@ -80,14 +81,8 @@ export function blankKafkaWizard(): KafkaWizardForm {
   };
 }
 
-/** The name the registry stores (mirror of scenario-service `slug()`). */
-export function slugName(text: string): string {
-  const s = text
-    .toLowerCase()
-    .replace(/[^a-z0-9_]+/g, "_")
-    .replace(/^_+|_+$/g, "");
-  return s || "connection";
-}
+// The registry's name rule lives once, in the wizard shell's model (ADR-0017).
+export { slugName };
 
 /** Bootstrap entries that are not `host:port` with a numeric port. */
 export function badBootstrap(text: string): string[] {
@@ -115,9 +110,7 @@ export function directionProblems(
 ): string[] {
   const out: string[] = [];
   if (!f.direction) out.push("Choose what PayProbe does on this cluster.");
-  if (!f.name.trim()) out.push("Give the connection a name.");
-  else if (existingNames.includes(slugName(f.name)))
-    out.push(`A connection named "${slugName(f.name)}" already exists.`);
+  out.push(...nameProblems(f.name, existingNames));
   return out;
 }
 
