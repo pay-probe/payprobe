@@ -15,7 +15,10 @@ Config (worker-shaped, e.g. an environment ``adapters`` entry)::
                             "broker-2:9092"],
       "topic": "pay.auth",                       # default topic
       "reply_topic": "pay.auth.reply",           # where `request` waits
-      "codec": "json",                           # json | bytes | iso8583
+      "codec": "json",                           # json | bytes | iso8583 | avro
+      "schema_registry": {"url": "https://registry:8081",   # avro only (ADR-0016)
+                          "auth": {"username": "...", "password": "..."}},
+      "avro": {"value_subjects": {"pay.auth": "auth-v2"}},  # optional pins
       "acks": "all",                             # all | 1 | 0
       "request_timeout_sec": 2.0,
       "headers": {"source": "payprobe"},         # static headers on every produce
@@ -64,7 +67,7 @@ from collections import OrderedDict
 from typing import Any
 
 from ..base.base_adapter import BaseAdapter, StepResult
-from ..messaging import codecs
+from ..messaging import avro, codecs
 from ..messaging.matching import dig, match_condition
 
 log = logging.getLogger(__name__)
@@ -206,8 +209,7 @@ def header_value(headers: Any, name: str) -> bytes | None:
     return None
 
 
-def message_view(msg: Any, codec: str, config: dict) -> dict:
-    """One consumed record as the dict rules and ``match`` look at."""
+def _envelope(msg: Any) -> dict:
     return {
         "topic": getattr(msg, "topic", None),
         "partition": getattr(msg, "partition", None),
@@ -215,8 +217,31 @@ def message_view(msg: Any, codec: str, config: dict) -> dict:
         "timestamp": getattr(msg, "timestamp", None),
         "key": text_of(getattr(msg, "key", None)),
         "headers": headers_dict(getattr(msg, "headers", None)),
+    }
+
+
+def message_view(msg: Any, codec: str, config: dict) -> dict:
+    """One consumed record as the dict rules and ``match`` look at."""
+    return {
+        **_envelope(msg),
         "body": codecs.decode(getattr(msg, "value", b"") or b"", codec, config),
     }
+
+
+async def decode_view(
+    msg: Any, codec: str, config: dict, avro_codec: avro.AvroCodec | None
+) -> dict:
+    """``message_view`` for every codec: Avro decodes through the instance's
+    registry cache and adds ``schema_id``; never raises (ADR-0016 decision 8)."""
+    if avro_codec is None:
+        return message_view(msg, codec, config)
+    body, schema_id = await avro_codec.decode(getattr(msg, "value", b"") or b"")
+    return {**_envelope(msg), "body": body, "schema_id": schema_id}
+
+
+def make_avro(codec: str, config: dict) -> avro.AvroCodec | None:
+    """The per-instance Avro codec when ``codec`` is ``avro``, else None."""
+    return avro.AvroCodec(config) if codec == "avro" else None
 
 
 def matches(match: dict, view: dict) -> bool:
@@ -233,7 +258,7 @@ class KafkaAdapter(BaseAdapter):
         self.bootstrap = bootstrap_from(cfg)
         self.topic = str(cfg.get("topic") or "")
         self.reply_topic = str(cfg.get("reply_topic") or "")
-        self.codec = str(cfg.get("codec") or codecs.DEFAULT_CODEC).lower()
+        self.codec = codecs.check(cfg.get("codec"), "kafka")
         self.request_timeout = float(cfg.get("request_timeout_sec", 2.0))
         names = cfg.get("reply_headers") or {}
         self.correlation_header = str(names.get("correlation") or DEFAULT_CORRELATION_HEADER)
@@ -247,6 +272,13 @@ class KafkaAdapter(BaseAdapter):
         self._reply_consumer = None
         #: stop-ownership (invariant #5): topics THIS connection created.
         self._created_topics: list[str] = []
+        self._avro = make_avro(self.codec, cfg)
+        if self._avro is not None:
+            try:  # the default topic's writer schema now: a missing subject fails the connect
+                await self._avro.prepare([self.topic])
+            except Exception:
+                await self.disconnect()
+                raise
         if cfg.get("create_topics"):
             await self.ensure_topics()
         producer = _make_producer(
@@ -354,6 +386,15 @@ class KafkaAdapter(BaseAdapter):
                 for msg in records:
                     self._route_reply(msg)
 
+    async def _view(self, msg: Any) -> dict:
+        return await decode_view(msg, self.codec, self.config, getattr(self, "_avro", None))
+
+    async def _encode(self, act: str, payload: dict) -> bytes:
+        body = self._body_of(payload)
+        if getattr(self, "_avro", None) is not None:
+            return await self._avro.encode(body, self._topic_for(act, payload))
+        return codecs.encode(body, self.codec, self.config)
+
     def _route_reply(self, msg: Any) -> None:
         cid = header_value(getattr(msg, "headers", None), self.correlation_header)
         if cid is None:
@@ -400,7 +441,7 @@ class KafkaAdapter(BaseAdapter):
             if act == "consume":
                 resp = await self._do_consume(payload)
             else:
-                data = codecs.encode(self._body_of(payload), self.codec, self.config)
+                data = await self._encode(act, payload)
                 if act == "request":
                     resp = await self._do_request(payload, data)
                 else:  # produce / publish / any unknown verb
@@ -437,6 +478,7 @@ class KafkaAdapter(BaseAdapter):
             "offset": getattr(md, "offset", None),
             "timestamp": getattr(md, "timestamp", None),
             "bytes": len(data),
+            **({"schema_id": avro.header_id(data)} if self.codec == "avro" else {}),
         }
 
     async def _do_request(self, payload: dict, data: bytes) -> dict:
@@ -459,7 +501,7 @@ class KafkaAdapter(BaseAdapter):
             raise TimeoutError(f"no reply within {timeout:g} s on {self.reply_topic}") from None
         finally:
             self._pending.pop(cid, None)
-        view = message_view(msg, self.codec, self.config)
+        view = await self._view(msg)
         return {
             **sent,
             "correlation_id": cid.decode("ascii"),
@@ -468,6 +510,7 @@ class KafkaAdapter(BaseAdapter):
             "reply_offset": view["offset"],
             "reply_key": view["key"],
             "reply_headers": view["headers"],
+            **({"reply_schema_id": view["schema_id"]} if "schema_id" in view else {}),
             "data": view["body"],
         }
 
@@ -509,7 +552,7 @@ class KafkaAdapter(BaseAdapter):
                 for records in batch.values():
                     for msg in records:
                         scanned += 1
-                        view = message_view(msg, self.codec, self.config)
+                        view = await self._view(msg)
                         if matches(match, view):
                             return {**view, "scanned": scanned, "data": view["body"]}
         finally:
@@ -553,3 +596,6 @@ class KafkaAdapter(BaseAdapter):
                 setattr(self, attr, None)
         if getattr(self, "_created_topics", None):
             await self._teardown_topics()
+        codec, self._avro = getattr(self, "_avro", None), None
+        if codec is not None:
+            await codec.close()

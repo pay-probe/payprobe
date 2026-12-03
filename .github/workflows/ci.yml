@@ -20,7 +20,9 @@ jobs:
         run: |
           pip install -e packages/payprobe_common
           cd packages/worker
-          pip install -e ".[dev]"
+          # kafka extra: aiokafka + fastavro, so the Kafka / Avro suites run
+          # instead of skipping (ADR-0016 decision 11)
+          pip install -e ".[dev,kafka]"
       - name: Lint
         run: cd packages/worker && ruff check . && black --check .
       - name: Test
@@ -52,7 +54,7 @@ jobs:
           # orchestrator depends on the local payprobe-worker,
           # payprobe-report-service and payprobe-common packages (not on PyPI),
           # so install them editable first to satisfy the dependencies.
-          pip install -e packages/worker -e packages/report_service -e packages/payprobe_common
+          pip install -e "packages/worker[kafka]" -e packages/report_service -e packages/payprobe_common
           cd packages/orchestrator && pip install -e ".[dev]" && pytest tests/ -v
       - name: Test scenario-service
         # scenario-service imports the shared payprobe_common (agent toolkit +

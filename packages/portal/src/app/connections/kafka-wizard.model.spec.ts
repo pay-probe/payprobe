@@ -121,4 +121,37 @@ describe("kafka wizard model", () => {
       create_topics: { partitions: 6 },
     });
   });
+
+  it("an Avro form needs a registry URL and saves the registry section", () => {
+    const base = form({
+      direction: "outbound",
+      name: "auth",
+      bootstrap: "b1:9092",
+      topic: "pay.auth",
+      codec: "avro",
+    });
+    expect(topicProblems(base)).toEqual([
+      "Avro needs the Schema Registry URL.",
+    ]);
+    const f = {
+      ...base,
+      registryUrl: "https://registry:8081",
+      registryUsername: "svc",
+      registryPassword: "pw",
+    };
+    expect(topicProblems(f)).toEqual([]);
+    expect(toAdapterConfig(toConnection(f))).toEqual({
+      adapter: "kafka",
+      bootstrap_servers: ["b1:9092"],
+      topic: "pay.auth",
+      codec: "avro",
+      schema_registry: {
+        url: "https://registry:8081",
+        auth: { username: "svc", password: "pw" },
+      },
+    });
+    // switching back to JSON drops the registry fields from what is saved
+    const json = toAdapterConfig(toConnection({ ...f, codec: "json" }));
+    expect("schema_registry" in json).toBeFalse();
+  });
 });

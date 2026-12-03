@@ -34,7 +34,19 @@ export interface ConnectionTestResult {
     will_create: string[];
     topic_names?: string[];
     topic_names_truncated?: boolean;
+    /** codec avro only (ADR-0016): the registry and each topic's value subject. */
+    registry?: KafkaRegistryResult;
   };
+}
+
+export interface KafkaRegistryResult {
+  url: string | null;
+  /** Set when the registry could not be asked at all (unreachable, bad config). */
+  error?: string;
+  subjects?: Record<
+    string,
+    { subject: string | null; schema_id: number | null; error?: string }
+  >;
 }
 
 @Injectable({ providedIn: "root" })

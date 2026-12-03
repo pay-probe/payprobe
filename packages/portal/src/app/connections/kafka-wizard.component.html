@@ -362,12 +362,57 @@
         }
         <label class="field field--narrow">
           <span>Message body</span>
-          <select [(ngModel)]="f.codec">
-            <option value="json">JSON</option>
-            <option value="bytes">Bytes (hex / base64)</option>
-            <option value="iso8583">ISO 8583</option>
+          <select [(ngModel)]="f.codec" (ngModelChange)="topicsChanged()">
+            @for (c of codecs; track c.value) {
+              <option [value]="c.value">{{ c.label }}</option>
+            }
           </select>
         </label>
+        @if (f.codec === "avro") {
+          <div class="grid3">
+            <label class="field">
+              <span
+                >Schema Registry URL
+                <small class="muted"
+                  >(read only; no credentials in it)</small
+                ></span
+              >
+              <input
+                type="text"
+                [(ngModel)]="f.registryUrl"
+                (ngModelChange)="topicsChanged()"
+                placeholder="https://schema-registry:8081"
+              />
+            </label>
+            <label class="field">
+              <span
+                >Registry username <small class="muted">(optional)</small></span
+              >
+              <input
+                type="text"
+                [(ngModel)]="f.registryUsername"
+                (ngModelChange)="topicsChanged()"
+              />
+            </label>
+            <label class="field">
+              <span
+                >Registry password
+                <small class="muted">(encrypted at rest)</small></span
+              >
+              <input
+                type="password"
+                [(ngModel)]="f.registryPassword"
+                (ngModelChange)="topicsChanged()"
+              />
+            </label>
+          </div>
+          <p class="muted">
+            Each topic's value schema is the latest version of the subject
+            <code>&lt;topic&gt;-value</code>. Check topics also checks that
+            subject. A bearer token, a registry CA or a pinned subject are set
+            in the full editor after saving.
+          </p>
+        }
 
         @if (chosenTopics().length) {
           <table class="topics">
@@ -376,6 +421,9 @@
                 <th>Topic</th>
                 <th>On the cluster</th>
                 <th>Partitions</th>
+                @if (f.codec === "avro") {
+                  <th>Value schema</th>
+                }
               </tr>
             </thead>
             <tbody>
@@ -405,6 +453,26 @@
                     }
                   </td>
                   <td>{{ partitionsOf(t) ?? "–" }}</td>
+                  @if (f.codec === "avro") {
+                    <td>
+                      @if (subjectOf(t); as s) {
+                        @if (s.error) {
+                          <pp-badge tone="danger" [attr.title]="s.error"
+                            >{{ s.subject }} missing</pp-badge
+                          >
+                        } @else {
+                          <pp-badge tone="success"
+                            >{{ s.subject || "pinned" }} · id
+                            {{ s.schema_id }}</pp-badge
+                          >
+                        }
+                      } @else {
+                        <span class="muted">{{
+                          registryError() ? "registry not reached" : "–"
+                        }}</span>
+                      }
+                    </td>
+                  }
                 </tr>
               }
             </tbody>
@@ -537,7 +605,16 @@
             </dd>
           }
           <dt>Message body</dt>
-          <dd>{{ f.codec }}</dd>
+          <dd>{{ codecLabel() }}</dd>
+          @if (f.codec === "avro") {
+            <dt>Schema Registry</dt>
+            <dd>
+              <code>{{ f.registryUrl }}</code>
+              @if (f.registryUsername.trim()) {
+                <span class="muted"> · as {{ f.registryUsername.trim() }}</span>
+              }
+            </dd>
+          }
         </dl>
       </section>
 

@@ -429,6 +429,19 @@ on one topic are the 409. Request/reply costs one group-less reply consumer
 per client instance that reads every reply (N workers x reply rate); that is
 written into the ADR as the price of not needing reply partitions per worker.
 
+Also (added 2026-12-03): **Avro on Kafka with the team's Schema Registry**
+(ADR-0016). The codec lives in `packages/worker/adapters/messaging/avro.py`
+(`fastavro` for the binary, `httpx` for the registry, both in the worker's
+`kafka` extra). It is async and owned per adapter / responder instance, unlike
+the other codecs, because a schema is fetched from the registry on first use;
+after that no message costs a registry call. The registry is read only, the
+same stance as the cluster: PayProbe never registers a schema and runs no
+registry. Scenarios keep speaking JSON: decimals cross as strings so no value
+is rounded, and decode then encode is byte-identical (checked against the
+reference serializer on 2026-12-03). Two rules changed for every messaging
+codec on the way: an unknown codec name is refused instead of falling through
+to JSON, and ordering assertions compare numeric strings as numbers.
+
 Also (added 2026-07-12): **insight-service follow-through** — the advisory ML
 service (ADR-0005, `packages/insight-service`, :8500) shipped with its core
 (failure categorization / explanation / outcome prediction, self-scoring
@@ -557,7 +570,9 @@ cleanup, run-level `before` / `after` fixtures flag-gated), 0014 loop node as a
 canvas container with a per-step failure policy (`on_failure`: stop / next /
 break / ignore, `error` ports, handled failures may pass; Accepted 2026-11-12), 0015 Kafka adapter family on the operator's existing cluster (Accepted
 2026-12-02, phases 0 to 6 built 2026-12-02/03; no broker in the stack; Kafka
-participants claim `(cluster, topic, group_id)`; guide in `docs/adapters/kafka.md`). The finished build specs of the major
+participants claim `(cluster, topic, group_id)`; guide in `docs/adapters/kafka.md`), 0016 Avro on Kafka with
+the team's Schema Registry, read only (Accepted 2026-12-03, phases 0 to 5 built the same day; no registry in
+the stack; section 2 of the Kafka guide). The finished build specs of the major
 subsystems live in `docs/history/`, in the order they landed;
 `docs/history/PROGRESS.md` and `docs/history/project-review.md` capture the
 mid-project hardening pass. The

@@ -1509,9 +1509,9 @@ service Echo &#123; rpc Say (Msg) returns (Msg); &#125;'
                   [(ngModel)]="d.kafka.codec"
                   (ngModelChange)="markDirty()"
                 >
-                  <option value="json">JSON</option>
-                  <option value="bytes">Bytes (hex / base64)</option>
-                  <option value="iso8583">ISO 8583</option>
+                  @for (c of kafkaCodecs; track c.value) {
+                    <option [value]="c.value">{{ c.label }}</option>
+                  }
                 </select>
               </label>
               <label class="fld">
@@ -1594,6 +1594,130 @@ service Echo &#123; rpc Say (Msg) returns (Msg); &#125;'
                 }
               </label>
             </div>
+
+            @if (d.kafka.codec === "avro") {
+              <h4 class="sub-h">
+                <pp-icon name="format" [size]="13" /> Schema Registry
+                <small class="muted"
+                  >(ADR-0016: read only, PayProbe never registers a schema; TLS
+                  is always verified; the password and token are encrypted at
+                  rest and listed masked in the Secrets Vault)</small
+                >
+              </h4>
+              <p class="muted" style="margin: 0 0 8px">
+                A produced value is encoded with the latest schema of the
+                subject <code>&lt;topic&gt;-value</code> and framed as byte 0,
+                then the 4-byte schema id, then the Avro body. A consumed value
+                is decoded by the id in its header. Decimals arrive as strings
+                ("1500.50"), timestamps as ISO 8601 UTC, bytes as hex. Test
+                connection checks that every topic's subject resolves.
+              </p>
+              <div class="grid2">
+                <label class="fld grid2__full">
+                  <span
+                    >Registry URL
+                    <small class="muted"
+                      >(http(s), no credentials in it)</small
+                    ></span
+                  >
+                  <input
+                    type="text"
+                    [(ngModel)]="d.kafka.registryUrl"
+                    (ngModelChange)="markDirty()"
+                    placeholder="https://schema-registry:8081"
+                  />
+                </label>
+                <label class="fld">
+                  <span
+                    >Username
+                    <small class="muted"
+                      >(basic auth; often an API key)</small
+                    ></span
+                  >
+                  <input
+                    type="text"
+                    [(ngModel)]="d.kafka.registryUsername"
+                    (ngModelChange)="markDirty()"
+                  />
+                </label>
+                <label class="fld">
+                  <span
+                    >Password
+                    <small class="muted"
+                      >(secret; encrypted at rest)</small
+                    ></span
+                  >
+                  <input
+                    type="password"
+                    [(ngModel)]="d.kafka.registryPassword"
+                    (ngModelChange)="markDirty()"
+                    placeholder="••••••"
+                  />
+                </label>
+                <label class="fld">
+                  <span
+                    >Bearer token
+                    <small class="muted"
+                      >(instead of username and password)</small
+                    ></span
+                  >
+                  <input
+                    type="password"
+                    [(ngModel)]="d.kafka.registryToken"
+                    (ngModelChange)="markDirty()"
+                    placeholder="••••••"
+                  />
+                </label>
+                <label class="fld">
+                  <span
+                    >Timeout
+                    <small class="muted"
+                      >(seconds per registry lookup, 5 by default)</small
+                    ></span
+                  >
+                  <input
+                    type="number"
+                    [(ngModel)]="d.kafka.registryTimeoutSec"
+                    (ngModelChange)="markDirty()"
+                    placeholder="5"
+                  />
+                </label>
+                <label class="fld grid2__full">
+                  <span
+                    >Registry CA certificate
+                    <small class="muted"
+                      >(PEM, trusted on top of the system store)</small
+                    ></span
+                  >
+                  <textarea
+                    rows="3"
+                    [(ngModel)]="d.kafka.registryCaPem"
+                    (ngModelChange)="markDirty()"
+                    placeholder="-----BEGIN CERTIFICATE-----"
+                  ></textarea>
+                </label>
+                <label class="fld grid2__full">
+                  <span
+                    >Subject or schema id pins
+                    <small class="muted"
+                      >(optional JSON; only when a topic's subject is not
+                      &lt;topic&gt;-value or a fixed schema id is wanted)</small
+                    ></span
+                  >
+                  <textarea
+                    rows="3"
+                    [(ngModel)]="d.kafka.avroPinsJson"
+                    (ngModelChange)="markDirty()"
+                    placeholder='{"value_subjects": {"pay.auth": "pay.auth-v2"}, "schema_ids": {"pay.auth.reply": 42}}'
+                  ></textarea>
+                </label>
+              </div>
+              @for (p of kafkaAvroProblems(d); track p) {
+                <p class="hint hint--error">
+                  <pp-icon name="info" [size]="13" /> {{ p }}
+                </p>
+              }
+            }
 
             <h4 class="sub-h">
               <pp-icon name="database" [size]="13" /> Topic lifecycle

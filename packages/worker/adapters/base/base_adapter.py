@@ -97,6 +97,14 @@ class BaseAdapter(ABC):
         return current
 
     def _evaluate(self, actual: Any, operator: str, expected: Any) -> bool:
+        if operator in ("lt", "gt", "lte", "gte"):
+            # numeric when both sides are numbers or numeric strings: an Avro
+            # decimal arrives as "5000.00" (ADR-0016), as the flow runner and
+            # the Kafka/NATS matcher already compare
+            try:
+                actual, expected = float(actual), float(expected)
+            except (TypeError, ValueError):
+                pass
         try:
             ops = {
                 "eq": lambda a, e: a == e,

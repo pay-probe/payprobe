@@ -820,7 +820,8 @@ export const ADAPTERS: AdapterSpec[] = [
     availability: "optional",
     direction: "both",
     protocols: ["kafka"],
-    dependency: "aiokafka>=0.15,<1 (pip install 'aiokafka>=0.15,<1')",
+    dependency:
+      "aiokafka>=0.15,<1; fastavro>=1.9,<2 and httpx for the avro codec (pip install 'payprobe-worker[kafka]')",
     source: "packages/worker/adapters/kafka/adapter.py",
     overview: [
       "Like NATS, Kafka is broker-mediated: producers and consumers both connect out to the cluster and meet on topics. A Kafka connection's host/port (or bootstrap_servers) is a bootstrap broker, not a bind target, so Kafka participants are port-less. PayProbe does not run a Kafka broker: it connects to the cluster the team already has and never reconfigures it.",
@@ -828,7 +829,8 @@ export const ADAPTERS: AdapterSpec[] = [
       "aiokafka is an optional dependency, imported lazily: on a worker without it the adapter is unavailable, never an import crash.",
     ],
     protocolNotes: [
-      "Payload codecs are the ones NATS uses: json (default), bytes (raw binary from hex / base64 / text) and iso8583 (a Message Format dialect packs {mti, de:{...}} to ISO 8583 bytes).",
+      "Payload codecs: json (default), bytes (raw binary from hex / base64 / text), iso8583 (a Message Format dialect packs {mti, de:{...}} to ISO 8583 bytes) and, on Kafka only, avro (ADR-0016). An unknown codec name is refused at connect, never sent as JSON.",
+      'avro reads schemas from the team\'s Schema Registry (schema_registry.url, read only: PayProbe never registers a schema). A produced value uses the latest schema of the subject <topic>-value (or a pin in avro.value_subjects / avro.schema_ids) and is framed as byte 0x00, the 4-byte big-endian schema id, then the Avro body. A consumed value is decoded by the id in its header. Scenarios and rules stay JSON: decimals are strings ("1500.50", an over-scale value is refused, never rounded), timestamps ISO 8601 UTC, dates and times ISO, bytes and fixed hex. A message that cannot be decoded becomes {error, hex, schema_id} and the consumer goes on. A subject is looked up once per connection and an id once on first sight: no registry call per message.',
       "Request/reply uses the Spring Kafka headers: kafka_correlationId carries a fresh 32-hex-char correlation id and kafka_replyTopic names the reply topic (both renamable with reply_headers). A responder copies the correlation bytes verbatim into its reply and reuses the request key.",
       "Reply routing: each client instance reads every reply on reply_topic with no consumer group and keeps only its own correlation ids, so N load workers on one connection never steal each other's replies. The cost is N workers x reply rate messages read in total. Nothing is left on the broker (no group, no committed offsets).",
       "Consume (expect an event) waits for the first message on a topic whose key / headers / body match a {path: condition} map (eq, prefix, contains, in, regex, gte, lte). Reading starts at since_ms when given, else at max(connect time, now - 30 s) - 2 s, so an event the previous step caused is not missed.",
@@ -904,7 +906,17 @@ export const ADAPTERS: AdapterSpec[] = [
             key: "codec",
             type: "string",
             default: "json",
-            desc: "Payload codec: json | bytes | iso8583.",
+            desc: "Payload codec: json | bytes | iso8583 | avro.",
+          },
+          {
+            key: "schema_registry",
+            type: "object",
+            desc: "codec avro: {url, auth: {username, password} or {token}, tls: {ca_pem}, timeout_sec (5)}. Read only; TLS is always verified; password and token are secrets.",
+          },
+          {
+            key: "avro",
+            type: "object",
+            desc: "codec avro, optional pins per topic: {value_subjects: {topic: subject}, schema_ids: {topic: id}}. Default subject: <topic>-value, latest version.",
           },
           {
             key: "acks",

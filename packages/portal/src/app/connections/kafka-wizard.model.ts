@@ -7,9 +7,11 @@
 import {
   Connection,
   DEFAULT_KAFKA,
+  KafkaCodec,
   KafkaSaslMechanism,
   KafkaSecurityProtocol,
   blankConnection,
+  kafkaAvroProblems,
   kafkaUsesSasl,
   kafkaUsesTls,
   splitList,
@@ -38,7 +40,12 @@ export interface KafkaWizardForm {
   topics: string;
   /** inbound: consumer group; empty = PayProbe's default per flow / simulator. */
   groupId: string;
-  codec: "json" | "bytes" | "iso8583";
+  codec: KafkaCodec;
+  /** codec avro (ADR-0016): the team's Schema Registry, read only. Token,
+   *  CA and subject pins are set in the full editor. */
+  registryUrl: string;
+  registryUsername: string;
+  registryPassword: string;
   createMissing: boolean;
   partitions: number;
   correlationHeader: string;
@@ -62,6 +69,9 @@ export function blankKafkaWizard(): KafkaWizardForm {
     topics: "",
     groupId: "",
     codec: "json",
+    registryUrl: "",
+    registryUsername: "",
+    registryPassword: "",
     createMissing: false,
     partitions: DEFAULT_KAFKA.createPartitions ?? 3,
     correlationHeader: DEFAULT_KAFKA.correlationHeader,
@@ -138,6 +148,7 @@ export function topicProblems(f: KafkaWizardForm): string[] {
     );
   if (f.createMissing && !(f.partitions >= 1 && f.partitions <= 1000))
     out.push("Partitions must be between 1 and 1000.");
+  out.push(...kafkaAvroProblems(toConnection(f).kafka));
   return out;
 }
 
@@ -167,6 +178,13 @@ export function toConnection(f: KafkaWizardForm): Connection {
     authUsername: sasl ? f.username.trim() : "",
     authPassword: sasl ? f.password : "",
     tlsCaPem: kafkaUsesTls(f.securityProtocol) ? f.caPem.trim() : "",
+    ...(f.codec === "avro"
+      ? {
+          registryUrl: f.registryUrl.trim(),
+          registryUsername: f.registryUsername.trim(),
+          registryPassword: f.registryPassword,
+        }
+      : {}),
   };
   return c;
 }

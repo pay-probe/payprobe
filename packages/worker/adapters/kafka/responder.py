@@ -23,7 +23,8 @@ Config (JSON-friendly)::
       "topics": ["pay.auth"],                    # or a single "topic"
       "group_id": "payprobe.sim.issuer",         # partitions split across members
       "reply_topic": "pay.auth.reply",           # fallback when a request names none
-      "codec": "json",
+      "codec": "json",                           # json | bytes | iso8583 | avro
+      "schema_registry": {"url": "https://registry:8081"},  # avro only (ADR-0016)
       "rules": [
         {"when": {"topic": "pay.auth", "body": {"amount": {"gte": 1000}},
                   "headers": {"source": "pos"}, "key": {"prefix": "4111"}},
@@ -35,6 +36,12 @@ Config (JSON-friendly)::
 Offsets (ADR-0015 decision 7): on the **first** assignment after ``start()``
 every partition moves to its end, so requests left over from an earlier run are
 skipped; later rebalances resume the group's committed offsets.
+
+With the ``avro`` codec (ADR-0016) requests are decoded by the schema id in
+their header and a reply is encoded with the reply topic's value subject
+(``<reply topic>-value``, or the pin in ``avro.value_subjects``). A reply that
+does not fit that schema is not sent: it counts as an error and the requester
+times out.
 
 Chaos reuses :mod:`worker.adapters.tcp.chaos` exactly as the NATS responder does.
 """
@@ -78,7 +85,8 @@ class KafkaResponder:
     def __init__(self, config: dict) -> None:
         self.config = config
         self.protocol = config.get("protocol", self.PROTOCOL)
-        self.codec = str(config.get("codec") or codecs.DEFAULT_CODEC).lower()
+        self.codec = codecs.check(config.get("codec"), "kafka")
+        self._avro = None
         self.rules = config.get("rules", [])
         self.default = config.get("default", {"json": {"status": "ok"}})
 
@@ -127,6 +135,13 @@ class KafkaResponder:
         self._first_assignment = True
         bootstrap = _kafka.bootstrap_from(self.config)
         opts = _kafka.client_opts(self.config)
+        self._avro = _kafka.make_avro(self.codec, self.config)
+        if self._avro is not None:
+            try:  # the fallback reply topic's writer schema now: a missing subject fails start
+                await self._avro.prepare([self.reply_topic])
+            except Exception:
+                await self._close_avro()
+                raise
         producer = _kafka._make_producer(
             bootstrap_servers=bootstrap, acks=_kafka._acks(self.config.get("acks")), **opts
         )
@@ -145,6 +160,7 @@ class KafkaResponder:
         except Exception:
             await producer.stop()
             self._producer = None
+            await self._close_avro()
             raise
         self._consumer = consumer
         self._task = asyncio.create_task(self._loop())
@@ -198,6 +214,12 @@ class KafkaResponder:
                     log.debug("kafka responder: stop error: %s", exc)
         self._assigned = set()
         self._joined.clear()
+        await self._close_avro()
+
+    async def _close_avro(self) -> None:
+        codec, self._avro = self._avro, None
+        if codec is not None:
+            await codec.close()
 
     async def serve_forever(self) -> None:
         await self._closed.wait()
@@ -285,7 +307,7 @@ class KafkaResponder:
             log.warning("kafka responder %s: record failed: %s", self.group_id, exc)
 
     async def _handle(self, msg: Any) -> None:
-        parsed = self._decode(msg)
+        parsed = await self._decode(msg)
         self.received.append(parsed)
         topic = str(parsed.get("topic") or "?")
         self.by_mti[topic] = self.by_mti.get(topic, 0) + 1
@@ -315,7 +337,10 @@ class KafkaResponder:
             return  # consume-only record
 
         body_obj = action.get("json", action.get("body", {}))
-        data = codecs.encode(body_obj, self.codec, self.config)
+        if self._avro is not None:
+            data = await self._avro.encode(body_obj, str(reply_to))
+        else:
+            data = codecs.encode(body_obj, self.codec, self.config)
         if outcome.malformed and self.codec != "iso8583":
             data = (data or b"{}")[:-1] + b',"<<malformed>>' if len(data) > 1 else b"{"
         if outcome.partial:
@@ -329,10 +354,11 @@ class KafkaResponder:
             str(reply_to), data, key=parsed.get("raw_key"), headers=headers or None
         )
 
-    def _decode(self, msg: Any) -> dict:
+    async def _decode(self, msg: Any) -> dict:
         """An inbound record as the dict rules match on: ``topic``, ``key``,
-        ``headers``, ``body`` plus the reply routing fields."""
-        view = _kafka.message_view(msg, self.codec, self.config)
+        ``headers``, ``body`` (plus ``schema_id`` for Avro) and the reply
+        routing fields."""
+        view = await _kafka.decode_view(msg, self.codec, self.config, self._avro)
         raw_headers = getattr(msg, "headers", None)
         reply = _kafka.header_value(raw_headers, self.reply_topic_header)
         view.update(

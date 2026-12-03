@@ -521,6 +521,15 @@ Notes (verified in `orchestrator/api/main.py` + `api/playground.py`):
   `delete_kafka_topic`, `list_kafka_groups`. These act on the real cluster.
 - Real-broker test: `KAFKA_TEST_BOOTSTRAP=localhost:19092` +
   `worker/tests/test_kafka_live.py` (container command in the guide).
+- Avro (ADR-0016, 2026-12-03): `codec: "avro"` + `schema_registry: {url,
+  auth}`. Read only: PayProbe never registers a schema and runs no registry.
+  Produce uses `<topic>-value` latest (pins: `avro.value_subjects`,
+  `avro.schema_ids`); consume decodes by the header id. Decimals are strings.
+  "Subject ... not found" at connect / simulator start / Test: register the
+  schema in the team's registry or pin a subject. A body
+  `{"error": "not Avro: no magic byte ..."}` means the producer did not use the
+  registry framing. An unknown codec name is a connect error (no JSON
+  fallback any more, NATS included).
 
 ## Provenance and maintenance
 

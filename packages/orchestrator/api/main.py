@@ -6044,9 +6044,11 @@ async def _test_kafka_connection(cfg: dict, *, list_topics: bool = False) -> dic
                 "error": "Kafka needs 'aiokafka', which isn't installed in this "
                          "orchestrator image; rebuild it (its Dockerfile installs aiokafka)."}
     except TimeoutError:
+        avro_hint = (" or the schema registry (schema_registry.url, timeout_sec)"
+                     if str(cfg.get("codec") or "").lower() == "avro" else "")
         return {"ok": False, "latency_ms": int((time.monotonic() - start) * 1000),
-                "error": f"no answer from the brokers within {timeout:g} s (check the "
-                         "bootstrap address, security_protocol and SASL settings)"}
+                "error": f"no answer from the brokers{avro_hint} within {timeout:g} s "
+                         "(check the bootstrap address, security_protocol and SASL settings)"}
     except Exception as exc:  # noqa: BLE001 - report, don't raise
         return {"ok": False, "latency_ms": int((time.monotonic() - start) * 1000),
                 "error": f"{type(exc).__name__}: {exc}"}
@@ -6054,7 +6056,7 @@ async def _test_kafka_connection(cfg: dict, *, list_topics: bool = False) -> dic
     v = kafka_admin.verdict(cfg, res)
     return {"ok": v["ok"], "latency_ms": latency, "error": v["error"], "detail": v["detail"],
             "kafka": {k: res[k] for k in ("brokers", "cluster_id", "topics", "topic_names",
-                                          "topic_names_truncated") if k in res}
+                                          "topic_names_truncated", "registry") if k in res}
             | {"will_create": v["will_create"]}}
 
 

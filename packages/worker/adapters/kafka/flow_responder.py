@@ -79,6 +79,7 @@ class KafkaFlowResponder(FlowTraceMixin, KafkaResponder):
             "group": self.group_id,
             "reply_topic": parsed.get("reply_topic") or None,
             "headers": parsed.get("headers"),
+            **({"schema_id": parsed["schema_id"]} if parsed.get("schema_id") is not None else {}),
             "body": parsed.get("body"),
         }
 
