@@ -14,8 +14,10 @@ images install it. The `avro` codec also needs `fastavro` (`>=1.9,<2`) and
 
 ## 1. Create the connection
 
-The quickest way is the **Kafka wizard** (Connections page, button *Kafka
-wizard*, or `/connections/kafka-wizard`):
+The quickest way is the **Kafka wizard** (Connections page, *+ New
+connection*, Kafka, *Guided setup*; or `/connections/new/kafka`; the old
+`/connections/kafka-wizard` redirects there). It shares its frame with the
+other connection wizards ([connection-wizards.md](connection-wizards.md)):
 
 1. **What PayProbe does**: *sends* (scenario steps and load runs produce,
    request, consume) or *answers* (a responder simulator or a participant flow

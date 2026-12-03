@@ -384,11 +384,30 @@ class HSMAdapter(BaseAdapter):
         return conn
 
     async def health_check(self) -> bool:
+        """Send ``NC`` (diagnostics). Never raises; ``last_health`` holds what
+        the HSM said: its error code, LMK check value and firmware, so Test
+        connection shows *which* HSM answered (ADR-0017 decision 7). The LMK
+        check value is a check value, not key material."""
         try:
             parsed = await self._pick().send("NC", "")
-            return parsed.get("error_code") == "00"
-        except Exception:  # noqa: BLE001 — never raise from a health check
+        except Exception as exc:  # noqa: BLE001 - never raise from a health check
+            self.last_health = {
+                "mode": "NC",
+                "healthy": False,
+                "error": str(exc) or type(exc).__name__,
+            }
             return False
+        code = parsed.get("error_code")
+        healthy = code == "00"
+        report: dict = {"mode": "NC", "healthy": healthy, "error_code": code, "error": None}
+        if healthy:
+            nc = _parse_action_result("nc", parsed)
+            report.update(nc)
+            report["detail"] = f"LMK check {nc['lmk_check']} · firmware {nc['firmware']}"
+        else:
+            report["error"] = f"HSM error {code}"
+        self.last_health = report
+        return healthy
 
     # -- execution -----------------------------------------------------------
 

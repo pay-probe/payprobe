@@ -1,695 +1,618 @@
-<div class="wz">
-  <pp-page-header>
-    <div subtitle>
-      <span class="muted"
-        >Connect PayProbe to a Kafka cluster you already run. PayProbe never
-        runs or reconfigures the cluster.</span
-      >
-    </div>
-  </pp-page-header>
-
-  <div class="wz__body">
-    <a class="back" routerLink="/connections">
-      <pp-icon name="arrow-left" [size]="14" /> Connections
-    </a>
-
-    <ol class="steps">
-      @for (s of stepDefs; track s.n) {
-        <li
-          [class.on]="step() === s.n"
-          [class.done]="step() > s.n"
-          (click)="jump(s.n)"
+<pp-wizard-shell
+  icon="message"
+  subtitle="Connect PayProbe to a Kafka cluster you already run. PayProbe never runs or reconfigures the cluster."
+  [steps]="stepLabels"
+  [step]="step()"
+  [canNext]="canNext()"
+  (stepChange)="go($event)"
+>
+  <!-- STEP 1 · direction + name -->
+  @if (step() === 1) {
+    <section class="card">
+      <h3>What will PayProbe do on this cluster?</h3>
+      <div class="choices">
+        <button
+          type="button"
+          class="choice"
+          [class.choice--on]="f.direction === 'outbound'"
+          (click)="setDirection('outbound')"
         >
-          <span class="steps__dot">
-            @if (step() > s.n) {
-              <pp-icon name="check" [size]="12" />
-            } @else {
-              {{ s.n }}
-            }
-          </span>
-          <span class="steps__label">{{ s.label }}</span>
-        </li>
-      }
-    </ol>
+          <span class="choice__head"
+            ><pp-icon name="send" [size]="16" /> PayProbe sends</span
+          >
+          <span class="muted"
+            >Scenario steps produce messages, send a request and wait for the
+            reply, or wait for an event your service emits. Load runs use the
+            same connection.</span
+          >
+        </button>
+        <button
+          type="button"
+          class="choice"
+          [class.choice--on]="f.direction === 'inbound'"
+          (click)="setDirection('inbound')"
+        >
+          <span class="choice__head"
+            ><pp-icon name="server" [size]="16" /> PayProbe answers</span
+          >
+          <span class="muted"
+            >A Kafka responder simulator or a participant flow joins a consumer
+            group, reads your service's requests and replies on the topic the
+            request names.</span
+          >
+        </button>
+      </div>
+      <div class="grid2">
+        <label class="field">
+          <span>Name</span>
+          <input
+            type="text"
+            [(ngModel)]="f.name"
+            placeholder="e.g. kafka_auth"
+            autocomplete="off"
+          />
+          @if (f.name.trim()) {
+            <small class="muted"
+              >Saved as <code>{{ slugName(f.name) }}</code
+              >; scenario steps refer to it by this name.</small
+            >
+          }
+        </label>
+        <label class="field">
+          <span>Description <small class="muted">(optional)</small></span>
+          <input
+            type="text"
+            [(ngModel)]="f.description"
+            placeholder="What this connection reaches"
+          />
+        </label>
+      </div>
+      <pp-wizard-problems [problems]="directionProblems()" />
+    </section>
+  }
 
-    <!-- STEP 1 · direction + name -->
-    @if (step() === 1) {
-      <section class="card">
-        <h3>What will PayProbe do on this cluster?</h3>
-        <div class="choices">
+  <!-- STEP 2 · cluster + security -->
+  @if (step() === 2) {
+    <section class="card">
+      <h3>Brokers</h3>
+      <label class="field">
+        <span>Bootstrap brokers <small class="muted">(host:port)</small></span>
+        <textarea
+          rows="2"
+          [(ngModel)]="f.bootstrap"
+          (ngModelChange)="clusterChanged()"
+          placeholder="broker-1:9092, broker-2:9092"
+        ></textarea>
+        <small class="muted"
+          >One reachable broker is enough to start. PayProbe then talks to every
+          broker the cluster advertises, so the orchestrator must reach those
+          addresses too, not only these.</small
+        >
+      </label>
+    </section>
+
+    <section class="card">
+      <h3>Security</h3>
+      <div class="choices choices--4">
+        @for (p of protocols; track p.value) {
           <button
             type="button"
-            class="choice"
-            [class.choice--on]="f.direction === 'outbound'"
-            (click)="setDirection('outbound')"
+            class="choice choice--small"
+            [class.choice--on]="f.securityProtocol === p.value"
+            (click)="f.securityProtocol = p.value; clusterChanged()"
           >
-            <span class="choice__head"
-              ><pp-icon name="send" [size]="16" /> PayProbe sends</span
-            >
-            <span class="muted"
-              >Scenario steps produce messages, send a request and wait for the
-              reply, or wait for an event your service emits. Load runs use the
-              same connection.</span
-            >
+            <span class="choice__head">
+              <pp-icon
+                [name]="usesTls(p.value) ? 'lock' : 'shield'"
+                [size]="14"
+              />
+              {{ p.value }}
+            </span>
+            <span class="muted">{{ p.hint }}</span>
           </button>
-          <button
-            type="button"
-            class="choice"
-            [class.choice--on]="f.direction === 'inbound'"
-            (click)="setDirection('inbound')"
-          >
-            <span class="choice__head"
-              ><pp-icon name="server" [size]="16" /> PayProbe answers</span
-            >
-            <span class="muted"
-              >A Kafka responder simulator or a participant flow joins a
-              consumer group, reads your service's requests and replies on the
-              topic the request names.</span
-            >
-          </button>
-        </div>
-        <div class="grid2">
+        }
+      </div>
+
+      @if (usesSasl(f.securityProtocol)) {
+        <div class="grid3">
           <label class="field">
-            <span>Name</span>
+            <span>SASL mechanism</span>
+            <select
+              [(ngModel)]="f.saslMechanism"
+              (ngModelChange)="clusterChanged()"
+            >
+              @for (m of mechanisms; track m) {
+                <option [value]="m">{{ m }}</option>
+              }
+            </select>
+          </label>
+          <label class="field">
+            <span>Username</span>
             <input
               type="text"
-              [(ngModel)]="f.name"
-              placeholder="e.g. kafka_auth"
+              [(ngModel)]="f.username"
+              (ngModelChange)="clusterChanged()"
               autocomplete="off"
             />
-            @if (f.name.trim()) {
-              <small class="muted"
-                >Saved as <code>{{ slugName(f.name) }}</code
-                >; scenario steps refer to it by this name.</small
-              >
-            }
           </label>
           <label class="field">
-            <span>Description <small class="muted">(optional)</small></span>
+            <span>Password</span>
             <input
-              type="text"
-              [(ngModel)]="f.description"
-              placeholder="What this connection reaches"
+              type="password"
+              [(ngModel)]="f.password"
+              (ngModelChange)="clusterChanged()"
+              autocomplete="new-password"
             />
           </label>
         </div>
-        <ng-container
-          *ngTemplateOutlet="
-            problemsTpl;
-            context: { $implicit: directionProblems() }
-          "
-        />
-      </section>
-    }
+        <small class="muted"
+          >The password is stored in the connection, encrypted at rest, and
+          listed masked in the Secrets Vault.</small
+        >
+      }
 
-    <!-- STEP 2 · cluster + security -->
-    @if (step() === 2) {
-      <section class="card">
-        <h3>Brokers</h3>
+      @if (usesTls(f.securityProtocol)) {
         <label class="field">
           <span
-            >Bootstrap brokers <small class="muted">(host:port)</small></span
+            >CA certificate (PEM) <small class="muted">(optional)</small></span
           >
           <textarea
-            rows="2"
-            [(ngModel)]="f.bootstrap"
+            rows="3"
+            [(ngModel)]="f.caPem"
             (ngModelChange)="clusterChanged()"
-            placeholder="broker-1:9092, broker-2:9092"
+            placeholder="-----BEGIN CERTIFICATE-----"
           ></textarea>
           <small class="muted"
-            >One reachable broker is enough to start. PayProbe then talks to
-            every broker the cluster advertises, so the orchestrator must reach
-            those addresses too, not only these.</small
+            >Only when the brokers use a certificate from a private CA. The
+            system trust store is used as well; verification is never switched
+            off.</small
           >
         </label>
-      </section>
+      }
+    </section>
 
-      <section class="card">
-        <h3>Security</h3>
-        <div class="choices choices--4">
-          @for (p of protocols; track p.value) {
-            <button
-              type="button"
-              class="choice choice--small"
-              [class.choice--on]="f.securityProtocol === p.value"
-              (click)="f.securityProtocol = p.value; clusterChanged()"
+    <section class="card">
+      <div class="row">
+        <button
+          class="btn btn--primary"
+          [disabled]="clusterProblems().length > 0 || testing()"
+          (click)="testCluster()"
+        >
+          <pp-icon name="plug" [size]="14" />
+          {{ testing() ? "Testing…" : "Test cluster" }}
+        </button>
+        <span class="muted"
+          >Read-only: asks for cluster metadata and the topic list. Nothing is
+          created.</span
+        >
+      </div>
+      @if (clusterTest(); as t) {
+        @if (t.ok) {
+          <div class="result result--ok">
+            <pp-badge tone="success"
+              >reachable · {{ t.kafka?.brokers }} broker(s) ·
+              {{ t.latency_ms }} ms</pp-badge
             >
-              <span class="choice__head">
-                <pp-icon
-                  [name]="usesTls(p.value) ? 'lock' : 'shield'"
-                  [size]="14"
-                />
-                {{ p.value }}
-              </span>
-              <span class="muted">{{ p.hint }}</span>
-            </button>
-          }
-        </div>
-
-        @if (usesSasl(f.securityProtocol)) {
-          <div class="grid3">
-            <label class="field">
-              <span>SASL mechanism</span>
-              <select
-                [(ngModel)]="f.saslMechanism"
-                (ngModelChange)="clusterChanged()"
-              >
-                @for (m of mechanisms; track m) {
-                  <option [value]="m">{{ m }}</option>
-                }
-              </select>
-            </label>
-            <label class="field">
-              <span>Username</span>
-              <input
-                type="text"
-                [(ngModel)]="f.username"
-                (ngModelChange)="clusterChanged()"
-                autocomplete="off"
-              />
-            </label>
-            <label class="field">
-              <span>Password</span>
-              <input
-                type="password"
-                [(ngModel)]="f.password"
-                (ngModelChange)="clusterChanged()"
-                autocomplete="new-password"
-              />
-            </label>
-          </div>
-          <small class="muted"
-            >The password is stored in the connection, encrypted at rest, and
-            listed masked in the Secrets Vault.</small
-          >
-        }
-
-        @if (usesTls(f.securityProtocol)) {
-          <label class="field">
-            <span
-              >CA certificate (PEM)
-              <small class="muted">(optional)</small></span
-            >
-            <textarea
-              rows="3"
-              [(ngModel)]="f.caPem"
-              (ngModelChange)="clusterChanged()"
-              placeholder="-----BEGIN CERTIFICATE-----"
-            ></textarea>
-            <small class="muted"
-              >Only when the brokers use a certificate from a private CA. The
-              system trust store is used as well; verification is never switched
-              off.</small
-            >
-          </label>
-        }
-      </section>
-
-      <section class="card">
-        <div class="row">
-          <button
-            class="btn btn--primary"
-            [disabled]="clusterProblems().length > 0 || testing()"
-            (click)="testCluster()"
-          >
-            <pp-icon name="plug" [size]="14" />
-            {{ testing() ? "Testing…" : "Test cluster" }}
-          </button>
-          <span class="muted"
-            >Read-only: asks for cluster metadata and the topic list. Nothing is
-            created.</span
-          >
-        </div>
-        @if (clusterTest(); as t) {
-          @if (t.ok) {
-            <div class="result result--ok">
-              <pp-badge tone="success"
-                >reachable · {{ t.kafka?.brokers }} broker(s) ·
-                {{ t.latency_ms }} ms</pp-badge
-              >
-              @if (t.kafka?.cluster_id) {
-                <span class="muted">cluster {{ t.kafka?.cluster_id }}</span>
+            @if (t.kafka?.cluster_id) {
+              <span class="muted">cluster {{ t.kafka?.cluster_id }}</span>
+            }
+            <span class="muted"
+              >{{ clusterTopics().length }} topic(s) visible
+              @if (topicListTruncated()) {
+                (first {{ clusterTopics().length }} only)
               }
-              <span class="muted"
-                >{{ clusterTopics().length }} topic(s) visible
-                @if (topicListTruncated()) {
-                  (first {{ clusterTopics().length }} only)
-                }
-              </span>
-            </div>
-          } @else {
-            <div class="result result--bad">
-              <pp-badge tone="danger">not reachable</pp-badge>
-              <span>{{ t.error }}</span>
-            </div>
-            <ul class="hints">
-              <li>
-                Check each host:port, and that the port is the listener for the
-                chosen security protocol.
-              </li>
-              <li>
-                A cluster that advertises an address like
-                <code>localhost</code> works only from the broker's own host.
-              </li>
-              <li>
-                An authentication error means the mechanism, username or
-                password is wrong.
-              </li>
-            </ul>
-          }
-        }
-        <ng-container
-          *ngTemplateOutlet="
-            problemsTpl;
-            context: { $implicit: clusterProblems() }
-          "
-        />
-      </section>
-    }
-
-    <!-- STEP 3 · topics -->
-    @if (step() === 3) {
-      <datalist id="kafka-wizard-topics">
-        @for (t of clusterTopics(); track t) {
-          <option [value]="t"></option>
-        }
-      </datalist>
-      <section class="card">
-        <h3>Topics</h3>
-        <p class="muted">
-          Pick from the {{ clusterTopics().length }} topic(s) the cluster
-          listed, or type a name: a topic your account cannot see, or one to be
-          created, is typed.
-        </p>
-        @if (f.direction === "outbound") {
-          <div class="grid2">
-            <label class="field">
-              <span>Request topic</span>
-              <input
-                type="text"
-                list="kafka-wizard-topics"
-                [(ngModel)]="f.topic"
-                (ngModelChange)="topicsChanged()"
-                placeholder="the topic your service consumes"
-              />
-              <small class="muted"
-                >Where scenario steps produce messages and requests.</small
-              >
-            </label>
-            <label class="field">
-              <span>Reply topic <small class="muted">(optional)</small></span>
-              <input
-                type="text"
-                list="kafka-wizard-topics"
-                [(ngModel)]="f.replyTopic"
-                (ngModelChange)="topicsChanged()"
-              />
-              <small class="muted"
-                >Needed for request/reply steps: your service produces the reply
-                here and copies the <code>kafka_correlationId</code> header.
-                Leave empty to only produce or wait for events.</small
-              >
-            </label>
+            </span>
           </div>
         } @else {
-          <div class="grid2">
-            <label class="field">
-              <span>Topics consumed</span>
-              <input
-                type="text"
-                list="kafka-wizard-topics"
-                [(ngModel)]="f.topics"
-                (ngModelChange)="topicsChanged()"
-                placeholder="comma separated"
-              />
-              <small class="muted"
-                >The requests your service sends, which the responder or flow
-                answers.</small
-              >
-            </label>
-            <label class="field">
-              <span
-                >Consumer group <small class="muted">(optional)</small></span
-              >
-              <input
-                type="text"
-                [(ngModel)]="f.groupId"
-                placeholder="default: payprobe.sim.<id> / payprobe.flow.<id>"
-              />
-              <small class="muted"
-                >Instances in one group share the partitions. Two different
-                flows on one topic need explicit groups, or a network refuses to
-                start (409).</small
-              >
-            </label>
-            <label class="field">
-              <span
-                >Fallback reply topic
-                <small class="muted">(optional)</small></span
-              >
-              <input
-                type="text"
-                list="kafka-wizard-topics"
-                [(ngModel)]="f.replyTopic"
-                (ngModelChange)="topicsChanged()"
-              />
-              <small class="muted"
-                >Used only when a request carries no
-                <code>kafka_replyTopic</code> header.</small
-              >
-            </label>
+          <div class="result result--bad">
+            <pp-badge tone="danger">not reachable</pp-badge>
+            <span>{{ t.error }}</span>
           </div>
+          <ul class="hints">
+            <li>
+              Check each host:port, and that the port is the listener for the
+              chosen security protocol.
+            </li>
+            <li>
+              A cluster that advertises an address like
+              <code>localhost</code> works only from the broker's own host.
+            </li>
+            <li>
+              An authentication error means the mechanism, username or password
+              is wrong.
+            </li>
+          </ul>
         }
-        <label class="field field--narrow">
-          <span>Message body</span>
-          <select [(ngModel)]="f.codec" (ngModelChange)="topicsChanged()">
-            @for (c of codecs; track c.value) {
-              <option [value]="c.value">{{ c.label }}</option>
-            }
-          </select>
-        </label>
-        @if (f.codec === "avro") {
-          <div class="grid3">
-            <label class="field">
-              <span
-                >Schema Registry URL
-                <small class="muted"
-                  >(read only; no credentials in it)</small
-                ></span
-              >
-              <input
-                type="text"
-                [(ngModel)]="f.registryUrl"
-                (ngModelChange)="topicsChanged()"
-                placeholder="https://schema-registry:8081"
-              />
-            </label>
-            <label class="field">
-              <span
-                >Registry username <small class="muted">(optional)</small></span
-              >
-              <input
-                type="text"
-                [(ngModel)]="f.registryUsername"
-                (ngModelChange)="topicsChanged()"
-              />
-            </label>
-            <label class="field">
-              <span
-                >Registry password
-                <small class="muted">(encrypted at rest)</small></span
-              >
-              <input
-                type="password"
-                [(ngModel)]="f.registryPassword"
-                (ngModelChange)="topicsChanged()"
-              />
-            </label>
-          </div>
-          <p class="muted">
-            Each topic's value schema is the latest version of the subject
-            <code>&lt;topic&gt;-value</code>. Check topics also checks that
-            subject. A bearer token, a registry CA or a pinned subject are set
-            in the full editor after saving.
-          </p>
-        }
+      }
+      <pp-wizard-problems [problems]="clusterProblems()" />
+    </section>
+  }
 
-        @if (chosenTopics().length) {
-          <table class="topics">
-            <thead>
+  <!-- STEP 3 · topics -->
+  @if (step() === 3) {
+    <datalist id="kafka-wizard-topics">
+      @for (t of clusterTopics(); track t) {
+        <option [value]="t"></option>
+      }
+    </datalist>
+    <section class="card">
+      <h3>Topics</h3>
+      <p class="muted">
+        Pick from the {{ clusterTopics().length }} topic(s) the cluster listed,
+        or type a name: a topic your account cannot see, or one to be created,
+        is typed.
+      </p>
+      @if (f.direction === "outbound") {
+        <div class="grid2">
+          <label class="field">
+            <span>Request topic</span>
+            <input
+              type="text"
+              list="kafka-wizard-topics"
+              [(ngModel)]="f.topic"
+              (ngModelChange)="topicsChanged()"
+              placeholder="the topic your service consumes"
+            />
+            <small class="muted"
+              >Where scenario steps produce messages and requests.</small
+            >
+          </label>
+          <label class="field">
+            <span>Reply topic <small class="muted">(optional)</small></span>
+            <input
+              type="text"
+              list="kafka-wizard-topics"
+              [(ngModel)]="f.replyTopic"
+              (ngModelChange)="topicsChanged()"
+            />
+            <small class="muted"
+              >Needed for request/reply steps: your service produces the reply
+              here and copies the <code>kafka_correlationId</code> header. Leave
+              empty to only produce or wait for events.</small
+            >
+          </label>
+        </div>
+      } @else {
+        <div class="grid2">
+          <label class="field">
+            <span>Topics consumed</span>
+            <input
+              type="text"
+              list="kafka-wizard-topics"
+              [(ngModel)]="f.topics"
+              (ngModelChange)="topicsChanged()"
+              placeholder="comma separated"
+            />
+            <small class="muted"
+              >The requests your service sends, which the responder or flow
+              answers.</small
+            >
+          </label>
+          <label class="field">
+            <span>Consumer group <small class="muted">(optional)</small></span>
+            <input
+              type="text"
+              [(ngModel)]="f.groupId"
+              placeholder="default: payprobe.sim.<id> / payprobe.flow.<id>"
+            />
+            <small class="muted"
+              >Instances in one group share the partitions. Two different flows
+              on one topic need explicit groups, or a network refuses to start
+              (409).</small
+            >
+          </label>
+          <label class="field">
+            <span
+              >Fallback reply topic
+              <small class="muted">(optional)</small></span
+            >
+            <input
+              type="text"
+              list="kafka-wizard-topics"
+              [(ngModel)]="f.replyTopic"
+              (ngModelChange)="topicsChanged()"
+            />
+            <small class="muted"
+              >Used only when a request carries no
+              <code>kafka_replyTopic</code> header.</small
+            >
+          </label>
+        </div>
+      }
+      <label class="field field--narrow">
+        <span>Message body</span>
+        <select [(ngModel)]="f.codec" (ngModelChange)="topicsChanged()">
+          @for (c of codecs; track c.value) {
+            <option [value]="c.value">{{ c.label }}</option>
+          }
+        </select>
+      </label>
+      @if (f.codec === "avro") {
+        <div class="grid3">
+          <label class="field">
+            <span
+              >Schema Registry URL
+              <small class="muted"
+                >(read only; no credentials in it)</small
+              ></span
+            >
+            <input
+              type="text"
+              [(ngModel)]="f.registryUrl"
+              (ngModelChange)="topicsChanged()"
+              placeholder="https://schema-registry:8081"
+            />
+          </label>
+          <label class="field">
+            <span
+              >Registry username <small class="muted">(optional)</small></span
+            >
+            <input
+              type="text"
+              [(ngModel)]="f.registryUsername"
+              (ngModelChange)="topicsChanged()"
+            />
+          </label>
+          <label class="field">
+            <span
+              >Registry password
+              <small class="muted">(encrypted at rest)</small></span
+            >
+            <input
+              type="password"
+              [(ngModel)]="f.registryPassword"
+              (ngModelChange)="topicsChanged()"
+            />
+          </label>
+        </div>
+        <p class="muted">
+          Each topic's value schema is the latest version of the subject
+          <code>&lt;topic&gt;-value</code>. Check topics also checks that
+          subject. A bearer token, a registry CA or a pinned subject are set in
+          the full editor after saving.
+        </p>
+      }
+
+      @if (chosenTopics().length) {
+        <table class="topics">
+          <thead>
+            <tr>
+              <th>Topic</th>
+              <th>On the cluster</th>
+              <th>Partitions</th>
+              @if (f.codec === "avro") {
+                <th>Value schema</th>
+              }
+            </tr>
+          </thead>
+          <tbody>
+            @for (t of chosenTopics(); track t) {
               <tr>
-                <th>Topic</th>
-                <th>On the cluster</th>
-                <th>Partitions</th>
+                <td>
+                  <code>{{ t }}</code>
+                </td>
+                <td>
+                  @switch (topicState(t)) {
+                    @case ("exists") {
+                      <pp-badge tone="success">exists</pp-badge>
+                    }
+                    @case ("missing") {
+                      <pp-badge [tone]="f.createMissing ? 'info' : 'warning'">{{
+                        f.createMissing ? "will be created" : "not found"
+                      }}</pp-badge>
+                    }
+                    @default {
+                      <pp-badge tone="neutral">not in the listed part</pp-badge>
+                    }
+                  }
+                </td>
+                <td>{{ partitionsOf(t) ?? "–" }}</td>
                 @if (f.codec === "avro") {
-                  <th>Value schema</th>
-                }
-              </tr>
-            </thead>
-            <tbody>
-              @for (t of chosenTopics(); track t) {
-                <tr>
                   <td>
-                    <code>{{ t }}</code>
-                  </td>
-                  <td>
-                    @switch (topicState(t)) {
-                      @case ("exists") {
-                        <pp-badge tone="success">exists</pp-badge>
-                      }
-                      @case ("missing") {
-                        <pp-badge
-                          [tone]="f.createMissing ? 'info' : 'warning'"
-                          >{{
-                            f.createMissing ? "will be created" : "not found"
-                          }}</pp-badge
+                    @if (subjectOf(t); as s) {
+                      @if (s.error) {
+                        <pp-badge tone="danger" [attr.title]="s.error"
+                          >{{ s.subject }} missing</pp-badge
+                        >
+                      } @else {
+                        <pp-badge tone="success"
+                          >{{ s.subject || "pinned" }} · id
+                          {{ s.schema_id }}</pp-badge
                         >
                       }
-                      @default {
-                        <pp-badge tone="neutral"
-                          >not in the listed part</pp-badge
-                        >
-                      }
+                    } @else {
+                      <span class="muted">{{
+                        registryError() ? "registry not reached" : "–"
+                      }}</span>
                     }
                   </td>
-                  <td>{{ partitionsOf(t) ?? "–" }}</td>
-                  @if (f.codec === "avro") {
-                    <td>
-                      @if (subjectOf(t); as s) {
-                        @if (s.error) {
-                          <pp-badge tone="danger" [attr.title]="s.error"
-                            >{{ s.subject }} missing</pp-badge
-                          >
-                        } @else {
-                          <pp-badge tone="success"
-                            >{{ s.subject || "pinned" }} · id
-                            {{ s.schema_id }}</pp-badge
-                          >
-                        }
-                      } @else {
-                        <span class="muted">{{
-                          registryError() ? "registry not reached" : "–"
-                        }}</span>
-                      }
-                    </td>
-                  }
-                </tr>
-              }
-            </tbody>
-          </table>
-        }
+                }
+              </tr>
+            }
+          </tbody>
+        </table>
+      }
 
-        @if (missingTopics().length) {
-          <div class="create" [class.create--on]="f.createMissing">
-            <label class="pick">
-              <input
-                type="checkbox"
-                [(ngModel)]="f.createMissing"
-                (ngModelChange)="topicsChanged()"
-              />
-              Create the missing topic(s) at the first connect of a run
-            </label>
-            @if (f.createMissing) {
-              <label class="field field--narrow">
-                <span>Partitions</span>
-                <input
-                  type="number"
-                  min="1"
-                  max="1000"
-                  [(ngModel)]="f.partitions"
-                  (ngModelChange)="topicsChanged()"
-                />
-              </label>
-              <small class="muted"
-                >PayProbe creates them on your cluster with 1 h retention and a
-                replication factor of min(3, brokers). It never deletes them;
-                remove them on the Kafka page when you are done.</small
-              >
-            } @else {
-              <small class="muted"
-                >The check fails until these exist: create them on your cluster
-                (or on the Kafka page after saving), or tick the box.</small
-              >
-            }
-          </div>
-        }
-
-        <div class="row">
-          <button
-            class="btn btn--primary"
-            [disabled]="topicProblems().length > 0 || testing()"
-            (click)="checkTopics()"
-          >
-            <pp-icon name="rotate-cw" [size]="14" />
-            {{ testing() ? "Checking…" : "Check topics" }}
-          </button>
-          <span class="muted">Read-only, like the cluster test.</span>
-        </div>
-        @if (topicTest(); as t) {
-          <div
-            class="result"
-            [class.result--ok]="t.ok"
-            [class.result--bad]="!t.ok"
-          >
-            <pp-badge [tone]="t.ok ? 'success' : 'danger'">{{
-              t.ok ? "ready" : "not ready"
-            }}</pp-badge>
-            <span>{{ t.ok ? t.detail : t.error }}</span>
-          </div>
-        }
-        <ng-container
-          *ngTemplateOutlet="
-            problemsTpl;
-            context: { $implicit: topicProblems() }
-          "
-        />
-      </section>
-    }
-
-    <!-- STEP 4 · review + save -->
-    @if (step() === 4) {
-      <section class="card">
-        <h3>Review</h3>
-        <dl class="review">
-          <dt>Name</dt>
-          <dd>
-            <code>{{ slugName(f.name) }}</code>
-            @if (f.description.trim()) {
-              <span class="muted"> · {{ f.description }}</span>
-            }
-          </dd>
-          <dt>PayProbe</dt>
-          <dd>
-            {{
-              f.direction === "inbound"
-                ? "answers (consumer: simulator or participant flow)"
-                : "sends (scenario steps and load runs)"
-            }}
-          </dd>
-          <dt>Brokers</dt>
-          <dd>
-            <code>{{ f.bootstrap }}</code>
-          </dd>
-          <dt>Security</dt>
-          <dd>
-            {{ f.securityProtocol }}
-            @if (usesSasl(f.securityProtocol)) {
-              · {{ f.saslMechanism }} as <code>{{ f.username }}</code> ·
-              password set
-            }
-            @if (usesTls(f.securityProtocol)) {
-              ·
-              {{
-                f.caPem.trim()
-                  ? "custom CA + system trust store"
-                  : "system trust store"
-              }}
-            }
-          </dd>
-          <dt>Topics</dt>
-          <dd>
-            @for (t of chosenTopics(); track t; let last = $last) {
-              <code>{{ t }}</code
-              >{{ last ? "" : ", " }}
-            }
-            @if (f.createMissing) {
-              <span class="muted">
-                · missing ones created ({{ f.partitions }} partitions)</span
-              >
-            }
-          </dd>
-          @if (f.direction === "inbound") {
-            <dt>Consumer group</dt>
-            <dd>
-              {{ f.groupId.trim() || "PayProbe default per flow / simulator" }}
-            </dd>
-          }
-          <dt>Message body</dt>
-          <dd>{{ codecLabel() }}</dd>
-          @if (f.codec === "avro") {
-            <dt>Schema Registry</dt>
-            <dd>
-              <code>{{ f.registryUrl }}</code>
-              @if (f.registryUsername.trim()) {
-                <span class="muted"> · as {{ f.registryUsername.trim() }}</span>
-              }
-            </dd>
-          }
-        </dl>
-      </section>
-
-      @if (f.direction === "outbound") {
-        <details class="card">
-          <summary>
-            Request/reply details
-            <span class="muted"
-              >· {{ f.correlationHeader }} / {{ f.replyTopicHeader }} ·
-              {{ f.requestTimeoutSec }} s</span
-            >
-          </summary>
-          <p class="muted">
-            Change these only when your service uses other header names. The
-            defaults are the Spring Kafka request/reply convention.
-          </p>
-          <div class="grid3">
-            <label class="field">
-              <span>Correlation header</span>
-              <input type="text" [(ngModel)]="f.correlationHeader" />
-            </label>
-            <label class="field">
-              <span>Reply-topic header</span>
-              <input type="text" [(ngModel)]="f.replyTopicHeader" />
-            </label>
-            <label class="field">
-              <span>Reply timeout (s)</span>
+      @if (missingTopics().length) {
+        <div class="create" [class.create--on]="f.createMissing">
+          <label class="pick">
+            <input
+              type="checkbox"
+              [(ngModel)]="f.createMissing"
+              (ngModelChange)="topicsChanged()"
+            />
+            Create the missing topic(s) at the first connect of a run
+          </label>
+          @if (f.createMissing) {
+            <label class="field field--narrow">
+              <span>Partitions</span>
               <input
                 type="number"
-                min="0.1"
-                step="0.5"
-                [(ngModel)]="f.requestTimeoutSec"
+                min="1"
+                max="1000"
+                [(ngModel)]="f.partitions"
+                (ngModelChange)="topicsChanged()"
               />
             </label>
-          </div>
-        </details>
+            <small class="muted"
+              >PayProbe creates them on your cluster with 1 h retention and a
+              replication factor of min(3, brokers). It never deletes them;
+              remove them on the Kafka page when you are done.</small
+            >
+          } @else {
+            <small class="muted"
+              >The check fails until these exist: create them on your cluster
+              (or on the Kafka page after saving), or tick the box.</small
+            >
+          }
+        </div>
       }
 
-      <section class="card">
-        <div class="row">
-          <button
-            class="btn btn--primary"
-            [disabled]="saving()"
-            (click)="save()"
-          >
-            <pp-icon name="check" [size]="14" />
-            {{ saving() ? "Saving…" : "Save connection" }}
-          </button>
-          <span class="muted"
-            >Saved as an ordinary connection; you land in the full editor to
-            fine-tune it.</span
-          >
+      <div class="row">
+        <button
+          class="btn btn--primary"
+          [disabled]="topicProblems().length > 0 || testing()"
+          (click)="checkTopics()"
+        >
+          <pp-icon name="rotate-cw" [size]="14" />
+          {{ testing() ? "Checking…" : "Check topics" }}
+        </button>
+        <span class="muted">Read-only, like the cluster test.</span>
+      </div>
+      @if (topicTest(); as t) {
+        <div
+          class="result"
+          [class.result--ok]="t.ok"
+          [class.result--bad]="!t.ok"
+        >
+          <pp-badge [tone]="t.ok ? 'success' : 'danger'">{{
+            t.ok ? "ready" : "not ready"
+          }}</pp-badge>
+          <span>{{ t.ok ? t.detail : t.error }}</span>
         </div>
-      </section>
+      }
+      <pp-wizard-problems [problems]="topicProblems()" />
+    </section>
+  }
+
+  <!-- STEP 4 · review + save -->
+  @if (step() === 4) {
+    <section class="card">
+      <h3>Review</h3>
+      <dl class="review">
+        <dt>Name</dt>
+        <dd>
+          <code>{{ slugName(f.name) }}</code>
+          @if (f.description.trim()) {
+            <span class="muted"> · {{ f.description }}</span>
+          }
+        </dd>
+        <dt>PayProbe</dt>
+        <dd>
+          {{
+            f.direction === "inbound"
+              ? "answers (consumer: simulator or participant flow)"
+              : "sends (scenario steps and load runs)"
+          }}
+        </dd>
+        <dt>Brokers</dt>
+        <dd>
+          <code>{{ f.bootstrap }}</code>
+        </dd>
+        <dt>Security</dt>
+        <dd>
+          {{ f.securityProtocol }}
+          @if (usesSasl(f.securityProtocol)) {
+            · {{ f.saslMechanism }} as <code>{{ f.username }}</code> · password
+            set
+          }
+          @if (usesTls(f.securityProtocol)) {
+            ·
+            {{
+              f.caPem.trim()
+                ? "custom CA + system trust store"
+                : "system trust store"
+            }}
+          }
+        </dd>
+        <dt>Topics</dt>
+        <dd>
+          @for (t of chosenTopics(); track t; let last = $last) {
+            <code>{{ t }}</code
+            >{{ last ? "" : ", " }}
+          }
+          @if (f.createMissing) {
+            <span class="muted">
+              · missing ones created ({{ f.partitions }} partitions)</span
+            >
+          }
+        </dd>
+        @if (f.direction === "inbound") {
+          <dt>Consumer group</dt>
+          <dd>
+            {{ f.groupId.trim() || "PayProbe default per flow / simulator" }}
+          </dd>
+        }
+        <dt>Message body</dt>
+        <dd>{{ codecLabel() }}</dd>
+        @if (f.codec === "avro") {
+          <dt>Schema Registry</dt>
+          <dd>
+            <code>{{ f.registryUrl }}</code>
+            @if (f.registryUsername.trim()) {
+              <span class="muted"> · as {{ f.registryUsername.trim() }}</span>
+            }
+          </dd>
+        }
+      </dl>
+    </section>
+
+    @if (f.direction === "outbound") {
+      <details class="card">
+        <summary>
+          Request/reply details
+          <span class="muted"
+            >· {{ f.correlationHeader }} / {{ f.replyTopicHeader }} ·
+            {{ f.requestTimeoutSec }} s</span
+          >
+        </summary>
+        <p class="muted">
+          Change these only when your service uses other header names. The
+          defaults are the Spring Kafka request/reply convention.
+        </p>
+        <div class="grid3">
+          <label class="field">
+            <span>Correlation header</span>
+            <input type="text" [(ngModel)]="f.correlationHeader" />
+          </label>
+          <label class="field">
+            <span>Reply-topic header</span>
+            <input type="text" [(ngModel)]="f.replyTopicHeader" />
+          </label>
+          <label class="field">
+            <span>Reply timeout (s)</span>
+            <input
+              type="number"
+              min="0.1"
+              step="0.5"
+              [(ngModel)]="f.requestTimeoutSec"
+            />
+          </label>
+        </div>
+      </details>
     }
 
-    <div class="nav">
-      <button class="btn btn--ghost" [disabled]="step() === 1" (click)="back()">
-        Back
-      </button>
-      @if (step() < 4) {
-        <button class="btn" [disabled]="!canNext()" (click)="next()">
-          Next <pp-icon name="chevron-right" [size]="14" />
+    <section class="card">
+      <div class="row">
+        <button class="btn btn--primary" [disabled]="saving()" (click)="save()">
+          <pp-icon name="check" [size]="14" />
+          {{ saving() ? "Saving…" : "Save connection" }}
         </button>
-      }
-    </div>
-  </div>
-</div>
-
-<ng-template #problemsTpl let-problems>
-  @if (problems.length) {
-    <ul class="problems">
-      @for (p of problems; track p) {
-        <li><pp-icon name="info" [size]="12" /> {{ p }}</li>
-      }
-    </ul>
+        <span class="muted"
+          >Saved as an ordinary connection; you land in the full editor to
+          fine-tune it.</span
+        >
+      </div>
+    </section>
   }
-</ng-template>
+</pp-wizard-shell>

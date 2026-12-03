@@ -507,8 +507,9 @@ Notes (verified in `orchestrator/api/main.py` + `api/playground.py`):
   either has no explicit `group_id`. Instances of one flow share
   `payprobe.flow.<flow_id>` and split partitions; more instances than
   partitions leaves the extras idle (Live Sessions shows no partition rows).
-- New connection: portal `/connections/kafka-wizard` (direction, brokers +
-  security with a required test, topics from the live list, save once).
+- New connection: portal `/connections/new/kafka` (direction, brokers +
+  security with a required test, topics from the live list, save once; the
+  old `/connections/kafka-wizard` redirects).
 - Test connection and `GET /diagnostics?layers=kafka` are read-only and share
   `kafka_admin.verdict`: broker count, every named topic (`topic`, `topics`,
   `reply_topic`) exists; a missing topic with `create_topics` is a note / `warn`,
@@ -530,6 +531,26 @@ Notes (verified in `orchestrator/api/main.py` + `api/playground.py`):
   `{"error": "not Avro: no magic byte ..."}` means the producer did not use the
   registry framing. An unknown codec name is a connect error (no JSON
   fallback any more, NATS included).
+
+## Connection wizards (ADR-0017, 2026-12-03)
+
+- Portal: Connections "+ New connection" opens a type picker; guided setup at
+  `/connections/new/iso8583|payshield|nats|kafka`; REST, gRPC, DB probe open
+  the full editor. Guide: `docs/adapters/connection-wizards.md`.
+- `POST /connections/claim-check` (orchestrator), body `{"config": {...,
+  "mode": "inbound"}}`: read-only check of a listener's port (bind host local,
+  held by a running participant / simulator, fleet advertisement = warn,
+  loopback connect accepted = something else holds it, only a warn while
+  fleet hosting is live) or a NATS
+  subscriber's subjects against running NATS responders (same subject, same
+  server, no queue group on either side = error, the planner's 409; mixed
+  groups = warn). Never binds, subscribes or raises; sees running pieces only.
+- `POST /connections/test` on a `payshield` connection now returns `health`
+  (`error_code`, `lmk_check`, `firmware`) and `detail` "LMK check … · firmware
+  …" when NC answered `00`.
+- A wizard's "save without a passing test" (outbound) or "save anyway" over a
+  failed claim check (inbound) stores nothing extra: the saved connection
+  does not know it was untested.
 
 ## Provenance and maintenance
 

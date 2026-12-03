@@ -5,14 +5,14 @@ import {
   inject,
   signal,
 } from "@angular/core";
-import { NgTemplateOutlet } from "@angular/common";
 import { FormsModule } from "@angular/forms";
-import { Router, RouterLink } from "@angular/router";
+import { Router } from "@angular/router";
 
 import { UiService } from "../shared/ui.service";
 import { BadgeComponent } from "../shared/ui/badge.component";
 import { IconComponent } from "../shared/ui/icon.component";
-import { PageHeaderComponent } from "../shared/ui/page-header.component";
+import { WizardProblemsComponent } from "./wizard/wizard-problems.component";
+import { WizardShellComponent } from "./wizard/wizard-shell.component";
 import { KAFKA_CODECS, kafkaUsesSasl, kafkaUsesTls } from "./connection.models";
 import {
   ConnectionTestResult,
@@ -33,7 +33,8 @@ import {
 type Step = 1 | 2 | 3 | 4;
 
 /**
- * Kafka connection wizard (/connections/kafka-wizard, ADR-0015 #20).
+ * Kafka connection wizard (/connections/new/kafka; ADR-0015 #20, moved into
+ * the shared wizard shell by ADR-0017).
  *
  * Connects PayProbe to a Kafka cluster the team already runs. Steps:
  * 1 what PayProbe does + name, 2 brokers + security with a required live
@@ -47,15 +48,14 @@ type Step = 1 | 2 | 3 | 4;
   selector: "app-kafka-wizard",
   standalone: true,
   imports: [
-    NgTemplateOutlet,
     FormsModule,
-    RouterLink,
-    PageHeaderComponent,
     IconComponent,
     BadgeComponent,
+    WizardShellComponent,
+    WizardProblemsComponent,
   ],
   templateUrl: "./kafka-wizard.component.html",
-  styleUrl: "./kafka-wizard.component.scss",
+  styleUrl: "./wizard/wizard.scss",
   changeDetection: ChangeDetectionStrategy.Eager,
 })
 export class KafkaWizardComponent implements OnInit {
@@ -63,11 +63,11 @@ export class KafkaWizardComponent implements OnInit {
   private readonly ui = inject(UiService);
   private readonly router = inject(Router);
 
-  readonly stepDefs: { n: Step; label: string }[] = [
-    { n: 1, label: "What PayProbe does" },
-    { n: 2, label: "Cluster + security" },
-    { n: 3, label: "Topics" },
-    { n: 4, label: "Review + save" },
+  readonly stepLabels = [
+    "What PayProbe does",
+    "Cluster + security",
+    "Topics",
+    "Review + save",
   ];
   readonly protocols = [
     {
@@ -136,16 +136,10 @@ export class KafkaWizardComponent implements OnInit {
     }
   }
 
-  next(): void {
-    if (this.canNext() && this.step() < 4)
-      this.step.set((this.step() + 1) as Step);
-  }
-  back(): void {
-    if (this.step() > 1) this.step.set((this.step() - 1) as Step);
-  }
-  /** Jump back to any finished step; forward only through the gates. */
-  jump(n: Step): void {
-    if (n < this.step()) this.step.set(n);
+  /** The shell moves back freely and forward only through `canNext`. */
+  go(n: number): void {
+    if (n < this.step() || (n === this.step() + 1 && this.canNext()))
+      this.step.set(n as Step);
   }
 
   setDirection(d: KafkaDirection): void {

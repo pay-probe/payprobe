@@ -5996,6 +5996,10 @@ async def test_connection(req: TestConnectionRequest) -> dict:
         health = getattr(adapter, "last_health", None)
         if isinstance(health, dict) and health:
             out["health"] = {k: v for k, v in health.items() if k != "wire"}
+            # a one-line fact the check learned (payShield: LMK check +
+            # firmware, ADR-0017 decision 7), shown beside the verdict
+            if out["ok"] and isinstance(health.get("detail"), str):
+                out["detail"] = health["detail"]
         wire = getattr(adapter, "wire_events", None)
         if callable(wire):
             out["wire"] = wire()
@@ -6021,6 +6025,195 @@ async def test_connection(req: TestConnectionRequest) -> dict:
             await adapter.disconnect()
         except Exception:  # noqa: BLE001
             pass
+
+
+class ClaimCheckRequest(BaseModel):
+    """A worker-shaped config of an **inbound** connection (a listener or a
+    subscriber) to check against what is running now (ADR-0017 decision 6)."""
+    config: dict[str, Any]
+
+
+_WILDCARD_HOSTS = {"", "0.0.0.0", "::", "*"}
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _claim(check: str, ok: bool, detail: str, level: str | None = None) -> dict:
+    """One claim-check row. ``level`` is ``ok`` / ``warn`` / ``error``."""
+    return {"check": check, "ok": ok, "detail": detail,
+            "level": level or ("ok" if ok else "error")}
+
+
+def _live_pieces() -> list[tuple[str, str, Any]]:
+    """Every responder running in this orchestrator: ``(kind, id, piece)``."""
+    return ([("participant", pid, r) for pid, r in PARTICIPANTS.items()]
+            + [("simulator", sid, s) for sid, s in SIMULATORS.items()])
+
+
+def _hosts_overlap(a: str, b: str) -> bool:
+    """Two bind hosts compete for a port unless both are distinct specific
+    addresses (a wildcard bind takes the port on every address)."""
+    a, b = (a or "").strip().lower(), (b or "").strip().lower()
+    if a in _WILDCARD_HOSTS or b in _WILDCARD_HOSTS:
+        return True
+    norm = lambda h: "127.0.0.1" if h in _LOOPBACK_HOSTS else h  # noqa: E731
+    return norm(a) == norm(b)
+
+
+async def _port_claim_checks(cfg: dict) -> list[dict]:
+    """Port claim of an inbound TCP-family connection. Nothing binds the port:
+    held-by is read from the running pieces and the fleet advertisements, and
+    "something else answers" is a loopback connect."""
+    host = str(cfg.get("host") or "0.0.0.0").strip()
+    try:
+        port = int(cfg.get("port") or cfg.get("listen_port") or 0)
+    except (TypeError, ValueError):
+        return [_claim("listen port", False, f"not a port number: {cfg.get('port')!r}")]
+    checks: list[dict] = []
+    if not 0 <= port <= 65535:
+        return [_claim("listen port", False, f"{port} is outside 0 to 65535")]
+
+    # 1. the bind host is an address of this host (an ephemeral bind on that
+    #    address proves it; the chosen port is never touched)
+    if host.lower() in _WILDCARD_HOSTS or host.lower() in _LOOPBACK_HOSTS:
+        checks.append(_claim("bind host", True,
+                             f"{host} is {'every local address' if host.lower() in _WILDCARD_HOSTS else 'loopback'}"))
+    else:
+        import socket
+
+        def _bindable() -> str | None:
+            try:
+                fam = socket.AF_INET6 if ":" in host else socket.AF_INET
+                with socket.socket(fam, socket.SOCK_STREAM) as s:
+                    s.bind((host, 0))
+                return None
+            except OSError as exc:
+                return str(exc)
+
+        err = await asyncio.to_thread(_bindable)
+        checks.append(_claim(
+            "bind host", err is None,
+            f"{host} is an address of the orchestrator host" if err is None
+            else f"{host} is not an address of the orchestrator host ({err}); a "
+                 "listener here cannot bind it. Use 0.0.0.0 to listen on every address."))
+
+    if port == 0:
+        checks.append(_claim("listen port", True,
+                             "port 0: a free port is picked when the listener starts, so "
+                             "nothing can collide; other hosts cannot know it in advance"))
+        return checks
+
+    # 2. a running participant or simulator holds it
+    holders = [f"{kind} '{pid}'" for kind, pid, r in _live_pieces()
+               if getattr(r, "port", None) == port
+               and _hosts_overlap(host, str((getattr(r, "config", {}) or {}).get("host") or "0.0.0.0"))]
+    if holders:
+        checks.append(_claim("held by PayProbe", False,
+                             f"port {port} is held by {', '.join(holders)}; stop it or pick "
+                             "another port, or the network start answers 409"))
+    else:
+        checks.append(_claim("held by PayProbe", True,
+                             f"no running participant or simulator holds port {port}"))
+
+    # 3. a fleet instance advertises it (it binds on a flow host, not here)
+    fleet = [f"'{i.get('instance_id')}' on {i.get('host')}"
+             for rows in flow_fleet.snapshots().values() for i in rows
+             if i.get("port") == port]
+    if fleet:
+        checks.append(_claim("fleet", False,
+                             f"fleet instance(s) {', '.join(fleet)} listen on port {port}; "
+                             "a flow host running both would collide", "warn"))
+
+    # 4. something outside PayProbe accepts connections on it here
+    if not holders:
+        probe = "127.0.0.1" if host.lower() in _WILDCARD_HOSTS | _LOOPBACK_HOSTS else host
+        taken = False
+        try:
+            _r, w = await asyncio.wait_for(asyncio.open_connection(probe, port), 0.5)
+            taken = True
+            w.close()
+        except Exception:  # noqa: BLE001 - refused / unreachable / timeout = free
+            pass
+        # With fleet hosting live the listener binds on a flow host, not here:
+        # a local holder is worth knowing, not a refusal.
+        elsewhere = taken and _fleet_enabled() and await flow_fleet.available()
+        checks.append(_claim(
+            "free on this host", not taken,
+            (f"something outside PayProbe accepts connections on {probe}:{port}; "
+             "fleet hosting is on, so the listener binds on a flow host, where this "
+             "check cannot look") if elsewhere else
+            f"something outside PayProbe already accepts connections on {probe}:{port}"
+            if taken else f"nothing accepts connections on {probe}:{port}",
+            "warn" if elsewhere else None))
+    return checks
+
+
+def _nats_claim_checks(cfg: dict) -> list[dict]:
+    """Subject claim of an inbound NATS connection against the running NATS
+    responders: the network planner's rule (ADR-0006), applied to what runs now."""
+    from worker.adapters.nats.adapter import _servers_from
+    from worker.adapters.nats.responder import NatsResponder
+
+    subj = cfg.get("subjects") or cfg.get("subject") or []
+    subjects = [subj] if isinstance(subj, str) else [str(s) for s in subj]
+    subjects = [s.strip() for s in subjects if str(s).strip()]
+    if not subjects:
+        return [_claim("subjects", False, "an inbound NATS connection needs at least one subject")]
+    servers = set(_servers_from(cfg))
+    qgroup = str(cfg.get("queue_group") or "").strip()
+    checks: list[dict] = []
+    for subject in subjects:
+        rows: list[dict] = []
+        for kind, pid, r in _live_pieces():
+            if not isinstance(r, NatsResponder) or subject not in (r.subjects or []):
+                continue
+            if not servers & set(_servers_from(getattr(r, "config", {}) or {})):
+                continue
+            theirs = r.queue_group or ""
+            who = f"{kind} '{pid}'"
+            if not qgroup and not theirs:
+                rows.append(_claim(
+                    f"subject {subject}", False,
+                    f"{who} subscribes to '{subject}' with no queue group, and so would "
+                    "this one: both receive and answer every message (a network start "
+                    "answers 409). Give both the same queue group, or use another subject"))
+            elif qgroup and qgroup == theirs:
+                rows.append(_claim(f"subject {subject}", True,
+                                   f"shares queue group '{qgroup}' with {who}: the messages "
+                                   "are split between them"))
+            else:
+                rows.append(_claim(
+                    f"subject {subject}", False,
+                    f"{who} subscribes to '{subject}' in "
+                    f"{('queue group ' + repr(theirs)) if theirs else 'no queue group'}, this "
+                    f"one in {('queue group ' + repr(qgroup)) if qgroup else 'none'}: each "
+                    "receives every message, so a request may get two answers", "warn"))
+        checks.extend(rows or [_claim(f"subject {subject}", True,
+                                      "no running responder subscribes to it on this server")])
+    return checks
+
+
+@app.post("/connections/claim-check")
+async def claim_check(req: ClaimCheckRequest) -> dict:
+    """Read-only check of an **inbound** connection's claim against what runs
+    now (ADR-0017 decision 6), for the connection wizards: the listen port of
+    a TCP-family listener, or the subjects of a NATS subscriber. Never binds,
+    subscribes or raises; the network planner's 409 stays the bouncer at start
+    time. Answers ``{ok, checks: [{check, ok, level, detail}]}``; ``ok`` is
+    false when any row is an ``error`` (a ``warn`` row does not fail it)."""
+    cfg = dict(req.config)
+    impl = str(cfg.get("adapter") or cfg.get("type") or "tcp").lower()
+    if str(cfg.get("mode") or "outbound").lower() != "inbound":
+        return {"ok": False, "checks": [],
+                "error": "the claim check is for inbound connections (a listener or a "
+                         "subscriber); test an outbound one with /connections/test"}
+    if impl == "nats":
+        checks = _nats_claim_checks(cfg)
+    elif impl in _HOST_PORT_ADAPTERS:
+        checks = await _port_claim_checks(cfg)
+    else:
+        return {"ok": False, "checks": [],
+                "error": f"no claim check for adapter '{impl}' (TCP-family and NATS only)"}
+    return {"ok": not any(c["level"] == "error" for c in checks), "checks": checks}
 
 
 async def _test_kafka_connection(cfg: dict, *, list_topics: bool = False) -> dict:

@@ -1,75 +1,8 @@
+// Step content shared by every connection wizard (ADR-0017). The frame (header,
+// step strip, footer) lives in wizard-shell.component.scss.
 :host {
   display: block;
   height: 100%;
-  background: var(--color-bg);
-  color: var(--color-text);
-}
-.wz {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-}
-.wz__body {
-  padding: 1rem 1.25rem 2rem;
-  overflow: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-  max-width: 920px;
-  width: 100%;
-  margin: 0 auto;
-}
-.back {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  color: var(--color-muted);
-  text-decoration: none;
-  font-size: 0.82rem;
-}
-.back:hover {
-  color: var(--color-text);
-}
-.steps {
-  display: flex;
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.steps li {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  padding: 0.55rem 0.75rem;
-  border-bottom: 2px solid var(--color-border);
-  color: var(--color-muted);
-  cursor: pointer;
-  font-size: 0.83rem;
-  user-select: none;
-}
-.steps li.on {
-  color: var(--color-text);
-  border-bottom-color: var(--color-primary);
-}
-.steps li.done {
-  color: var(--color-primary);
-  border-bottom-color: color-mix(
-    in srgb,
-    var(--color-primary) 45%,
-    transparent
-  );
-}
-.steps__dot {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  border: 1px solid currentColor;
-  font-size: 0.7rem;
-  flex: none;
 }
 .card {
   border: 1px solid var(--color-border);
@@ -88,6 +21,13 @@ details.card > summary {
 h3 {
   margin: 0;
   font-size: 1rem;
+}
+h4 {
+  margin: 0.2rem 0 0;
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-muted);
 }
 p {
   margin: 0;
@@ -132,14 +72,22 @@ code {
   font-size: 13px;
   font-family: inherit;
 }
-.field textarea {
+.field textarea,
+.field .mono {
   font-family: monospace;
   font-size: 12px;
+}
+.field--set input,
+.field--set select {
+  border-left: 3px solid var(--color-primary);
 }
 .choices {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.7rem;
+}
+.choices--3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .choices--4 {
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -200,8 +148,10 @@ code {
 .result--bad {
   border-left-color: var(--color-danger, #f85149);
 }
-.hints,
-.problems {
+.result--warn {
+  border-left-color: var(--color-warning, #d29922);
+}
+.hints {
   margin: 0;
   padding-left: 1.1rem;
   font-size: 0.78rem;
@@ -209,15 +159,6 @@ code {
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
-}
-.problems {
-  list-style: none;
-  padding-left: 0;
-}
-.problems li {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
 }
 .topics {
   border-collapse: collapse;
@@ -229,6 +170,7 @@ code {
   text-align: left;
   padding: 0.35rem 0.5rem;
   border-bottom: 1px solid var(--color-border);
+  vertical-align: top;
 }
 .topics th {
   color: var(--color-muted);
@@ -255,7 +197,7 @@ code {
 }
 .review {
   display: grid;
-  grid-template-columns: 140px 1fr;
+  grid-template-columns: 160px 1fr;
   gap: 0.4rem 0.8rem;
   margin: 0;
   font-size: 0.84rem;
@@ -266,14 +208,91 @@ code {
 .review dd {
   margin: 0;
 }
-.nav {
+// a frame drawn byte by byte (framing presets, paste-a-frame)
+.bytes {
+  display: inline-flex;
+  flex-wrap: wrap;
+  font-family: monospace;
+  font-size: 11px;
+}
+.bytes span {
+  padding: 2px 5px;
+  border: 1px solid var(--color-border);
+  margin-right: -1px;
+  white-space: nowrap;
+}
+.b-len {
+  background: color-mix(
+    in srgb,
+    var(--color-warning, #d29922) 18%,
+    transparent
+  );
+}
+.b-hdr {
+  background: color-mix(in srgb, var(--color-info, #6ea0ff) 18%, transparent);
+}
+.b-mti {
+  background: color-mix(
+    in srgb,
+    var(--color-success, #3fb950) 18%,
+    transparent
+  );
+}
+.b-body {
+  color: var(--color-muted);
+}
+.b-trl {
+  background: color-mix(in srgb, var(--color-danger, #f85149) 16%, transparent);
+}
+.legend {
   display: flex;
-  justify-content: space-between;
+  gap: 0.8rem;
+  flex-wrap: wrap;
+  font-size: 0.74rem;
+  color: var(--color-muted);
+}
+.legend .bytes span {
+  padding: 0 7px;
+}
+.hexpaste {
+  font-family: monospace;
+  font-size: 12px;
+}
+.wire {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.78rem;
+}
+.wire th,
+.wire td {
+  text-align: left;
+  padding: 0.3rem 0.5rem;
+  border-bottom: 1px solid var(--color-border);
+  vertical-align: top;
+}
+.wire th {
+  color: var(--color-muted);
+  font-weight: 500;
+}
+.wire td.hex {
+  font-family: monospace;
+  font-size: 11px;
+  word-break: break-all;
+}
+.claim--error td:first-child {
+  border-left: 3px solid var(--color-danger, #f85149);
+}
+.claim--warn td:first-child {
+  border-left: 3px solid var(--color-warning, #d29922);
+}
+.claim--ok td:first-child {
+  border-left: 3px solid var(--color-success, #3fb950);
 }
 @media (max-width: 760px) {
   .grid2,
   .grid3,
   .choices,
+  .choices--3,
   .choices--4 {
     grid-template-columns: 1fr;
   }
