@@ -101,6 +101,8 @@ _DEFAULT_FIELD_MAP = {
     "terminal_id": "41",
     "currency": "49",
 }
+
+
 class Iso8583Protocol(TcpProtocol):
     """ISO 8583 under the connection's wire encoding profile (``encoding`` at the
     top level of the config, or the legacy ``framing.encoding`` text codec folded

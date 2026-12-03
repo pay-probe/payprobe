@@ -39,7 +39,8 @@ def test_auth_secrets_encrypted_at_rest(tmp_path):
     """token / nkey_seed ride in auth and are encrypted on disk, plaintext in
     memory (invariant #8) — the same as Connections."""
     f = tmp_path / "nats_servers.json"
-    box = SecretBox("k3vHc0k5nJh7wq8m8m6yQ2yq3nZ0m8kz6r7wq8m8m6y=")  # test Fernet key
+    # a generated key: cryptography 51 rejects the hand-written key used before
+    box = SecretBox(SecretBox.generate_key())
     s = NatsServerStore(str(f), secret_box=box)
     s.upsert("c1", _draft(auth={"token": "s3cr3t-token", "nkey_seed": "SUAB..."}))
 
