@@ -10,6 +10,7 @@ export type AdapterImpl =
   | "grpc"
   | "http"
   | "nats"
+  | "kafka"
   | "payshield"
   | "db_probe_core"
   | "db_probe_switch";
@@ -63,7 +64,7 @@ export interface GrpcConfig {
 }
 
 /** Split a multi-line / comma-separated textarea into a trimmed list. */
-function splitList(s: string): string[] {
+export function splitList(s: string): string[] {
   return s
     .split(/[\n,]/)
     .map((x) => x.trim())
@@ -226,6 +227,54 @@ export interface NatsConfig {
   jetstreamDurable: string;
 }
 
+/** Kafka security protocol (ADR-0015). TLS verification is always on. */
+export type KafkaSecurityProtocol =
+  | "PLAINTEXT"
+  | "SSL"
+  | "SASL_PLAINTEXT"
+  | "SASL_SSL";
+export type KafkaSaslMechanism = "PLAIN" | "SCRAM-SHA-256" | "SCRAM-SHA-512";
+
+/** Kafka adapter settings (ADR-0015; used when adapter = "kafka"). The shared
+ * host/port address one bootstrap broker; like NATS, Kafka is broker-mediated
+ * so this is not a bind target. auth.*, tls.*, reply_headers.* and
+ * create_topics.* ride the extra-allow connection model. */
+export interface KafkaConfig {
+  /** Explicit bootstrap list (`host:port`, comma separated); wins over host/port. */
+  bootstrapServers: string;
+  /** Default topic for produce / request / consume and the responder. */
+  topic: string;
+  /** Inbound: topics a responder consumes (comma separated; default [topic]). */
+  topics: string;
+  /** Where `request` waits for replies; the responder's fallback reply topic. */
+  replyTopic: string;
+  /** Inbound: consumer group (default payprobe.flow.<id> / payprobe.sim.<id>). */
+  groupId: string;
+  codec: "json" | "bytes" | "iso8583";
+  acks: "all" | "1" | "0";
+  requestTimeoutSec: number;
+  /** Static headers on every produce, as JSON object text. */
+  headersJson: string;
+  /** Header names for request/reply (Spring Kafka names by default). */
+  correlationHeader: string;
+  replyTopicHeader: string;
+  /** `create_topics`: create topic / reply_topic when missing (off = never). */
+  createTopics: boolean;
+  createPartitions: number | null;
+  createReplicationFactor: number | null;
+  createRetentionMs: number | null;
+  createRetentionBytes: number | null;
+  /** Delete topics this connection created when it stops. */
+  deleteOnStop: boolean;
+  securityProtocol: KafkaSecurityProtocol;
+  saslMechanism: KafkaSaslMechanism;
+  /** SASL credentials; the password is a secret (masked on read, encrypted at rest). */
+  authUsername: string;
+  authPassword: string;
+  /** Extra CA certificate (PEM) trusted on top of the system store. */
+  tlsCaPem: string;
+}
+
 /** What *Test connection* / diagnostics put on the wire (mirror of
  *  `worker.adapters.tcp.HEALTH_MODES`). */
 export type HealthCheckMode = "probe" | "connect" | "message";
@@ -294,6 +343,7 @@ export interface Connection {
   grpc: GrpcConfig; // used when adapter = "grpc"
   rest: RestConfig; // used when adapter = "http"
   nats: NatsConfig; // used when adapter = "nats"
+  kafka: KafkaConfig; // used when adapter = "kafka"
   payshield: PayShieldConfig; // used when adapter = "payshield"
   db: DbConfig; // used when adapter = "db_probe_core" | "db_probe_switch"
 }
@@ -376,6 +426,58 @@ export const DEFAULT_NATS: NatsConfig = {
   jetstreamSubjects: "",
   jetstreamDurable: "",
 };
+
+export const DEFAULT_KAFKA: KafkaConfig = {
+  bootstrapServers: "",
+  topic: "",
+  topics: "",
+  replyTopic: "",
+  groupId: "",
+  codec: "json",
+  acks: "all",
+  requestTimeoutSec: 2,
+  headersJson: "",
+  correlationHeader: "kafka_correlationId",
+  replyTopicHeader: "kafka_replyTopic",
+  createTopics: false,
+  createPartitions: 3,
+  createReplicationFactor: null,
+  createRetentionMs: null,
+  createRetentionBytes: null,
+  deleteOnStop: false,
+  securityProtocol: "PLAINTEXT",
+  saslMechanism: "PLAIN",
+  authUsername: "",
+  authPassword: "",
+  tlsCaPem: "",
+};
+
+/** True when the Kafka security protocol uses SASL (username / password). */
+export function kafkaUsesSasl(p: KafkaSecurityProtocol): boolean {
+  return p === "SASL_PLAINTEXT" || p === "SASL_SSL";
+}
+
+/** True when the Kafka security protocol uses TLS (CA certificate applies). */
+export function kafkaUsesTls(p: KafkaSecurityProtocol): boolean {
+  return p === "SSL" || p === "SASL_SSL";
+}
+
+/** Parse the static-headers JSON; null when empty, malformed or not an
+ *  object (never throws: the emitter runs on every render). */
+export function parseKafkaHeaders(
+  text: string,
+): Record<string, unknown> | null {
+  const t = (text ?? "").trim();
+  if (!t) return null;
+  try {
+    const v = JSON.parse(t);
+    return v && typeof v === "object" && !Array.isArray(v)
+      ? (v as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 export const DEFAULT_FRAMING: FramingConfig = {
   preset: "",
@@ -499,6 +601,7 @@ export function blankConnection(name = ""): Connection {
     grpc: structuredClone(DEFAULT_GRPC),
     rest: { ...DEFAULT_REST },
     nats: { ...DEFAULT_NATS },
+    kafka: { ...DEFAULT_KAFKA },
     payshield: { ...DEFAULT_PAYSHIELD },
     db: { ...DEFAULT_DB },
   };
@@ -617,6 +720,37 @@ const NATS_KEYS = [
 const NATS_SECTIONS: Record<string, string[]> = {
   auth: ["token", "nkey_seed", "creds"],
   jetstream: ["stream", "subjects", "durable"],
+};
+const KAFKA_KEYS = [
+  "host",
+  "port",
+  "bootstrap_servers",
+  "topic",
+  "topics",
+  "reply_topic",
+  "group_id",
+  "codec",
+  "acks",
+  "request_timeout_sec",
+  "headers",
+  "reply_headers",
+  "create_topics",
+  "delete_on_stop",
+  "security_protocol",
+  "sasl_mechanism",
+  "auth",
+  "tls",
+];
+const KAFKA_SECTIONS: Record<string, string[]> = {
+  reply_headers: ["correlation", "reply_topic"],
+  create_topics: [
+    "partitions",
+    "replication_factor",
+    "retention_ms",
+    "retention_bytes",
+  ],
+  auth: ["username", "password"],
+  tls: ["ca_pem"],
 };
 const PAYSHIELD_KEYS = ["host", "port", "header", "response_timeout_sec"];
 const DB_KEYS = [
@@ -829,6 +963,73 @@ function natsToAdapterConfig(i: Connection): Record<string, unknown> {
   return withExtra(cfg, i.extra, NATS_SECTIONS);
 }
 
+/** Emit the worker-shaped Kafka config (ADR-0015; defaults omitted). */
+function kafkaToAdapterConfig(i: Connection): Record<string, unknown> {
+  const k = i.kafka;
+  const cfg: Record<string, unknown> = { adapter: "kafka" };
+  if (i.extends) cfg["extends"] = i.extends;
+  const servers = splitList(k.bootstrapServers);
+  if (servers.length) cfg["bootstrap_servers"] = servers;
+  else {
+    if (i.host) cfg["host"] = i.host;
+    if (i.port) cfg["port"] = i.port;
+  }
+  if (k.topic.trim()) cfg["topic"] = k.topic.trim();
+  const topics = splitList(k.topics);
+  if (topics.length) cfg["topics"] = topics;
+  if (k.replyTopic.trim()) cfg["reply_topic"] = k.replyTopic.trim();
+  if (k.groupId.trim()) cfg["group_id"] = k.groupId.trim();
+  if (k.codec && k.codec !== "json") cfg["codec"] = k.codec;
+  if (k.acks && k.acks !== "all") cfg["acks"] = Number(k.acks);
+  if (k.requestTimeoutSec !== DEFAULT_KAFKA.requestTimeoutSec)
+    cfg["request_timeout_sec"] = k.requestTimeoutSec;
+  const headers = parseKafkaHeaders(k.headersJson);
+  if (headers && Object.keys(headers).length) cfg["headers"] = headers;
+
+  const names: Record<string, unknown> = {};
+  const corr = k.correlationHeader.trim();
+  if (corr && corr !== DEFAULT_KAFKA.correlationHeader)
+    names["correlation"] = corr;
+  const rt = k.replyTopicHeader.trim();
+  if (rt && rt !== DEFAULT_KAFKA.replyTopicHeader) names["reply_topic"] = rt;
+  if (Object.keys(names).length) cfg["reply_headers"] = names;
+
+  // The worker tests `if create_topics`: an empty object means "never
+  // create", so an enabled section always carries its partition count.
+  if (k.createTopics) {
+    const ct: Record<string, unknown> = {
+      partitions: k.createPartitions || DEFAULT_KAFKA.createPartitions,
+    };
+    if (k.createReplicationFactor)
+      ct["replication_factor"] = k.createReplicationFactor;
+    if (k.createRetentionMs) ct["retention_ms"] = k.createRetentionMs;
+    if (k.createRetentionBytes) ct["retention_bytes"] = k.createRetentionBytes;
+    cfg["create_topics"] = ct;
+  }
+  if (k.deleteOnStop) cfg["delete_on_stop"] = true;
+
+  // Security keys are emitted as stored, whatever the protocol: the form only
+  // hides fields that do not apply, it never drops a credential on a toggle.
+  if (k.securityProtocol && k.securityProtocol !== "PLAINTEXT")
+    cfg["security_protocol"] = k.securityProtocol;
+  if (k.saslMechanism && k.saslMechanism !== "PLAIN")
+    cfg["sasl_mechanism"] = k.saslMechanism;
+  const auth: Record<string, unknown> = {};
+  if (k.authUsername.trim()) auth["username"] = k.authUsername.trim();
+  // untouched: a masked value from the API goes back as is
+  if (k.authPassword) auth["password"] = k.authPassword;
+  if (Object.keys(auth).length) cfg["auth"] = auth;
+  if (k.tlsCaPem.trim()) cfg["tls"] = { ca_pem: k.tlsCaPem.trim() };
+  // Off means off: unmodelled create_topics sub-keys left in `extra` would
+  // otherwise re-create a truthy section and the worker would create topics.
+  let extra = i.extra;
+  if (!k.createTopics && extra && "create_topics" in extra) {
+    extra = { ...extra };
+    delete extra["create_topics"];
+  }
+  return withExtra(cfg, extra, KAFKA_SECTIONS);
+}
+
 /** Emit the worker-shaped payShield-client config (defaults omitted). */
 function payshieldToAdapterConfig(i: Connection): Record<string, unknown> {
   const p = i.payshield;
@@ -879,6 +1080,7 @@ export function toAdapterConfig(i: Connection): Record<string, unknown> {
   if (i.adapter === "grpc") return grpcToAdapterConfig(i);
   if (i.adapter === "http") return restToAdapterConfig(i);
   if (i.adapter === "nats") return natsToAdapterConfig(i);
+  if (i.adapter === "kafka") return kafkaToAdapterConfig(i);
   if (i.adapter === "payshield") return payshieldToAdapterConfig(i);
   if (i.adapter === "db_probe_core" || i.adapter === "db_probe_switch")
     return dbToAdapterConfig(i);
@@ -1078,6 +1280,68 @@ export function fromAdapterConfig(
       },
     };
   }
+  if (impl === "kafka") {
+    const auth = (cfg["auth"] ?? {}) as Record<string, any>;
+    const tls = (cfg["tls"] ?? {}) as Record<string, any>;
+    const names = (cfg["reply_headers"] ?? {}) as Record<string, any>;
+    const ct = cfg["create_topics"];
+    const create = isPlainObject(ct) ? (ct as Record<string, any>) : null;
+    const servers = cfg["bootstrap_servers"] ?? [];
+    const topics = cfg["topics"] ?? [];
+    const acks = String(cfg["acks"] ?? "all").toLowerCase();
+    const num = (v: unknown): number | null =>
+      v === undefined || v === null || v === "" ? null : Number(v);
+    return {
+      ...base,
+      name,
+      description: cfg["description"] ?? "",
+      extra: extraOf(cfg, KAFKA_KEYS, KAFKA_SECTIONS),
+      adapter: "kafka",
+      mode: cfg["mode"] ?? "outbound",
+      disabled: cfg["disabled"] === true,
+      default: cfg["default"] === true,
+      environmentOverrides: cfg["environment_overrides"] ?? {},
+      extends: cfg["extends"],
+      host: cfg["host"] ?? "",
+      port: cfg["listen_port"] ?? cfg["port"] ?? 9092,
+      kafka: {
+        bootstrapServers: (Array.isArray(servers) ? servers : [servers]).join(
+          ", ",
+        ),
+        topic: cfg["topic"] ?? "",
+        topics: (Array.isArray(topics) ? topics : [topics]).join(", "),
+        replyTopic: cfg["reply_topic"] ?? "",
+        groupId: cfg["group_id"] ?? "",
+        codec: (cfg["codec"] ?? "json") as KafkaConfig["codec"],
+        acks: acks === "0" ? "0" : acks === "1" ? "1" : "all",
+        requestTimeoutSec:
+          cfg["request_timeout_sec"] ?? DEFAULT_KAFKA.requestTimeoutSec,
+        headersJson: isPlainObject(cfg["headers"])
+          ? JSON.stringify(cfg["headers"], null, 2)
+          : "",
+        correlationHeader:
+          names["correlation"] ?? DEFAULT_KAFKA.correlationHeader,
+        replyTopicHeader:
+          names["reply_topic"] ?? DEFAULT_KAFKA.replyTopicHeader,
+        createTopics: !!create && Object.keys(create).length > 0,
+        createPartitions:
+          num(create?.["partitions"]) ?? DEFAULT_KAFKA.createPartitions,
+        createReplicationFactor: num(create?.["replication_factor"]),
+        createRetentionMs: num(create?.["retention_ms"]),
+        createRetentionBytes: num(create?.["retention_bytes"]),
+        deleteOnStop: cfg["delete_on_stop"] === true,
+        securityProtocol: String(
+          cfg["security_protocol"] ?? "PLAINTEXT",
+        ).toUpperCase() as KafkaSecurityProtocol,
+        saslMechanism: String(
+          cfg["sasl_mechanism"] ?? "PLAIN",
+        ).toUpperCase() as KafkaSaslMechanism,
+        authUsername: auth["username"] ?? "",
+        authPassword: auth["password"] ?? "",
+        tlsCaPem: tls["ca_pem"] ?? "",
+      },
+    };
+  }
   if (impl === "payshield" || impl === "hsm_client") {
     return {
       ...base,
@@ -1182,6 +1446,7 @@ export function fromAdapterConfig(
     grpc: structuredClone(DEFAULT_GRPC),
     rest: { ...DEFAULT_REST },
     nats: { ...DEFAULT_NATS },
+    kafka: { ...DEFAULT_KAFKA },
     payshield: { ...DEFAULT_PAYSHIELD },
     db: { ...DEFAULT_DB },
   };

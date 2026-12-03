@@ -47,63 +47,13 @@ import logging
 import time
 from typing import Any
 
+from ..messaging import codecs
+from ..messaging.matching import dig as _dig
+from ..messaging.matching import match_condition as _match_condition
 from ..tcp.chaos import ChaosEngine
-from . import codecs
 from .adapter import _connect_opts, _nats_connect, _servers_from
 
 log = logging.getLogger(__name__)
-
-
-def _match_condition(value: Any, cond: Any) -> bool:
-    """Does a message value satisfy a rule condition? Same operator vocabulary as
-    the HTTP/TCP responders (eq/prefix/contains/in/regex/gte/lte)."""
-    sval = "" if value is None else str(value)
-    if isinstance(cond, dict):
-        if "eq" in cond and sval != str(cond["eq"]):
-            return False
-        if "prefix" in cond and not sval.startswith(str(cond["prefix"])):
-            return False
-        if "contains" in cond and str(cond["contains"]) not in sval:
-            return False
-        if "in" in cond and sval not in [str(x) for x in cond["in"]]:
-            return False
-        if "regex" in cond:
-            import re
-
-            if not re.search(str(cond["regex"]), sval):
-                return False
-        if "gte" in cond and not _num_ge(value, cond["gte"]):
-            return False
-        return not ("lte" in cond and not _num_le(value, cond["lte"]))
-    return sval == str(cond)
-
-
-def _num_ge(value: Any, bound: Any) -> bool:
-    try:
-        return float(value) >= float(bound)
-    except (TypeError, ValueError):
-        return str(value) >= str(bound)
-
-
-def _num_le(value: Any, bound: Any) -> bool:
-    try:
-        return float(value) <= float(bound)
-    except (TypeError, ValueError):
-        return str(value) <= str(bound)
-
-
-def _dig(body: Any, path: str) -> Any:
-    """Resolve a dotted ``a.b.c`` path into a decoded body (dicts/lists)."""
-    cur = body
-    for part in str(path).split("."):
-        if isinstance(cur, dict):
-            cur = cur.get(part)
-        elif isinstance(cur, list) and part.isdigit():
-            idx = int(part)
-            cur = cur[idx] if 0 <= idx < len(cur) else None
-        else:
-            return None
-    return cur
 
 
 class NatsResponder:

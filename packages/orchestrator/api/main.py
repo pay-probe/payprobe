@@ -33,7 +33,7 @@ log = logging.getLogger("orchestrator")
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from worker.engine.metrics import render as render_metrics, CONTENT_TYPE as METRICS_CT
 from .observability import (
@@ -846,6 +846,10 @@ def _target_type_key(target: str | None) -> str:
         return t
     if t == "payshield":
         return "payshield"
+    if t in ("nats", "kafka"):
+        # broker families (ADR-0006, ADR-0015) default to their own connection
+        # type; before 2026-12-02 an unbound nats step fell through to ISO 8583.
+        return t
     return "tcp/iso8583"  # tcp_iso8583, switch, acquirer, tcp, …
 
 
@@ -2695,6 +2699,12 @@ def _responder_for(config: dict) -> TcpResponder:
         # Broker-mediated subscriber simulator (ADR-0006) — binds no port,
         # subscribes to subjects; same duck-typed responder surface.
         cls = NatsResponder  # type: ignore[assignment]
+    elif kind == "kafka":
+        from worker.adapters.kafka.responder import KafkaResponder
+
+        # Consumer-group simulator on the team's Kafka cluster (ADR-0015):
+        # binds no port; same duck-typed responder surface.
+        cls = KafkaResponder  # type: ignore[assignment]
     else:
         cls = TcpResponder
     return cls(dict(config))
@@ -2839,6 +2849,10 @@ def _apply_format_encoding(
 async def _start_responder(sid: str, label: str, config: dict) -> TcpResponder:
     """Boot a responder for ``config`` and register it under ``sid``."""
     config = await _resolve_simulator_config(config)
+    if str(config.get("protocol") or config.get("kind") or "").lower() == "kafka":
+        # ADR-0015 decision 8: a saved simulator's group is named after it, so
+        # the cluster's owner can tell whose group it is.
+        config = {**config, "group_id": config.get("group_id") or f"payprobe.sim.{sid}"}
     try:
         responder = _responder_for(config)
     except ValueError as exc:  # e.g. encoding / framing.encoding disagree (ADR-0011)
@@ -3518,6 +3532,17 @@ def _build_flow_responder(config: dict, flow: dict, downstream: dict, flow_id: s
                 "Dockerfile now installs nats-py) to use a NATS trigger connection.",
             ) from exc
         return NatsFlowResponder(config, flow, downstream=downstream, run_id=flow_id)
+    if adapter == "kafka" or proto == "kafka":
+        try:
+            from worker.adapters.kafka.flow_responder import KafkaFlowResponder
+        except ModuleNotFoundError as exc:  # aiokafka absent in the image
+            raise HTTPException(
+                500,
+                "Kafka participant listeners need 'aiokafka', which isn't installed "
+                "in this orchestrator image; rebuild the orchestrator (its Dockerfile "
+                "installs aiokafka) to use a Kafka trigger connection.",
+            ) from exc
+        return KafkaFlowResponder(config, flow, downstream=downstream, run_id=flow_id)
     if adapter == "grpc" or proto == "grpc":
         raise HTTPException(
             400,
@@ -3706,6 +3731,9 @@ async def _participant_listen_config(flow: dict, port: int | None) -> dict:
             # not a bind target — the responder subscribes, it never binds.
             elif str(doc.get("adapter") or "").lower() == "nats":
                 config["protocol"] = "nats"
+            # Kafka likewise (ADR-0015): a consumer of the team's cluster.
+            elif str(doc.get("adapter") or "").lower() == "kafka":
+                config["protocol"] = "kafka"
     return config
 
 
@@ -3763,6 +3791,10 @@ async def _prepare_flow_launch(flow_id: str, flow: dict, port: int | None) -> di
             if conn:
                 n["target"] = conn
     config = await _participant_listen_config(flow, port)
+    if config.get("protocol") == "kafka" and not config.get("group_id"):
+        # ADR-0015 decision 8: the instances of one flow share one group and
+        # split the topic's partitions; the name says whose group it is.
+        config["group_id"] = f"payprobe.flow.{flow_id}"
     # A flow whose relay/proxy node is TERMINAL is a transparent proxy — launch
     # a TcpProxy that forwards every inbound frame to the upstream connection.
     # A relay with a following node (e.g. reply) runs as a graph-computed
@@ -4034,11 +4066,14 @@ def _piece_live(r: Any) -> bool:
 
 def _piece_endpoint(r: Any) -> str | None:
     """Display endpoint for a live responder: ``host:port`` for a bound listener,
-    or ``nats:<subjects>[@queue_group]`` for a port-less NATS responder."""
+    ``nats:<subjects>[@queue_group]`` for a port-less NATS responder, or
+    ``kafka:<topics>@<group>`` for a Kafka consumer (ADR-0015)."""
     if getattr(r, "port", None):
         host = (getattr(r, "config", {}) or {}).get("host", "127.0.0.1")
         return f"{host}:{r.port}"
     lst = getattr(r, "listening", None)
+    if callable(lst) and lst() and getattr(r, "protocol", "") == "kafka":
+        return f"kafka:{','.join(getattr(r, 'topics', []) or [])}@{getattr(r, 'group_id', '')}"
     if callable(lst) and lst():
         subjects = ",".join(getattr(r, "subjects", []) or [])
         qg = getattr(r, "queue_group", "") or ""
@@ -4166,6 +4201,29 @@ async def _flow_nats_target(flow: dict) -> tuple[str, list[str], str] | None:
     return server, subjects, str(doc.get("queue_group") or "")
 
 
+async def _flow_kafka_target(flow: dict) -> tuple[str, list[str], str] | None:
+    """Resolve a Kafka flow's topic *claim*: ``(cluster, topics, group_id)``
+    (ADR-0015 decision 8). ``cluster`` is the sorted bootstrap list, ``group_id``
+    the connection's explicit group or ``""`` when the flow will use its default
+    ``payprobe.flow.<flow_id>``. ``None`` when the trigger connection is not
+    Kafka. Best-effort: an unresolvable connection yields ``None``."""
+    conn_name = (flow.get("trigger") or {}).get("connection")
+    if not conn_name:
+        return None
+    try:
+        doc = await _http_get_json(f"{SCENARIO_API_URL}/connections/{conn_name}")
+    except Exception:  # noqa: BLE001 - best-effort
+        return None
+    if not isinstance(doc, dict) or str(doc.get("adapter") or "").lower() != "kafka":
+        return None
+    from worker.adapters.kafka.adapter import bootstrap_from
+
+    cluster = ",".join(sorted(bootstrap_from(doc)))
+    t = doc.get("topics") or doc.get("topic") or []
+    topics = [t] if isinstance(t, str) else [str(x) for x in t]
+    return cluster, topics, str(doc.get("group_id") or "")
+
+
 # NOTE: the legacy POST /topologies/{tid}/start endpoint was removed
 # (ADR-0004) — topologies were absorbed by network flows with the same ids;
 # use POST /network-flows/{id}/start. The /topology-runs endpoints stay: they
@@ -4248,6 +4306,12 @@ async def start_network_flow(nid: str) -> dict:
     # (both would receive every message); the SAME subject + queue group is
     # legal fan-out (that's what queue groups are for), so those never collide.
     subj_seen: dict[tuple[str, str], str] = {}  # (server, subject) no-queue -> flow_id
+    # Kafka participants (ADR-0015) are port-less too: they claim
+    # (cluster, topic, group). Instances of one flow share a group and split
+    # partitions; two DIFFERENT flows on one topic where either relies on its
+    # default per-flow group would each receive (and answer) every request: 409.
+    # Explicit groups are deliberate: same group = balanced, different = fan-out.
+    topic_seen: dict[tuple[str, str], tuple[str, str]] = {}  # (cluster, topic) -> (flow, group)
     for entry in plan_doc.get("participants", []):
         fid = entry.get("flow_id")
         if not fid:
@@ -4282,6 +4346,27 @@ async def start_network_flow(nid: str) -> dict:
                                 "fan-out or use distinct subjects",
                             )
                         subj_seen[key] = fid
+                plan.append({"flow_id": fid, "flow": flow, "port": None,
+                             "node_id": entry.get("node_id")})
+            continue
+        kafka_target = await _flow_kafka_target(flow)
+        if kafka_target is not None:
+            cluster, topics, group = kafka_target
+            for topic in topics:
+                key = (cluster, topic)
+                prev = topic_seen.get(key)
+                if prev and prev[0] != fid and not (prev[1] and group):
+                    raise HTTPException(
+                        409,
+                        f"topic collision in network flow: '{topic}' on {cluster} "
+                        f"consumed by both '{prev[0]}' and '{fid}' without an "
+                        "explicit group_id; each would get its own default group "
+                        "and both would answer every message. Set the same "
+                        "group_id on both connections to balance, or different "
+                        "ones for deliberate fan-out",
+                    )
+                topic_seen.setdefault(key, (fid, group))
+            for _idx in range(n):
                 plan.append({"flow_id": fid, "flow": flow, "port": None,
                              "node_id": entry.get("node_id")})
             continue
@@ -4655,24 +4740,42 @@ async def _connection_ports() -> dict[str, int]:
     return out
 
 
-def _nats_subjects_of(cfg: Any) -> list[str]:
-    """NATS subject(s) declared on a worker/connection config (ADR-0006). A
-    producer connection carries ``subject``; a responder carries ``subjects``.
-    Empty for non-NATS configs — used to draw broker-mediated graph edges."""
+def _broker_channels_of(cfg: Any) -> list[str]:
+    """Broker channel keys declared on a worker/connection config: NATS subjects
+    as ``nats:<subject>`` (ADR-0006), Kafka topics as ``kafka:<topic>``
+    (ADR-0015). A producer config carries ``subject`` / ``topic``; a responder
+    ``subjects`` / ``topics``. Empty for everything else. The prefix keeps a
+    NATS subject and a Kafka topic of the same name apart in the map."""
     if not isinstance(cfg, dict):
         return []
-    if str(cfg.get("adapter") or cfg.get("protocol") or "").lower() != "nats":
+    kind = str(cfg.get("adapter") or cfg.get("protocol") or "").lower()
+    if kind == "kafka":
+        topics = cfg.get("topics") or cfg.get("topic") or []
+        topics = [topics] if isinstance(topics, str) else topics
+        return [f"kafka:{t}" for t in topics]
+    if kind != "nats":
         # tolerate configs that carry a subject without an explicit adapter tag
         if not (cfg.get("subject") or cfg.get("subjects")):
             return []
     subj = cfg.get("subjects") or cfg.get("subject") or []
-    return [str(subj)] if isinstance(subj, str) else [str(s) for s in subj]
+    subj = [subj] if isinstance(subj, str) else subj
+    return [f"nats:{s}" for s in subj]
 
 
-async def _connection_subjects() -> dict[str, str]:
-    """Outbound NATS connection name -> its subject (ADR-0006). The producer side
-    of a broker-mediated edge: a step targets this connection, which publishes to
-    this subject; the graph matches it to whichever responder subscribes there."""
+def _responder_channels(r: Any) -> list[str]:
+    """Channel keys a live broker responder serves: its own ``channels()``
+    (Kafka), else its NATS ``subjects``."""
+    channels = getattr(r, "channels", None)
+    if callable(channels):
+        return list(channels())
+    return [f"nats:{s}" for s in (getattr(r, "subjects", None) or [])]
+
+
+async def _connection_channels() -> dict[str, str]:
+    """Outbound broker connection name -> its channel key (ADR-0006, ADR-0015).
+    The producer side of a broker-mediated edge: a step targets this
+    connection, which publishes to this subject or topic; the graph matches it
+    to whichever responder consumes there."""
     try:
         conns = await _http_get_json(f"{SCENARIO_API_URL}/connections")
     except Exception:  # noqa: BLE001 — best-effort
@@ -4682,7 +4785,7 @@ async def _connection_subjects() -> dict[str, str]:
         for c in conns:
             if not isinstance(c, dict):
                 continue
-            subs = _nats_subjects_of(c)
+            subs = _broker_channels_of(c)
             if subs:
                 out[str(c.get("name"))] = subs[0]
     return out
@@ -4699,10 +4802,10 @@ async def network_graph() -> dict:
     nodes: dict[str, dict] = {}
     edges: list[dict] = []
     port_index: dict[int, str] = {}  # listen port -> node id (for downstream match)
-    #: NATS subject -> responder node id (ADR-0006). Broker-mediated participants
-    #: bind no port, so producers are matched to them by subject instead of
-    #: (host, port) — this is what lets the map draw a NATS conversation.
-    subject_index: dict[str, str] = {}
+    #: Broker channel (``nats:<subject>`` ADR-0006, ``kafka:<topic>`` ADR-0015)
+    #: -> responder node id. Broker-mediated participants bind no port, so
+    #: producers are matched to them by channel instead of (host, port).
+    channel_index: dict[str, str] = {}
 
     # -- simulators: running instances first, then saved-but-stopped configs --
     saved_sims = {s["id"]: s for s in simulator_store.list()}
@@ -4717,8 +4820,8 @@ async def network_graph() -> dict:
         }
         if r.port:
             port_index[r.port] = nid
-        for subj in getattr(r, "subjects", None) or []:
-            subject_index.setdefault(str(subj), nid)
+        for ch in _responder_channels(r):
+            channel_index.setdefault(ch, nid)
     for sid, s in saved_sims.items():
         nid = f"sim:{sid}"
         if nid in nodes:
@@ -4730,8 +4833,8 @@ async def network_graph() -> dict:
             "protocol": cfg.get("protocol", "iso8583"), "port": cfg.get("port"),
             "status": "down", "received": 0, "peers": 0, "saved": True,
         }
-        for subj in _nats_subjects_of(cfg):
-            subject_index.setdefault(subj, nid)
+        for subj in _broker_channels_of(cfg):
+            channel_index.setdefault(subj, nid)
 
     # -- participants: running flow listeners --
     for pid, r in PARTICIPANTS.items():
@@ -4751,8 +4854,8 @@ async def network_graph() -> dict:
         }
         if r.port:
             port_index[r.port] = nid
-        for subj in getattr(r, "subjects", None) or []:
-            subject_index.setdefault(str(subj), nid)
+        for ch in _responder_channels(r):
+            channel_index.setdefault(ch, nid)
 
     # -- topology containers: a running topology *contains* its participant
     #    instances (mirrors the Topologies page). Represent each topology as a
@@ -4792,9 +4895,9 @@ async def network_graph() -> dict:
             if tgt is None:
                 # broker-mediated NATS (ADR-0006): match the downstream by subject
                 # to whichever responder subscribes there, since it binds no port.
-                for subj in _nats_subjects_of(cfg):
-                    if subj in subject_index:
-                        tgt = subject_index[subj]
+                for subj in _broker_channels_of(cfg):
+                    if subj in channel_index:
+                        tgt = channel_index[subj]
                         break
             if tgt is None:
                 ok = bool(host and port)
@@ -4879,7 +4982,7 @@ async def network_graph() -> dict:
         node["sublabel"] = f"{snap.get('profile', 'load')} · {node['tps']}/s"
 
     conn_ports = await _connection_ports()
-    conn_subjects = await _connection_subjects()
+    conn_channels = await _connection_channels()
     for iid, env_name in init_env.items():
         try:
             env = await _load_env_by_name(env_name)
@@ -4895,9 +4998,9 @@ async def network_graph() -> dict:
                 port = conn_ports.get(cname)  # resolve a by-name connection ref
             tgt = port_index.get(port) if port else None
             if tgt is None:  # broker-mediated NATS: match by subject (ADR-0006)
-                for subj in _nats_subjects_of(cfg) or [conn_subjects.get(cname)]:
-                    if subj and subj in subject_index:
-                        tgt = subject_index[subj]
+                for subj in _broker_channels_of(cfg) or [conn_channels.get(cname)]:
+                    if subj and subj in channel_index:
+                        tgt = channel_index[subj]
                         break
             if tgt and tgt != iid and tgt not in seen_t:
                 seen_t.add(tgt)
@@ -4916,8 +5019,8 @@ async def network_graph() -> dict:
                 port = conn_ports.get(cn) if cn else None
                 tgt = port_index.get(port) if port else None
                 if tgt is None and cn:  # NATS subject match (ADR-0006)
-                    subj = conn_subjects.get(cn)
-                    tgt = subject_index.get(subj) if subj else None
+                    subj = conn_channels.get(cn)
+                    tgt = channel_index.get(subj) if subj else None
                 if tgt and tgt != iid and tgt not in seen_t:
                     seen_t.add(tgt)
                     edges.append({"id": f"{iid}->{tgt}:{cn}", "source": iid,
@@ -4954,9 +5057,9 @@ async def network_graph() -> dict:
                 port = conn_ports.get(cname)
             tgt = port_index.get(port) if port else None
             if tgt is None:  # broker-mediated NATS: match by subject (ADR-0006)
-                for subj in _nats_subjects_of(cfg) or [conn_subjects.get(cname)]:
-                    if subj and subj in subject_index:
-                        tgt = subject_index[subj]
+                for subj in _broker_channels_of(cfg) or [conn_channels.get(cname)]:
+                    if subj and subj in channel_index:
+                        tgt = channel_index[subj]
                         break
             if tgt and tgt != iid and tgt not in seen_t:
                 seen_t.add(tgt)
@@ -5777,6 +5880,10 @@ async def validate_code(req: ValidateCodeRequest) -> dict:
 class TestConnectionRequest(BaseModel):
     """A worker-shaped adapter config to probe (host/port/protocol/...)."""
     config: dict[str, Any]
+    #: Kafka only: also return the cluster's topic names (capped), for the
+    #: wizard's topic picker. Off by default, so diagnostics, MCP and agents
+    #: never receive a cluster's topic list from a probe.
+    list_topics: bool = False
 
 
 class HsmCommandRequest(BaseModel):
@@ -5859,6 +5966,8 @@ async def test_connection(req: TestConnectionRequest) -> dict:
 
     if impl == "grpc":
         return await _test_grpc_connection(cfg)
+    if impl == "kafka":
+        return await _test_kafka_connection(cfg, list_topics=req.list_topics)
 
     # Host/port-based adapters fail clearly if unconfigured, instead of a cryptic
     # connect error. REST (base_url) and DB (engine/host) adapters skip this.
@@ -5912,6 +6021,41 @@ async def test_connection(req: TestConnectionRequest) -> dict:
             await adapter.disconnect()
         except Exception:  # noqa: BLE001
             pass
+
+
+async def _test_kafka_connection(cfg: dict, *, list_topics: bool = False) -> dict:
+    """Test connection for Kafka (ADR-0015 #18): read-only. Cluster metadata and
+    the existence of every topic the connection names, through the admin
+    client; the adapter's ``connect()`` is never called here because it
+    honours ``create_topics`` and would create topics on the team's cluster.
+    The verdict is :func:`kafka_admin.verdict`, the same one the diagnostics
+    ``kafka`` layer uses."""
+    if not (cfg.get("bootstrap_servers") or cfg.get("host")):
+        return {"ok": False, "latency_ms": 0,
+                "error": "connection has no brokers configured (host or bootstrap_servers)"}
+    from . import kafka_admin
+
+    timeout = float(cfg.get("connect_timeout_sec") or 10) + 2
+    start = time.monotonic()
+    try:
+        res = await asyncio.wait_for(kafka_admin.probe(cfg, with_names=list_topics), timeout)
+    except ModuleNotFoundError:
+        return {"ok": False, "latency_ms": 0,
+                "error": "Kafka needs 'aiokafka', which isn't installed in this "
+                         "orchestrator image; rebuild it (its Dockerfile installs aiokafka)."}
+    except TimeoutError:
+        return {"ok": False, "latency_ms": int((time.monotonic() - start) * 1000),
+                "error": f"no answer from the brokers within {timeout:g} s (check the "
+                         "bootstrap address, security_protocol and SASL settings)"}
+    except Exception as exc:  # noqa: BLE001 - report, don't raise
+        return {"ok": False, "latency_ms": int((time.monotonic() - start) * 1000),
+                "error": f"{type(exc).__name__}: {exc}"}
+    latency = int((time.monotonic() - start) * 1000)
+    v = kafka_admin.verdict(cfg, res)
+    return {"ok": v["ok"], "latency_ms": latency, "error": v["error"], "detail": v["detail"],
+            "kafka": {k: res[k] for k in ("brokers", "cluster_id", "topics", "topic_names",
+                                          "topic_names_truncated") if k in res}
+            | {"will_create": v["will_create"]}}
 
 
 class FramePreviewRequest(BaseModel):
@@ -6273,6 +6417,16 @@ def _client_config_for_responder(r: Any) -> dict:
         else:
             cfg["host"], cfg["port"] = host, rcfg.get("port") or 4222
         return cfg
+    if proto == "kafka":  # ADR-0015: produce to the responder's first topic
+        topics = list(getattr(r, "topics", []) or [])
+        cfg = {"adapter": "kafka", "topic": topics[0] if topics else rcfg.get("topic")}
+        for k in ("bootstrap_servers", "reply_topic", "codec", "security_protocol",
+                  "sasl_mechanism", "auth", "tls"):
+            if rcfg.get(k):
+                cfg[k] = rcfg[k]
+        if not rcfg.get("bootstrap_servers"):
+            cfg["host"], cfg["port"] = host, rcfg.get("port") or 9092
+        return cfg
     if proto in ("http", "cybersource"):
         cfg = {"adapter": "http", "base_url": f"http://{host}:{port}"}
         if proto == "cybersource":
@@ -6603,7 +6757,7 @@ async def playground_targets() -> dict:
                     "base_url": INSIGHT_API_URL or "http://localhost:8500",
                     "sample_family": "insight"},
         #: raw host/port targets stay allowed (parity with /hsm/command).
-        "raw": {"adapters": sorted(_HOST_PORT_ADAPTERS | {"http", "nats"})},
+        "raw": {"adapters": sorted(_HOST_PORT_ADAPTERS | {"http", "nats", "kafka"})},
         #: ready-made example interactions per element family: pick
         #: ``samples.wire[target.protocol or target.adapter]`` for wire
         #: targets, ``samples.functions.crypto`` for function targets.
@@ -7035,6 +7189,106 @@ async def nats_delete_consumer(
         raise _nats_admin_error(exc)
 
 
+# -- Kafka cluster observation + topic admin (ADR-0015) ------------------------
+# The cluster is the team's own. It is addressed by a Kafka *connection* (no
+# registry of its own, nothing seeded): ?connection=<name>[&environment=<env>].
+
+
+async def _kafka_connection_config(connection: str, environment: str | None) -> dict:
+    try:
+        doc = await _http_get_json(f"{SCENARIO_API_URL}/connections/{connection}")
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(404, f"connection '{connection}' not found") from exc
+    if not isinstance(doc, dict) or str(doc.get("adapter") or "").lower() != "kafka":
+        raise HTTPException(400, f"connection '{connection}' is not a Kafka connection")
+    return _connection_effective(doc, environment)
+
+
+def _kafka_admin_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, HTTPException):
+        return exc
+    if isinstance(exc, ModuleNotFoundError):
+        return HTTPException(
+            500, "Kafka admin needs 'aiokafka', which isn't installed in this "
+                 "orchestrator image; rebuild it (its Dockerfile installs aiokafka).")
+    if isinstance(exc, ValueError):
+        return HTTPException(400, str(exc))
+    return HTTPException(502, f"kafka cluster error: {type(exc).__name__}: {exc}")
+
+
+class KafkaTopicCreate(BaseModel):
+    connection: str
+    environment: str | None = None
+    name: str
+    partitions: int = Field(3, ge=1, le=1000)
+    replication_factor: int | None = Field(None, ge=1, le=10)
+    retention_ms: int | None = Field(None, ge=60_000)
+
+
+@app.get("/kafka/cluster")
+async def kafka_cluster(connection: str, environment: str | None = None) -> dict:
+    """Brokers, controller and topic count of a Kafka connection's cluster."""
+    from . import kafka_admin
+
+    try:
+        cfg = await _kafka_connection_config(connection, environment)
+        return await kafka_admin.cluster_overview(cfg)
+    except Exception as exc:  # noqa: BLE001
+        raise _kafka_admin_error(exc) from exc
+
+
+@app.get("/kafka/topics")
+async def kafka_list_topics(connection: str, environment: str | None = None) -> dict:
+    from . import kafka_admin
+
+    try:
+        cfg = await _kafka_connection_config(connection, environment)
+        return await kafka_admin.list_topics(cfg)
+    except Exception as exc:  # noqa: BLE001
+        raise _kafka_admin_error(exc) from exc
+
+
+@app.post("/kafka/topics", status_code=201)
+async def kafka_create_topic(body: KafkaTopicCreate) -> dict:
+    """Create a topic on the connection's cluster (explicit operator action)."""
+    from . import kafka_admin
+
+    try:
+        cfg = await _kafka_connection_config(body.connection, body.environment)
+        return await kafka_admin.create_topic(
+            cfg, name=body.name, partitions=body.partitions,
+            replication_factor=body.replication_factor, retention_ms=body.retention_ms)
+    except Exception as exc:  # noqa: BLE001
+        raise _kafka_admin_error(exc) from exc
+
+
+@app.delete("/kafka/topics/{name}")
+async def kafka_delete_topic(name: str, connection: str, environment: str | None = None) -> dict:
+    """Delete a topic on the connection's cluster (explicit operator action;
+    a run never deletes a topic it did not create)."""
+    from . import kafka_admin
+
+    try:
+        cfg = await _kafka_connection_config(connection, environment)
+        return await kafka_admin.delete_topic(cfg, name=name)
+    except Exception as exc:  # noqa: BLE001
+        raise _kafka_admin_error(exc) from exc
+
+
+@app.get("/kafka/groups")
+async def kafka_list_groups(
+    connection: str, environment: str | None = None, prefix: str = ""
+) -> dict:
+    """Consumer groups with per-partition lag (at most 50 per call)."""
+    from . import kafka_admin
+
+    try:
+        cfg = await _kafka_connection_config(connection, environment)
+        return await kafka_admin.list_groups(cfg, prefix=prefix)
+    except Exception as exc:  # noqa: BLE001
+        raise _kafka_admin_error(exc) from exc
+
+
 @app.get("/diagnostics")
 async def diagnostics(
     layers: str | None = None,
@@ -7075,6 +7329,11 @@ async def diagnostics(
         from . import nats_admin
 
         return await nats_admin.cluster_health(servers, monitoring, _nats_fetch)
+
+    async def _kafka_probe(cfg: dict) -> dict:
+        from . import kafka_admin
+
+        return await kafka_admin.probe(cfg)
 
     async def _obtain_oauth_token(auth: dict) -> dict:
         # ADR-0009 providers layer: "is a token obtainable?" — attempt the
@@ -7141,6 +7400,7 @@ async def diagnostics(
         probe_connection=_probe,
         connection_effective=_connection_effective,
         nats_health=_nats_health,
+        kafka_probe=_kafka_probe,
         obtain_oauth_token=_obtain_oauth_token,
         probe_database=_probe_database,
         capture_state=lambda: {

@@ -11,7 +11,7 @@ recorded reason for not existing.
 
 PayProbe is a payment-systems testing platform: a visual scenario constructor,
 protocol simulators (ISO 8583, payShield HSM, VISA Base I, CyberSource REST,
-NATS messaging, and the Stripe / Adyen / PayPal PSP simulators of ADR-0009),
+NATS and Kafka messaging, and the Stripe / Adyen / PayPal PSP simulators of ADR-0009),
 canvas-authored **networks** of listening participants,
 distributed load
 generation, chaos/resilience certification, and Go/No-Go run sign-off. It is
@@ -47,12 +47,14 @@ in `docs/adr/`.
 - Python deps that are NOT installed by default:
   `structlog httpx "mcp[cli]" aiohttp pycryptodome pyjwt asyncpg pytest pytest-asyncio`
   (+ `fakeredis` for the Redis-path tests; `nats-py` for the ADR-0006 NATS
-  tests). Do NOT `pip install iso8583`: the worker ships its own codec and the
+  tests; `aiokafka` for the ADR-0015 Kafka tests). Do NOT `pip install iso8583`: the worker ships its own codec and the
   PyPI name resolves to an unrelated project whose sdist does not build.
   Missing `pycryptodome` fails every EMV/ARQC/payShield/VISA crypto test
   with ModuleNotFoundError — that is **environmental, not a regression**. Same
   for missing `aiohttp` (test_cybersource_sim collection) and missing `nats-py`
-  (the NATS adapter/responder/flow suites — they skip, not fail, on absence).
+  (the NATS adapter/responder/flow suites — they skip, not fail, on absence)
+  or `aiokafka` (the Kafka suites skip the same way; `test_kafka_live` runs
+  only with `KAFKA_TEST_BOOTSTRAP` set, see `docs/adapters/kafka.md`).
 - If cross-package collection ever produces import collisions, run suites **per
   package** — that is the known-safe mode (and what CI does). `test_payshield_e2e`
   can flake when run with the whole worker suite (shared simulator state); it
@@ -107,7 +109,11 @@ in `docs/adr/`.
    port. Same subject + same queue group across instances is legal fan-out;
    the same subject with **no** queue group claimed twice is the 409. NATS
    downstreams reach callees by subject via the broker, so port-less instances
-   are simply skipped by the fleet port→host wave index.
+   are simply skipped by the fleet port→host wave index. **Kafka participants
+   are port-less too** (ADR-0015): they claim `(cluster, topic, group_id)`.
+   Instances of one flow share a group (partitions split); two flows on one
+   topic are legal only when both name a `group_id` explicitly, otherwise 409.
+   PayProbe runs no Kafka broker: it connects to the operator's cluster.
 5. **Stop-ownership.** A network run stops only what it started: simulators it
    found already running are never torn down (`simulators` = started-by-run
    vs `simulator_ids` = health set). Readiness (`_run_health`) counts *all*
@@ -177,7 +183,7 @@ in `docs/adr/`.
 
 - `docs/ATLAS.md` — architecture with reasoning + roadmap (the companion to
   this file).
-- `docs/adr/` — fourteen ADRs; 0001 (fleet), 0004 (networks) and 0006 (NATS)
+- `docs/adr/` — fifteen ADRs; 0001 (fleet), 0004 (networks) and 0006 (NATS)
   are fully implemented, 0002 (proxy tap/intercept/stub) through stage 2 with
   only TLS deferred (now specced as 0008, proposed), 0005 (insight service)
   built as advise-only, 0007 (playground) backend built, portal page written
@@ -204,7 +210,12 @@ in `docs/adr/`.
   container + `error` ports + per-step `on_failure`: stop / next / break /
   ignore; handled failures may pass the run as step status `handled`)
   **Accepted** 2026-11-12, phases 1 to 3 built the same day, host
-  click-through owed; statuses in the files are kept truthful.
+  click-through owed, 0015 (Kafka adapter family on the operator's existing
+  cluster: produce / request-reply / consume, responder simulator, flow
+  participants with a topic claim, admin page, diagnostics layer; no broker
+  in the stack) **Accepted** 2026-12-02, phases 0 to 6 built 2026-12-02/03,
+  verified against a real broker, host click-through owed; statuses in the
+  files are kept truthful.
 - `.claude/skills/payprobe-run-and-operate`, `payprobe-config-and-flags` and
   `payprobe-agents` — operator-grade API/env-flag/agent reference, kept current.
 - `docs/history/` — finished build specs, plans and working notes (accurate at

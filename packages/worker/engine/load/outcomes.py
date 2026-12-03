@@ -48,7 +48,9 @@ _CONN = re.compile(
     r"refused|connect call failed|connection reset|reset by peer|broken pipe|peer closed|"
     r"connecterror|"
     r"connectionerror|connection closed|unreachable|no route to host|incompleteread|"
-    r"noresponders|no responders"
+    r"noresponders|no responders|"
+    # aiokafka (ADR-0015): "KafkaConnectionError: Unable to bootstrap from [...]"
+    r"unable to bootstrap|kafkaconnectionerror|nobrokersavailable"
 )
 
 

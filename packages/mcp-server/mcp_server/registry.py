@@ -166,6 +166,13 @@ TOOL_GROUPS: list[tuple[str, list[tuple[str, str, dict]]]] = [
         ("list_nats_consumers", "List JetStream consumers", READ_EXTERNAL),
         ("delete_nats_consumer", "Delete JetStream consumer", STOP),
     ]),
+    ("Kafka (ADR-0015)", [
+        ("kafka_cluster", "Kafka cluster overview", READ_EXTERNAL),
+        ("list_kafka_topics", "List Kafka topics", READ_EXTERNAL),
+        ("create_kafka_topic", "Create Kafka topic", START),
+        ("delete_kafka_topic", "Delete Kafka topic", STOP),
+        ("list_kafka_groups", "List Kafka consumer groups + lag", READ_EXTERNAL),
+    ]),
     ("Chaos & resilience", [
         ("get_simulator_chaos", "Get simulator chaos dial", READ),
         ("set_simulator_chaos", "Set simulator chaos", START),

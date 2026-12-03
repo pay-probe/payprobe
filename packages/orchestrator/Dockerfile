@@ -27,7 +27,8 @@ RUN pip install --no-cache-dir \
     "pydantic>=2.0" "httpx>=0.27" "pycryptodome>=3.20" "PyJWT>=2.8" \
     "cryptography>=42.0" \
     "aiohttp>=3.9" \
-    "nats-py>=2.6"  # HttpResponder + NATS responders/participants (ADR-0006; worker runs in-process)
+    "nats-py>=2.6" \
+    "aiokafka>=0.15,<1"  # HttpResponder + NATS (ADR-0006) and Kafka (ADR-0015) responders/participants; worker runs in-process
 # cryptography powers SecretBox (sign-off snapshot encryption-at-rest) when
 # PAYPROBE_SECRET_KEY is set; harmless no-op import otherwise.
 

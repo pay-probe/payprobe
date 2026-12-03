@@ -809,6 +809,243 @@ export const ADAPTERS: AdapterSpec[] = [
     seeAlso: ["http", "tcp", "group"],
   },
 
+  // --------------------------------------------------------------- kafka ----
+  {
+    slug: "kafka",
+    targets: ["kafka"],
+    label: "Kafka",
+    category: "Transport",
+    description:
+      "Apache Kafka messaging (ADR-0015): produce, request/reply over a reply topic, and consume (expect an event). Acts as either side, outbound client or a consumer-group simulator, against the team's existing Kafka cluster.",
+    availability: "optional",
+    direction: "both",
+    protocols: ["kafka"],
+    dependency: "aiokafka>=0.15,<1 (pip install 'aiokafka>=0.15,<1')",
+    source: "packages/worker/adapters/kafka/adapter.py",
+    overview: [
+      "Like NATS, Kafka is broker-mediated: producers and consumers both connect out to the cluster and meet on topics. A Kafka connection's host/port (or bootstrap_servers) is a bootstrap broker, not a bind target, so Kafka participants are port-less. PayProbe does not run a Kafka broker: it connects to the cluster the team already has and never reconfigures it.",
+      "The outbound KafkaAdapter produces, does request/reply, and consumes. The inbound KafkaResponder joins consumer group group_id, matches rules on topic, key, headers and body, applies the same chaos as the other responders, and answers on the request's reply-topic header. A KafkaFlowResponder computes each reply by walking a participant flow; the Network Trace records topic / partition / offset / group where TCP records MTI / DE 39.",
+      "aiokafka is an optional dependency, imported lazily: on a worker without it the adapter is unavailable, never an import crash.",
+    ],
+    protocolNotes: [
+      "Payload codecs are the ones NATS uses: json (default), bytes (raw binary from hex / base64 / text) and iso8583 (a Message Format dialect packs {mti, de:{...}} to ISO 8583 bytes).",
+      "Request/reply uses the Spring Kafka headers: kafka_correlationId carries a fresh 32-hex-char correlation id and kafka_replyTopic names the reply topic (both renamable with reply_headers). A responder copies the correlation bytes verbatim into its reply and reuses the request key.",
+      "Reply routing: each client instance reads every reply on reply_topic with no consumer group and keeps only its own correlation ids, so N load workers on one connection never steal each other's replies. The cost is N workers x reply rate messages read in total. Nothing is left on the broker (no group, no committed offsets).",
+      "Consume (expect an event) waits for the first message on a topic whose key / headers / body match a {path: condition} map (eq, prefix, contains, in, regex, gte, lte). Reading starts at since_ms when given, else at max(connect time, now - 30 s) - 2 s, so an event the previous step caused is not missed.",
+    ],
+    extraSections: [
+      {
+        id: "groups",
+        title: "Consumer groups & planning",
+        paragraphs: [
+          "A KafkaResponder joins consumer group group_id; members of one group split the partitions. On its first assignment after start it skips records left from earlier runs (every partition moves to its end); later rebalances resume committed offsets. Stopping commits, then leaves the group. Nothing deletes consumer groups: the broker expires their offsets.",
+          "A participant flow without an explicit group_id gets payprobe.flow.<flow_id>, so the instances of one flow share a group. A saved simulator gets payprobe.sim.<simulator_id>. The planner returns 409 before anything starts when two different flows consume the same topic and either has no explicit group_id, because each would sit in its own group and both would answer every request. The same explicit group across flows is load-balancing; different explicit groups are deliberate fan-out.",
+          "More instances than partitions is not checked at plan time; the idle members show zero partitions in Live Sessions.",
+        ],
+      },
+      {
+        id: "topics",
+        title: "Topics & stop-ownership",
+        paragraphs: [
+          "create_topics creates topic and reply_topic when they are missing; absent means never create. A topic PayProbe creates gets retention.ms 3600000 (1 h) unless retention_ms is set, so a load test cannot fill a disk. Topics found on the cluster are never modified.",
+          "A connection deletes only the topics it created, and only with delete_on_stop: true. The Kafka page (Simulated Network > Kafka) lists topics and consumer-group lag and creates or deletes topics as an explicit operator action.",
+        ],
+      },
+    ],
+    configGroups: [
+      {
+        title: "Cluster",
+        keys: [
+          {
+            key: "host",
+            type: "string",
+            default: "127.0.0.1",
+            desc: "One bootstrap broker.",
+          },
+          {
+            key: "port",
+            type: "int",
+            default: "9092",
+            desc: "The broker listener port; one port, direction is set by mode (invariant #7).",
+          },
+          {
+            key: "bootstrap_servers",
+            type: "string[]",
+            desc: 'Explicit bootstrap list (wins over host/port), e.g. ["broker-1:9092", "broker-2:9092"].',
+          },
+        ],
+      },
+      {
+        title: "Topics & messages",
+        keys: [
+          {
+            key: "topic",
+            type: "string",
+            desc: "Default topic for produce / request / consume and the responder (payload .topic overrides).",
+          },
+          {
+            key: "topics",
+            type: "string[]",
+            default: "[topic]",
+            desc: "Inbound: topics a responder consumes.",
+          },
+          {
+            key: "reply_topic",
+            type: "string",
+            desc: "Where request waits for replies; the responder's fallback reply topic.",
+          },
+          {
+            key: "group_id",
+            type: "string",
+            default: "payprobe.flow.<flow_id> / payprobe.sim.<simulator_id>",
+            desc: "Inbound: the responder's consumer group.",
+          },
+          {
+            key: "codec",
+            type: "string",
+            default: "json",
+            desc: "Payload codec: json | bytes | iso8583.",
+          },
+          {
+            key: "acks",
+            type: "string",
+            default: "all",
+            desc: "Produce acknowledgement: all | 1 | 0.",
+          },
+          {
+            key: "request_timeout_sec",
+            type: "float",
+            default: "2.0",
+            desc: "How long request and consume wait.",
+          },
+          {
+            key: "headers",
+            type: "object",
+            default: "{}",
+            desc: "Static headers on every produce.",
+          },
+          {
+            key: "reply_headers",
+            type: "object",
+            default:
+              '{"correlation": "kafka_correlationId", "reply_topic": "kafka_replyTopic"}',
+            desc: "Header names used for request/reply.",
+          },
+        ],
+      },
+      {
+        title: "Topic lifecycle",
+        note: "Optional; topics found on the cluster are never modified.",
+        keys: [
+          {
+            key: "create_topics",
+            type: "object",
+            desc: "{partitions, replication_factor, retention_ms, retention_bytes}: create topic / reply_topic if missing. Absent = never create; partitions default 3, replication min(3, brokers), retention.ms 3600000.",
+          },
+          {
+            key: "delete_on_stop",
+            type: "bool",
+            default: "false",
+            desc: "Delete the topics THIS connection created when it stops.",
+          },
+        ],
+      },
+      {
+        title: "Security (secrets encrypted at rest)",
+        note: "TLS verification is always on; there is no skip-verify key. auth.password is masked on read and SecretBox-encrypted at rest (invariant #8).",
+        keys: [
+          {
+            key: "security_protocol",
+            type: "string",
+            default: "PLAINTEXT",
+            desc: "PLAINTEXT | SSL | SASL_PLAINTEXT | SASL_SSL.",
+          },
+          {
+            key: "sasl_mechanism",
+            type: "string",
+            default: "PLAIN",
+            desc: "PLAIN | SCRAM-SHA-256 | SCRAM-SHA-512 (SASL_* only).",
+          },
+          {
+            key: "auth.username / auth.password",
+            type: "string",
+            desc: "SASL credentials.",
+          },
+          {
+            key: "tls.ca_pem",
+            type: "string",
+            desc: "Extra CA certificate (PEM text) trusted on top of the system store.",
+          },
+        ],
+      },
+    ],
+    actions: [
+      {
+        name: "produce",
+        summary:
+          "Send one message to topic and await the broker ack per acks (alias publish; any unknown verb is produce).",
+        params: "topic?, key?, headers?, partition?, timeout?, <body>",
+        returns: "{topic, partition, offset, timestamp, bytes}",
+      },
+      {
+        name: "request",
+        summary:
+          "Produce with a fresh correlation id and the reply topic in headers, then wait for the reply with the same correlation bytes.",
+        params: "topic?, key?, headers?, timeout?, <body>",
+        returns:
+          "{topic, partition, offset, timestamp, correlation_id, reply_topic, reply_partition, reply_offset, reply_key, reply_headers, data}",
+      },
+      {
+        name: "consume",
+        summary:
+          "Expect an event: wait for the first message on topic whose key / headers / body satisfy match.",
+        params: "topic?, match?, since_ms?, timeout?",
+        returns:
+          "{topic, partition, offset, timestamp, key, headers, body, data, scanned}",
+      },
+    ],
+    examples: [
+      {
+        title: "Outbound connection (request/reply)",
+        lang: "json",
+        code: `{
+  "adapter": "kafka",
+  "bootstrap_servers": ["broker-1:9092", "broker-2:9092"],
+  "topic": "pay.auth",
+  "reply_topic": "pay.auth.reply",
+  "codec": "json",
+  "acks": "all",
+  "request_timeout_sec": 2.0
+}`,
+      },
+      {
+        title: "Kafka responder simulator",
+        lang: "json",
+        code: `{
+  "protocol": "kafka",
+  "host": "broker-1",
+  "port": 9092,
+  "topics": ["pay.auth"],
+  "reply_topic": "pay.auth.reply",
+  "codec": "json",
+  "rules": [
+    { "when": { "body": { "amount": { "gte": 100000 } } },
+      "respond": { "json": { "decision": "DECLINE" } } }
+  ],
+  "default": { "json": { "decision": "APPROVE" } }
+}`,
+      },
+    ],
+    errors: [
+      "Every adapter failure (no topic, broker down) becomes a StepResult error; execute() never raises.",
+      "A request with no reply in time fails the step with TimeoutError: no reply within N s on <reply_topic>.",
+      "A Kafka trigger connection on an orchestrator image without aiokafka fails the participant start with a clear 500 (rebuild the image).",
+    ],
+    notes:
+      "PayProbe does not run a Kafka broker: point connections at the team's existing cluster. External provider connections (external: true) are still refused by load runs (ADR-0009).",
+    seeAlso: ["nats", "http", "group"],
+  },
+
   // ----------------------------------------------------------------- tcp ----
   {
     slug: "tcp",

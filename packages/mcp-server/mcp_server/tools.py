@@ -1006,6 +1006,52 @@ def delete_nats_consumer(stream: str, durable: str, server: str | None = None,
                               f"{_q(server=server, servers=servers)}")
 
 
+# -- Kafka (ADR-0015): observe the team's cluster through a Kafka connection ---
+# Read tools return cluster metadata only (brokers, topics, groups, lag), never
+# the connection's credentials.
+
+def kafka_cluster(connection: str, environment: str | None = None) -> dict:
+    """Brokers, controller and user-topic count of the Kafka cluster a Kafka
+    connection points at (``environment`` applies that connection's override)."""
+    return _request("GET", f"{RUN_API}/kafka/cluster"
+                           f"{_q(connection=connection, environment=environment)}")
+
+
+def list_kafka_topics(connection: str, environment: str | None = None) -> dict:
+    """User topics on the connection's cluster: partitions, replication factor,
+    under-replicated partition count."""
+    return _request("GET", f"{RUN_API}/kafka/topics"
+                           f"{_q(connection=connection, environment=environment)}")
+
+
+def create_kafka_topic(connection: str, name: str, partitions: int = 3,
+                       replication_factor: int | None = None,
+                       retention_ms: int | None = None,
+                       environment: str | None = None) -> dict:
+    """Create a topic on the team's cluster. An operator action on a real
+    cluster, owned by no run. Replication defaults to min(3, brokers),
+    retention to 1 h."""
+    return _request("POST", f"{RUN_API}/kafka/topics",
+                    {"connection": connection, "environment": environment, "name": name,
+                     "partitions": partitions, "replication_factor": replication_factor,
+                     "retention_ms": retention_ms})
+
+
+def delete_kafka_topic(connection: str, name: str, environment: str | None = None) -> dict:
+    """Delete a topic and every message in it from the team's cluster."""
+    return _request("DELETE", f"{RUN_API}/kafka/topics/{name}"
+                              f"{_q(connection=connection, environment=environment)}")
+
+
+def list_kafka_groups(connection: str, prefix: str = "",
+                      environment: str | None = None) -> dict:
+    """Consumer groups on the connection's cluster with per-partition lag
+    (end offset minus committed). ``prefix`` filters (PayProbe's own groups
+    start with ``payprobe.``); at most 50 groups per call."""
+    return _request("GET", f"{RUN_API}/kafka/groups"
+                           f"{_q(connection=connection, prefix=prefix, environment=environment)}")
+
+
 # -- schedules ----------------------------------------------------------------
 
 def list_schedules() -> list[dict]:

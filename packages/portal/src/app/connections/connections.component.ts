@@ -5,9 +5,13 @@ import {
   computed,
   inject,
   signal,
+  effect,
   ChangeDetectionStrategy,
+  DestroyRef,
 } from "@angular/core";
+import { takeUntilDestroyed } from "@angular/core/rxjs-interop";
 import { FormsModule } from "@angular/forms";
+import { ActivatedRoute, RouterLink } from "@angular/router";
 
 import { ThemeService } from "../shared/theme.service";
 import { UiService } from "../shared/ui.service";
@@ -24,6 +28,8 @@ import {
   blankConnection,
   extraKeyNames,
   healthCheckToApi,
+  kafkaUsesSasl,
+  kafkaUsesTls,
   parseJsonObject,
   toAdapterConfig,
 } from "./connection.models";
@@ -42,9 +48,15 @@ function hasAddress(d: Connection): boolean {
   if (d.adapter === "grpc") return !!(d.grpc.target.trim() || d.host.trim());
   // NATS: a broker address via host or an explicit servers[] list.
   if (d.adapter === "nats") return !!(d.host.trim() || d.nats.servers.trim());
+  // Kafka: one bootstrap broker via host or an explicit bootstrap_servers list.
+  if (d.adapter === "kafka")
+    return !!(d.host.trim() || d.kafka.bootstrapServers.trim());
   return !!d.host.trim();
 }
-import { ConnectionsService } from "./connections.service";
+import {
+  ConnectionTestResult,
+  ConnectionsService,
+} from "./connections.service";
 import { EnvironmentsService } from "../environments/environments.service";
 import { ScenarioApiService } from "../constructor/scenario-api.service";
 import { MessageFormat } from "../constructor/scenario.models";
@@ -65,6 +77,7 @@ import { PageHeaderComponent } from "../shared/ui/page-header.component";
     IconComponent,
     BadgeComponent,
     FramingEditorComponent,
+    RouterLink,
   ],
   templateUrl: "./connections.component.html",
   changeDetection: ChangeDetectionStrategy.Eager,
@@ -87,7 +100,29 @@ export class ConnectionsComponent implements OnInit {
   readonly extraJson = signal("");
   readonly extraJsonError = signal("");
 
+  private readonly route = inject(ActivatedRoute);
+  private readonly destroyRef = inject(DestroyRef);
+  /** `?edit=<name>` (the Kafka wizard lands here after saving): opened once
+   *  the list has loaded, and never over a draft with unsaved changes. */
+  private readonly pendingEdit = signal<string | null>(null);
+
+  constructor() {
+    effect(() => {
+      const name = this.pendingEdit();
+      const list = this.store.connections();
+      if (!name || this.store.loading()) return;
+      const found = list.find((c) => c.name === name);
+      if (!found) return;
+      this.pendingEdit.set(null);
+      if (this.dirty()) return;
+      this.edit(found);
+    });
+  }
+
   ngOnInit(): void {
+    this.route.queryParamMap
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((q) => this.pendingEdit.set(q.get("edit")));
     this.store.reload();
     this.envs.reload();
     this.scenarioApi.formats("iso8583").subscribe({
@@ -292,6 +327,8 @@ export class ConnectionsComponent implements OnInit {
         return "REST / HTTP";
       case "nats":
         return "NATS";
+      case "kafka":
+        return "Kafka";
       case "payshield":
       case "hsm_client":
         return "payShield (HSM)";
@@ -313,6 +350,8 @@ export class ConnectionsComponent implements OnInit {
         return "globe";
       case "nats":
         return "message";
+      case "kafka":
+        return "message";
       case "payshield":
       case "hsm_client":
         return "key";
@@ -332,6 +371,8 @@ export class ConnectionsComponent implements OnInit {
       case "http":
         return "info";
       case "nats":
+        return "success";
+      case "kafka":
         return "success";
       case "payshield":
       case "hsm_client":
@@ -356,6 +397,7 @@ export class ConnectionsComponent implements OnInit {
     { key: "http", label: "REST", icon: "globe", tone: "info" },
     { key: "grpc", label: "gRPC", icon: "box", tone: "info" },
     { key: "nats", label: "NATS", icon: "message", tone: "success" },
+    { key: "kafka", label: "Kafka", icon: "message", tone: "success" },
     { key: "db", label: "DB probe", icon: "database", tone: "neutral" },
   ];
 
@@ -367,6 +409,8 @@ export class ConnectionsComponent implements OnInit {
         return "http";
       case "nats":
         return "nats";
+      case "kafka":
+        return "kafka";
       case "payshield":
       case "hsm_client":
         return "hsm";
@@ -403,6 +447,7 @@ export class ConnectionsComponent implements OnInit {
         c.rest?.baseUrl,
         c.grpc?.target,
         c.nats?.servers,
+        c.kafka?.bootstrapServers,
         c.mode,
       ]
         .filter(Boolean)
@@ -435,6 +480,10 @@ export class ConnectionsComponent implements OnInit {
         return c.rest?.baseUrl || "";
       case "nats":
         return c.nats?.servers || "";
+      case "kafka":
+        return (
+          c.kafka?.bootstrapServers || (c.host ? `${c.host}:${c.port}` : "")
+        );
       case "db_probe_core":
       case "db_probe_switch":
         return c.db?.dbname
@@ -584,6 +633,63 @@ export class ConnectionsComponent implements OnInit {
     return steps;
   }
 
+  /** Kafka: SASL fields apply (SASL_PLAINTEXT / SASL_SSL). */
+  kafkaSasl(d: Connection): boolean {
+    return kafkaUsesSasl(d.kafka.securityProtocol);
+  }
+  /** Kafka: the CA certificate applies (SSL / SASL_SSL). */
+  kafkaTls(d: Connection): boolean {
+    return kafkaUsesTls(d.kafka.securityProtocol);
+  }
+  /** Error text for the Kafka static-headers JSON ("" when fine). */
+  kafkaHeadersError(d: Connection): string {
+    const t = (d.kafka.headersJson ?? "").trim();
+    if (!t) return "";
+    try {
+      return parseJsonObject(t) === null
+        ? 'Headers must be a JSON object, e.g. {"source": "payprobe"}.'
+        : "";
+    } catch (e) {
+      return `Headers is not valid JSON: ${(e as Error).message}`;
+    }
+  }
+
+  /** How messages move for a Kafka connection, given its direction. */
+  kafkaFlow(d: Connection): string {
+    const k = d.kafka;
+    const list = (s: string) =>
+      (s || "")
+        .split(/[\n,]/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+    const servers = list(k.bootstrapServers);
+    const broker = servers.length
+      ? servers.length + " bootstrap brokers"
+      : `${d.host || "the broker"}:${d.port || 9092}`;
+    const codec =
+      k.codec === "iso8583"
+        ? "ISO 8583"
+        : k.codec === "bytes"
+          ? "raw bytes"
+          : "JSON";
+    if (d.mode === "inbound") {
+      const topics = list(k.topics);
+      const shown = topics.length ? topics : k.topic ? [k.topic] : [];
+      return (
+        `Connects to ${broker} and consumes ${shown.length ? shown.join(", ") : "its topics"}` +
+        ` in consumer group ${k.groupId ? `"${k.groupId}"` : "payprobe.flow.<flow id> (the default)"}` +
+        `; each record is decoded as ${codec}, handled by the participant flow and answered on the request's reply-topic header` +
+        (k.replyTopic ? `, else on ${k.replyTopic}.` : ".")
+      );
+    }
+    return (
+      `Connects to ${broker} and produces to "${k.topic || "the topic"}" as ${codec} (acks ${k.acks})` +
+      (k.replyTopic
+        ? `; a request waits ${k.requestTimeoutSec} s for the reply with the same correlation id on ${k.replyTopic}.`
+        : "; set a reply topic to use request/reply.")
+    );
+  }
+
   /** How messages move for a NATS connection, given its direction. */
   natsFlow(d: Connection): string {
     const n = d.nats;
@@ -650,11 +756,7 @@ export class ConnectionsComponent implements OnInit {
   readonly dirty = signal(false);
   readonly showExport = signal(true);
   readonly testing = signal(false);
-  readonly testResult = signal<{
-    ok: boolean;
-    latency_ms: number;
-    error: string | null;
-  } | null>(null);
+  readonly testResult = signal<ConnectionTestResult | null>(null);
 
   readonly connections = this.store.connections;
 
@@ -769,7 +871,10 @@ export class ConnectionsComponent implements OnInit {
         this.testResult.set(res);
         this.ui.toast(
           res.ok ? "success" : "error",
-          res.ok ? `Connected (${res.latency_ms} ms)` : `Failed: ${res.error}`,
+          res.ok
+            ? `Connected (${res.latency_ms} ms)` +
+                (res.detail ? ` · ${res.detail}` : "")
+            : `Failed: ${res.error}`,
         );
       },
       error: () => {
@@ -829,6 +934,20 @@ export class ConnectionsComponent implements OnInit {
     this.dirty.set(true);
   }
 
+  /** On an unsaved draft only: switching the adapter while the port still
+   *  holds one of the defaults (the blank form's 7000, NATS 4222, Kafka 9092)
+   *  moves it to the new adapter's default. Any other port is kept, and a
+   *  saved connection's port is never changed by switching its adapter. */
+  onAdapterChange(d: Connection): void {
+    const defaults: Record<string, number> = { nats: 4222, kafka: 9092 };
+    const known = new Set([7000, ...Object.values(defaults)]);
+    const unsaved = this.originalName() === null;
+    if (unsaved && (d.port == null || known.has(Number(d.port)))) {
+      d.port = defaults[d.adapter] ?? 7000;
+    }
+    this.markDirty();
+  }
+
   save(): void {
     const d = this.draft();
     if (!d) return;
@@ -873,6 +992,10 @@ export class ConnectionsComponent implements OnInit {
     }
     if (this.extraJsonError()) {
       this.ui.toast("error", this.extraJsonError());
+      return;
+    }
+    if (d.adapter === "kafka" && this.kafkaHeadersError(d)) {
+      this.ui.toast("error", this.kafkaHeadersError(d));
       return;
     }
     if (d.adapter === "tcp") {

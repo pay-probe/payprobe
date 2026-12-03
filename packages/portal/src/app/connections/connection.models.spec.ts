@@ -178,6 +178,16 @@ describe("connection.models round-trip", () => {
           tls: {},
         },
       ],
+      [
+        {
+          adapter: "kafka",
+          bootstrap_servers: ["b1:9092", "b2:9092"],
+          auth: { username: "u", password: "p", token_url: "x" },
+          tls: { ca_pem: "PEM", verify_depth: 2 },
+          create_topics: { partitions: 6, min_insync: 2 },
+          linger_ms: 5,
+        },
+      ],
       [{ adapter: "payshield", host: "h", port: 1500, lmk_id: "01" }],
       [
         {
@@ -199,6 +209,132 @@ describe("connection.models round-trip", () => {
         expect(out[k]).withContext(`${cfg["adapter"]}.${k}`).toEqual(cfg[k]);
       }
     }
+  });
+
+  // ADR-0015: the Kafka form mirrors the NATS branch.
+  const kafkaFull = {
+    adapter: "kafka",
+    bootstrap_servers: ["broker-1:9092", "broker-2:9092"],
+    topic: "pay.auth",
+    topics: ["pay.auth", "pay.reversal"],
+    reply_topic: "pay.auth.reply",
+    group_id: "issuers",
+    codec: "iso8583",
+    acks: 1,
+    request_timeout_sec: 5,
+    headers: { source: "payprobe" },
+    reply_headers: { correlation: "x-corr" },
+    create_topics: {
+      partitions: 6,
+      replication_factor: 3,
+      retention_ms: 600000,
+      retention_bytes: 1048576,
+    },
+    delete_on_stop: true,
+    security_protocol: "SASL_SSL",
+    sasl_mechanism: "SCRAM-SHA-512",
+    auth: { username: "payprobe", password: "••••cret" },
+    tls: {
+      ca_pem: "-----BEGIN CERTIFICATE-----\nX\n-----END CERTIFICATE-----",
+    },
+  };
+
+  it("round-trips every modelled Kafka key", () => {
+    const form = fromAdapterConfig("bus", kafkaFull);
+    expect(form.adapter).toBe("kafka");
+    expect(form.kafka.bootstrapServers).toBe("broker-1:9092, broker-2:9092");
+    expect(form.kafka.acks).toBe("1");
+    expect(form.extra).toEqual({});
+    expect(toAdapterConfig(form)).toEqual(kafkaFull);
+  });
+
+  it("omits Kafka defaults and uses host/port without a bootstrap list", () => {
+    const form = fromAdapterConfig("bus", {
+      adapter: "kafka",
+      host: "broker-1",
+      port: 9092,
+      acks: "all",
+      codec: "json",
+      request_timeout_sec: 2,
+      delete_on_stop: false,
+      security_protocol: "PLAINTEXT",
+      sasl_mechanism: "PLAIN",
+      reply_headers: {
+        correlation: "kafka_correlationId",
+        reply_topic: "kafka_replyTopic",
+      },
+    });
+    expect(toAdapterConfig(form)).toEqual({
+      adapter: "kafka",
+      host: "broker-1",
+      port: 9092,
+    });
+    form.kafka.bootstrapServers = "b1:9092,\nb2:9092";
+    const out = toAdapterConfig(form);
+    expect(out["bootstrap_servers"]).toEqual(["b1:9092", "b2:9092"]);
+    expect("host" in out).toBeFalse();
+  });
+
+  it("sends a masked Kafka password back unchanged", () => {
+    const form = fromAdapterConfig("bus", {
+      adapter: "kafka",
+      host: "broker-1",
+      auth: { username: "u", password: "••••1234" },
+    });
+    expect(form.kafka.authPassword).toBe("••••1234");
+    expect(toAdapterConfig(form)["auth"]).toEqual({
+      username: "u",
+      password: "••••1234",
+    });
+  });
+
+  it("keeps Kafka security keys when the protocol is set back to PLAINTEXT", () => {
+    const form = fromAdapterConfig("bus", kafkaFull);
+    form.kafka.securityProtocol = "PLAINTEXT";
+    const out = toAdapterConfig(form);
+    expect("security_protocol" in out).toBeFalse();
+    expect(out["auth"]).toEqual(kafkaFull.auth);
+    expect(out["tls"]).toEqual(kafkaFull.tls);
+  });
+
+  it("treats an empty create_topics as never-create and always emits partitions when on", () => {
+    const off = fromAdapterConfig("bus", {
+      adapter: "kafka",
+      host: "h",
+      create_topics: {},
+    });
+    expect(off.kafka.createTopics).toBeFalse();
+    expect("create_topics" in toAdapterConfig(off)).toBeFalse();
+    const on = blankConnection("bus");
+    on.adapter = "kafka";
+    on.host = "h";
+    on.kafka.createTopics = true;
+    expect(toAdapterConfig(on)["create_topics"]).toEqual({ partitions: 3 });
+  });
+
+  it("switching create topics off drops the whole section, unknown sub-keys too", () => {
+    const form = fromAdapterConfig("bus", {
+      adapter: "kafka",
+      host: "h",
+      create_topics: { partitions: 6, min_insync: 2 },
+    });
+    expect(form.kafka.createTopics).toBeTrue();
+    form.kafka.createTopics = false;
+    expect("create_topics" in toAdapterConfig(form)).toBeFalse();
+  });
+
+  it("emits only the changed Kafka reply-header name", () => {
+    const form = fromAdapterConfig("bus", { adapter: "kafka", host: "h" });
+    form.kafka.replyTopicHeader = "x-reply";
+    expect(toAdapterConfig(form)["reply_headers"]).toEqual({
+      reply_topic: "x-reply",
+    });
+  });
+
+  it("never throws on half-typed Kafka headers JSON (it is just not emitted)", () => {
+    const form = fromAdapterConfig("bus", { adapter: "kafka", host: "h" });
+    form.kafka.headersJson = '{"source": ';
+    expect("headers" in toAdapterConfig(form)).toBeFalse();
   });
 
   it("a blank connection has an empty passthrough", () => {

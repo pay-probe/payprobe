@@ -414,6 +414,21 @@ sandboxes); deferred by design are TLS to the cluster (aligns with ADR-0002's TL
 deferral) and wildcard-subject overlap detection (`pay.>` vs `pay.auth.*` — phase 1
 checks exact subject matches only).
 
+Also (added 2026-12-02): **Kafka messaging support** (ADR-0015). The NATS pieces
+were mirrored, not re-invented: codecs and the rule matcher moved to the shared
+`packages/worker/adapters/messaging/`, and `packages/worker/adapters/kafka/`
+holds `KafkaAdapter` (produce / request-reply on Spring Kafka headers /
+consume-with-match), `KafkaResponder` and `KafkaFlowResponder`. The one
+deliberate difference from NATS: **there is no Kafka broker in the stack**.
+PayProbe is a client of the operator's cluster, so it never seeds, reconfigures
+or deletes what it did not create (topics only with `create_topics`, deleted
+only with `delete_on_stop`, 1 h retention by default). The planner's third
+claim vocabulary is `(cluster, topic, group_id)`; a consumer group is the
+Kafka equivalent of a NATS queue group, and two flows without explicit groups
+on one topic are the 409. Request/reply costs one group-less reply consumer
+per client instance that reads every reply (N workers x reply rate); that is
+written into the ADR as the price of not needing reply partitions per worker.
+
 Also (added 2026-07-12): **insight-service follow-through** — the advisory ML
 service (ADR-0005, `packages/insight-service`, :8500) shipped with its core
 (failure categorization / explanation / outcome prediction, self-scoring
@@ -540,7 +555,9 @@ PostgreSQL + SQLite engines, read-only enforced by the database session,
 named queries as connection data, opt-in writes with runner-executed
 cleanup, run-level `before` / `after` fixtures flag-gated), 0014 loop node as a
 canvas container with a per-step failure policy (`on_failure`: stop / next /
-break / ignore, `error` ports, handled failures may pass; Accepted 2026-11-12). The finished build specs of the major
+break / ignore, `error` ports, handled failures may pass; Accepted 2026-11-12), 0015 Kafka adapter family on the operator's existing cluster (Accepted
+2026-12-02, phases 0 to 6 built 2026-12-02/03; no broker in the stack; Kafka
+participants claim `(cluster, topic, group_id)`; guide in `docs/adapters/kafka.md`). The finished build specs of the major
 subsystems live in `docs/history/`, in the order they landed;
 `docs/history/PROGRESS.md` and `docs/history/project-review.md` capture the
 mid-project hardening pass. The

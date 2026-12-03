@@ -553,6 +553,7 @@ export const CATEGORY_PRESETS: CategoryPreset[] = [
   { label: "ISO 8583", icon: "network", color: "#d29922" },
   { label: "HSM", icon: "lock", color: "#d2a8ff" },
   { label: "NATS / Messaging", icon: "message", color: "#27aae1" },
+  { label: "Kafka", icon: "message", color: "#ff7b72" },
   { label: "HTTP / REST", icon: "globe", color: "#00d4aa" },
   { label: "Crypto / EMV", icon: "key", color: "#f778ba" },
   { label: "Database", icon: "database", color: "#79c0ff" },

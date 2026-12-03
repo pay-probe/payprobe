@@ -64,7 +64,7 @@ class TargetSpec(BaseModel):
     description: str = ""
     #: Category logo — a name from the portal's ``pp-icon`` set (e.g. ``lock``
     #: for HSM/crypto, ``globe`` for HTTP, ``network`` for ISO 8583, ``message``
-    #: for NATS). Blank ⇒ the palette falls back to a plain colour dot.
+    #: for NATS and Kafka). Blank ⇒ the palette falls back to a plain colour dot.
     icon: str = ""
     actions: list[ActionSpec] = Field(default_factory=list)
     #: True when this target is a user-defined or user-overridden catalog entry
@@ -444,6 +444,77 @@ STEP_CATALOG: list[TargetSpec] = [
                               default={}),
                 ],
                 response_fields=["subject", "stream", "seq", "duplicate", "acked"],
+            ),
+        ],
+    ),
+    TargetSpec(
+        # Apache Kafka on a cluster the team already runs (ADR-0015). Backed by
+        # the worker KafkaAdapter: bind a Kafka Connection for the bootstrap
+        # brokers, default topic and reply topic. `topic`/`key`/`headers`/
+        # `timeout`/`match`/`since_ms` are control keys (routing, not body).
+        target="kafka",
+        label="Kafka (messaging)",
+        category="Messaging",
+        color="#ff7b72",
+        icon="message",
+        description="Apache Kafka: produce an event, request/reply over a reply "
+                    "topic (Spring Kafka headers), or wait for an event to appear.",
+        actions=[
+            ActionSpec(
+                name="request",
+                label="Request / reply",
+                payload_hint={"topic": "string (optional)", "key": "string (optional)",
+                              "body": "json (the message)",
+                              "timeout": "float seconds (optional)"},
+                params=[
+                    ParamSpec(name="topic", label="Topic (optional)", type="string",
+                              placeholder="pay.auth, else the connection's default topic"),
+                    ParamSpec(name="key", label="Key (optional)", type="string",
+                              placeholder="partition key, e.g. ${vars.stan}"),
+                    ParamSpec(name="body", label="Request body (JSON)", type="json",
+                              default={},
+                              placeholder='{"pan":"4111111111111111","amount":4200}'),
+                    ParamSpec(name="timeout", label="Reply timeout (s, optional)",
+                              type="number",
+                              placeholder="connection request_timeout_sec"),
+                ],
+                response_fields=["topic", "partition", "offset", "correlation_id",
+                                 "reply_topic", "reply_key", "data"],
+            ),
+            ActionSpec(
+                name="produce",
+                label="Produce (broker-acked)",
+                payload_hint={"topic": "string (optional)", "key": "string (optional)",
+                              "headers": "json map (optional)", "body": "json (the message)"},
+                params=[
+                    ParamSpec(name="topic", label="Topic (optional)", type="string",
+                              placeholder="pay.events, else the connection's default topic"),
+                    ParamSpec(name="key", label="Key (optional)", type="string"),
+                    ParamSpec(name="headers", label="Headers (JSON, optional)", type="json",
+                              placeholder='{"source":"payprobe"}'),
+                    ParamSpec(name="body", label="Message body (JSON)", type="json",
+                              default={},
+                              placeholder='{"event":"captured","rrn":"..."}'),
+                ],
+                response_fields=["topic", "partition", "offset", "timestamp"],
+            ),
+            ActionSpec(
+                name="consume",
+                label="Expect an event",
+                payload_hint={"topic": "string (optional)",
+                              "match": "json {path: condition} on key / headers / body",
+                              "timeout": "float seconds (optional)",
+                              "since_ms": "epoch ms (optional; default: just before the call)"},
+                params=[
+                    ParamSpec(name="topic", label="Topic (optional)", type="string",
+                              placeholder="pay.auth.completed"),
+                    ParamSpec(name="match", label="Match (JSON)", type="json", default={},
+                              placeholder='{"body.rrn": "${vars.rrn}", "key": "${vars.stan}"}'),
+                    ParamSpec(name="timeout", label="Wait (s, optional)", type="number",
+                              placeholder="connection request_timeout_sec"),
+                ],
+                response_fields=["topic", "partition", "offset", "key", "headers",
+                                 "body", "scanned"],
             ),
         ],
     ),

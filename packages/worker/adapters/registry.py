@@ -77,6 +77,13 @@ def _register_real_adapters():
 
         ADAPTER_MAP["nats"] = NatsAdapter
 
+    def _kafka():
+        # Broker-mediated Apache Kafka client (ADR-0015): produce / request /
+        # consume. Imports cleanly without aiokafka; it is imported at connect().
+        from .kafka.adapter import KafkaAdapter
+
+        ADAPTER_MAP["kafka"] = KafkaAdapter
+
     def _db_probe():
         from .db_probe.adapter import DBProbeAdapter
 
@@ -103,6 +110,7 @@ def _register_real_adapters():
     _try(_tcp, "tcp", "switch", "acquirer", "hsm_tcp")
     _try(_grpc, "grpc")
     _try(_nats, "nats")
+    _try(_kafka, "kafka")
     _try(_db_probe, "db_probe_core", "db_probe_switch")
     _try(_insight, "insight")
     _try(_mcp, "mcp")

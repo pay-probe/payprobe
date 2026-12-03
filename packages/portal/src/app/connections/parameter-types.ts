@@ -36,6 +36,7 @@ export const ADAPTER_KINDS: readonly string[] = [
   "grpc",
   "http",
   "nats",
+  "kafka",
   "payshield",
   "db_probe_core",
   "db_probe_switch",

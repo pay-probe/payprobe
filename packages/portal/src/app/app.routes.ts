@@ -159,6 +159,14 @@ export const routes: Routes = [
           ),
       },
       {
+        path: "connections/kafka-wizard",
+        data: { title: "Kafka connection wizard" },
+        loadComponent: () =>
+          import("./connections/kafka-wizard.component").then(
+            (m) => m.KafkaWizardComponent,
+          ),
+      },
+      {
         path: "insight-categories",
         data: { title: "Failure Taxonomy" },
         loadComponent: () =>
@@ -314,6 +322,12 @@ export const routes: Routes = [
         data: { title: "NATS Cluster" },
         loadComponent: () =>
           import("./nats/nats.component").then((m) => m.NatsComponent),
+      },
+      {
+        path: "kafka",
+        data: { title: "Kafka" },
+        loadComponent: () =>
+          import("./kafka/kafka.component").then((m) => m.KafkaComponent),
       },
       {
         path: "participants",

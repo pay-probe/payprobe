@@ -494,6 +494,34 @@ Notes (verified in `orchestrator/api/main.py` + `api/playground.py`):
   in the sign-off report's Fixtures section and the provenance stamp. With the
   flag set to 0 the request is refused (400), never silently run without fixtures.
 
+## Kafka (ADR-0015, 2026-12-02)
+
+- PayProbe runs **no Kafka broker**. A `kafka` connection points at the
+  operator's cluster (`bootstrap_servers` or host/port 9092, SASL PLAIN/SCRAM,
+  TLS always verified). How-to: `docs/adapters/kafka.md`.
+- Steps: `produce`, `request` (Spring `kafka_correlationId` / `kafka_replyTopic`
+  headers), `consume` with `match` (expect-an-event). Simulator kind `kafka`
+  (Simulators page "Kafka responder"); a flow whose trigger connection is Kafka
+  runs as a consumer-group member.
+- Network 409 "topic collision": two different flows consume one topic and
+  either has no explicit `group_id`. Instances of one flow share
+  `payprobe.flow.<flow_id>` and split partitions; more instances than
+  partitions leaves the extras idle (Live Sessions shows no partition rows).
+- New connection: portal `/connections/kafka-wizard` (direction, brokers +
+  security with a required test, topics from the live list, save once).
+- Test connection and `GET /diagnostics?layers=kafka` are read-only and share
+  `kafka_admin.verdict`: broker count, every named topic (`topic`, `topics`,
+  `reply_topic`) exists; a missing topic with `create_topics` is a note / `warn`,
+  never a creation. `POST /connections/test` with `list_topics: true` also
+  returns the cluster's topic names (max 2000). Unreachable usually means the
+  cluster advertises an address the orchestrator cannot reach.
+- Admin: `GET /kafka/cluster|topics|groups`, `POST /kafka/topics`,
+  `DELETE /kafka/topics/{name}`, all `?connection=<name>`; portal page `/kafka`;
+  MCP `kafka_cluster`, `list_kafka_topics`, `create_kafka_topic`,
+  `delete_kafka_topic`, `list_kafka_groups`. These act on the real cluster.
+- Real-broker test: `KAFKA_TEST_BOOTSTRAP=localhost:19092` +
+  `worker/tests/test_kafka_live.py` (container command in the guide).
+
 ## Provenance and maintenance
 
 Verified 2026-07-03 against the working tree (compose file, nginx conf,

@@ -1,8 +1,8 @@
-"""Payload codecs for the NATS adapter family (ADR-0006).
+"""Payload codecs for the broker adapter families (NATS ADR-0006, Kafka ADR-0015).
 
-A NATS message body is opaque bytes; payment systems put different things on the
+A broker message body is opaque bytes; payment systems put different things on the
 wire. These codecs translate between PayProbe's structured payloads (the dicts a
-scenario / flow produces) and the raw bytes a subject carries, so the *same*
+scenario / flow produces) and the raw bytes a subject or topic carries, so the *same*
 adapter and responder work whether a deployment ships JSON events, raw binary, or
 ISO 8583 bytes over a subject:
 
@@ -12,7 +12,7 @@ ISO 8583 bytes over a subject:
   three views so a rule or assertion can match whichever is convenient.
 * ``iso8583`` — reuse the one shared codec (:mod:`payprobe_common.iso8583` via
   :mod:`worker.adapters.tcp.iso8583`) so a ``{mti, de:{…}}`` payload packs to
-  ISO 8583 bytes and inbound bytes unpack to ``{mti, de, fields}`` — no NATS-only
+  ISO 8583 bytes and inbound bytes unpack to ``{mti, de, fields}``; no broker-specific
   encoding story. The DE table comes from the connection's ``fields`` and the wire
   profile from its ``encoding`` (both injected from a Message Format when a
   ``message_format_id`` is bound, exactly like the TCP simulator path).
@@ -43,7 +43,7 @@ def _iso_encoding(config: dict | None):
 
 
 def encode(payload: Any, codec: str = DEFAULT_CODEC, config: dict | None = None) -> bytes:
-    """Structured payload -> NATS message bytes for ``codec``."""
+    """Structured payload -> broker message bytes for ``codec``."""
     codec = (codec or DEFAULT_CODEC).lower()
     if codec == "bytes":
         return _encode_bytes(payload)
@@ -59,7 +59,7 @@ def encode(payload: Any, codec: str = DEFAULT_CODEC, config: dict | None = None)
 
 
 def decode(raw: bytes, codec: str = DEFAULT_CODEC, config: dict | None = None) -> Any:
-    """NATS message bytes -> structured payload for ``codec``. Never raises —
+    """Broker message bytes -> structured payload for ``codec``. Never raises:
     a body that doesn't fit the codec falls back to a best-effort text view so a
     responder can still trace and match on it."""
     raw = bytes(raw or b"")

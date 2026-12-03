@@ -59,6 +59,12 @@ grpc = [
 nats = [
     "nats-py>=2.6",
 ]
+# Kafka adapter family (ADR-0015). Optional on the same terms: aiokafka is
+# imported inside connect(), so a worker without it runs until a kafka target
+# is used, and the kafka test suites skip.
+kafka = [
+    "aiokafka>=0.15,<1",
+]
 
 [tool.ruff]
 line-length = 100

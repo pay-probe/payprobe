@@ -54,6 +54,16 @@ def _build_responder(placement: dict[str, Any]):
         from .adapters.http.flow_responder import HttpFlowResponder
 
         return HttpFlowResponder(config, flow, downstream=downstream, run_id=flow_id)
+    # Broker-mediated participants (ADR-0006, ADR-0015). Before 2026-12-02 a
+    # NATS placement fell through to the TCP FlowResponder here.
+    if adapter == "nats" or proto == "nats":
+        from .adapters.nats.flow_responder import NatsFlowResponder
+
+        return NatsFlowResponder(config, flow, downstream=downstream, run_id=flow_id)
+    if adapter == "kafka" or proto == "kafka":
+        from .adapters.kafka.flow_responder import KafkaFlowResponder
+
+        return KafkaFlowResponder(config, flow, downstream=downstream, run_id=flow_id)
     from .adapters.tcp.flow_responder import FlowResponder
 
     return FlowResponder(config, flow, downstream=downstream, run_id=flow_id)
@@ -70,6 +80,14 @@ class _Hosted:
         #: responder's ring buffer trims from the front, so an index would drift).
         self.trace_watermark = 0.0
 
+    def _live(self) -> bool:
+        """A bound listener is live when it holds a port; a port-less broker
+        participant (NATS ADR-0006, Kafka ADR-0015) when ``listening()``."""
+        if getattr(self.responder, "port", None):
+            return True
+        listening = getattr(self.responder, "listening", None)
+        return bool(listening()) if callable(listening) else False
+
     def advertisement(self, host_id: str, advertise_host: str) -> dict[str, Any]:
         received = getattr(self.responder, "received", None)
         return {
@@ -80,7 +98,7 @@ class _Hosted:
             "worker_id": host_id,
             "host": advertise_host,
             "port": getattr(self.responder, "port", None),
-            "status": "up" if getattr(self.responder, "port", None) else "down",
+            "status": "up" if self._live() else "down",
             #: lightweight per-instance metric, refreshed with the heartbeat —
             #: the fleet's counterpart of a local participant's message count.
             "received": len(received) if received is not None else 0,

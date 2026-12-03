@@ -1066,6 +1066,7 @@ export class PlaygroundComponent implements OnInit {
       sel.kind === "raw" ? this.rawProtocol : (sel.protocol ?? "")
     ).toLowerCase();
     if (adapter === "nats" || proto === "nats") return "nats";
+    if (adapter === "kafka" || proto === "kafka") return "kafka";
     if (adapter === "http" || proto === "http" || proto === "cybersource")
       return "http";
     if (
