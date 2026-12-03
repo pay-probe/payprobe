@@ -61,3 +61,34 @@ def test_step_catalog_offers_kafka_actions():
     kafka = next(t for t in STEP_CATALOG if t.target == "kafka")
     assert [a.name for a in kafka.actions] == ["request", "produce", "consume"]
     assert kafka.category == "Messaging"
+
+
+def test_schema_registry_secrets_are_encrypted_decrypted_and_listed(tmp_path):
+    """ADR-0016 decision 9: the two-level ``schema_registry.auth`` password and
+    token follow the same rule as ``auth.password``; ``avro`` pins and the
+    registry URL pass through untouched."""
+    f = tmp_path / "connections.json"
+    box = SecretBox(key=SecretBox.generate_key())
+    store = ConnectionStore(str(f), secret_box=box)
+    registry = {
+        "url": "https://registry:8081",
+        "auth": {"username": "svc", "password": "reg-s3cret", "token": "reg-t0ken"},
+    }
+    pins = {"value_subjects": {"pay.auth": "auth-v2"}}
+    store.upsert("kafka-avro", _draft(codec="avro", schema_registry=registry, avro=pins))
+
+    text = f.read_text()
+    assert "reg-s3cret" not in text and "reg-t0ken" not in text
+    raw = json.loads(text)["connections"]["kafka_avro"]
+    assert raw["schema_registry"]["auth"]["password"].startswith("enc:v1:")
+    assert raw["schema_registry"]["auth"]["username"] == "svc"
+    assert raw["avro"] == pins
+
+    got = ConnectionStore(str(f), secret_box=box).get("kafka_avro")
+    assert got.model_dump()["schema_registry"] == registry  # what the orchestrator runs from
+    fields = sorted(r["field"] for r in store.secret_refs() if r["owner"] == "kafka_avro")
+    assert fields == [
+        "auth.password",
+        "schema_registry.auth.password",
+        "schema_registry.auth.token",
+    ]

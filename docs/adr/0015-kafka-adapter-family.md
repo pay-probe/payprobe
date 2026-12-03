@@ -1,6 +1,6 @@
 # ADR-0015: Kafka as a messaging adapter family, beside NATS
 
-**Status:** Accepted (2026-12-02, on David's "next ADR is Kafka"); phases 0 to 6 built 2026-12-02/03, verified against a real `apache/kafka:4.3.2` broker; host click-through owed (item 17).
+**Status:** Accepted (2026-12-02, on David's "next ADR is Kafka"); phases 0 to 6 built 2026-12-02/03, verified against a real `apache/kafka:4.3.2` broker; host click-through owed (item 17). The Avro codec with a Schema Registry, out of scope here, is ADR-0016.
 **Date:** 2026-12-02
 **Deciders:** PayProbe maintainers (David + reviewers)
 **Extends:** ADR-0006 (NATS: broker-mediated, port-less participants, the broker is infrastructure).

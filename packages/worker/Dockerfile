@@ -23,15 +23,15 @@ WORKDIR /app
 # standalone load worker — it joins a run over the Redis bus (REDIS_URL), and
 # without it `python -m worker.load_worker` crashes on `import redis.asyncio`.
 # nats-py lets a standalone load worker drive a NATS target (ADR-0006) and
-# aiokafka a Kafka target (ADR-0015); both are imported lazily by their
-# adapters, so they are harmless when unused.
+# aiokafka a Kafka target (ADR-0015), fastavro its Avro codec (ADR-0016); all
+# are imported lazily by their adapters, so they are harmless when unused.
 # A slow PyPI read (the whole stack builds its images at once) must not fail
 # the image: wait longer per read and retry the download.
 ENV PIP_DEFAULT_TIMEOUT=120 \
     PIP_RETRIES=5
 
 RUN pip install --no-cache-dir uvloop "httpx>=0.27" "pycryptodome>=3.20" "redis>=5" \
-    "nats-py>=2.6" "aiokafka>=0.15,<1"
+    "nats-py>=2.6" "aiokafka>=0.15,<1" "fastavro>=1.9,<2"
 
 # Node.js + esbuild for the TypeScript path of `code` nodes (batch/CLI runs).
 # Python `code` nodes need nothing extra.

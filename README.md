@@ -160,7 +160,7 @@ Outbound protocol support for scenario steps and load drivers:
 | `http` | REST / HTTPS | ✅ Stable |
 | `grpc` | gRPC (descriptor / compile / reflection) | ✅ Stable |
 | `nats` | NATS publish / request / JetStream | ✅ Stable |
-| `kafka` | Apache Kafka produce / request-reply / consume on an existing cluster (TLS, SASL PLAIN/SCRAM); PayProbe runs no broker | 🧪 Beta |
+| `kafka` | Apache Kafka produce / request-reply / consume on an existing cluster (TLS, SASL PLAIN/SCRAM); codecs json, bytes, iso8583 and Avro with your Schema Registry (read only); PayProbe runs no broker and no registry | 🧪 Beta |
 | `hsm` | payShield host commands | ✅ Stable |
 | `db_probe` | PostgreSQL, SQLite (read-only by database session, named queries as connection data; Oracle / MSSQL / MySQL as extras, not yet built) | 🧪 Beta |
 | `mock_*` | In-memory | ✅ All systems |
@@ -290,7 +290,7 @@ with trend lines, and resilience certificates at `/resilience`.
 > never in a connection or committed scenario.
 >
 > The exception is credentials a client library needs at connect time (Kafka
-> `auth.password`, NATS `auth`, a db probe `password`): they live in the
+> `auth.password` and `schema_registry.auth`, NATS `auth`, a db probe `password`): they live in the
 > connection, encrypted at rest with `PAYPROBE_SECRET_KEY` and listed masked in
 > the Secrets Vault. The connections API returns them to authorised callers.
 
@@ -301,10 +301,10 @@ with trend lines, and resilience certificates at `/resilience`.
 | [Quick Start](docs/getting-started/quick-start.md) | Up and running in 10 minutes |
 | [Showcase network](docs/getting-started/showcase.md) | The full demo network, one command |
 | [ATLAS](docs/ATLAS.md) | Architecture with its reasoning + the honest roadmap |
-| [ADRs](docs/adr/) | Fleet, proxy tap, report gates, networks, insights, NATS, playground, proxy TLS, loop containers + failure routes, Kafka |
+| [ADRs](docs/adr/) | Fleet, proxy tap, report gates, networks, insights, NATS, playground, proxy TLS, loop containers + failure routes, Kafka, Kafka Avro + Schema Registry |
 | [Architecture Overview](docs/architecture/overview.md) | How the system fits together |
 | [Writing an Adapter](docs/adapters/writing-an-adapter.md) | Add support for a new system |
-| [Testing a Kafka-based system](docs/adapters/kafka.md) | Kafka connection, request/reply, expect-event, responder, topic claim, admin page |
+| [Testing a Kafka-based system](docs/adapters/kafka.md) | Kafka connection, Avro with a Schema Registry, request/reply, expect-event, responder, topic claim, admin page |
 | [Using the Code Step](docs/scenarios/code-step.md) | Custom Python/TypeScript nodes |
 | [Loops and failure routes](docs/scenarios/loops-and-failures.md) | Loop containers, error ports, On failure, handled failures (ADR-0014) |
 | [Configuration Reference](docs/operations/configuration.md) | Every env var, with defaults |

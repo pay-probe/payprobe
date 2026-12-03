@@ -119,7 +119,7 @@ class NatsAdapter(BaseAdapter):
         cfg = self.config
         self.servers = _servers_from(cfg)
         self.subject = cfg.get("subject") or ""
-        self.codec = str(cfg.get("codec") or codecs.DEFAULT_CODEC).lower()
+        self.codec = codecs.check(cfg.get("codec"), "nats")
         self.request_timeout = float(cfg.get("request_timeout_sec", 2.0))
         self._js_cfg = cfg.get("jetstream") or {}
         #: stop-ownership (invariant #5): remember what THIS connection created in

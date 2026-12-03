@@ -62,7 +62,7 @@ class NatsResponder:
     def __init__(self, config: dict) -> None:
         self.config = config
         self.protocol = config.get("protocol", self.PROTOCOL)
-        self.codec = str(config.get("codec") or codecs.DEFAULT_CODEC).lower()
+        self.codec = codecs.check(config.get("codec"), "nats")
         self.rules = config.get("rules", [])
         self.default = config.get("default", {"json": {"status": "ok"}})
 

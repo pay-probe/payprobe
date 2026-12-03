@@ -13,7 +13,7 @@ import { UiService } from "../shared/ui.service";
 import { BadgeComponent } from "../shared/ui/badge.component";
 import { IconComponent } from "../shared/ui/icon.component";
 import { PageHeaderComponent } from "../shared/ui/page-header.component";
-import { kafkaUsesSasl, kafkaUsesTls } from "./connection.models";
+import { KAFKA_CODECS, kafkaUsesSasl, kafkaUsesTls } from "./connection.models";
 import {
   ConnectionTestResult,
   ConnectionsService,
@@ -99,6 +99,7 @@ export class KafkaWizardComponent implements OnInit {
   readonly topicTest = signal<ConnectionTestResult | null>(null);
   readonly saving = signal(false);
 
+  readonly codecs = KAFKA_CODECS;
   readonly usesSasl = kafkaUsesSasl;
   readonly usesTls = kafkaUsesTls;
   readonly slugName = slugName;
@@ -166,12 +167,14 @@ export class KafkaWizardComponent implements OnInit {
 
   testCluster(): void {
     if (this.clusterProblems().length) return;
-    // brokers + security only: topics are not chosen yet
+    // brokers + security only: topics are not chosen yet, and the registry
+    // (codec avro) is checked with the topics on the next step
     const probe = toConnection({
       ...this.f,
       topic: "",
       topics: "",
       replyTopic: "",
+      codec: "json",
     });
     this.run(probe, true, (res) => this.clusterTest.set(res));
   }
@@ -224,6 +227,20 @@ export class KafkaWizardComponent implements OnInit {
   missingTopics(): string[] {
     return this.chosenTopics().filter((t) => this.topicState(t) === "missing");
   }
+  /** codec avro: a topic's value subject from the last topic check. */
+  subjectOf(name: string) {
+    return this.topicTest()?.kafka?.registry?.subjects?.[name] ?? null;
+  }
+  /** codec avro: the registry could not be asked at all. */
+  registryError(): string {
+    return this.topicTest()?.kafka?.registry?.error ?? "";
+  }
+  codecLabel(): string {
+    return (
+      this.codecs.find((c) => c.value === this.f.codec)?.label ?? this.f.codec
+    );
+  }
+
   /** Partition counts from the last topic check. */
   partitionsOf(name: string): number | null | undefined {
     return this.topicTest()?.kafka?.topics?.[name];

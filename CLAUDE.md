@@ -47,14 +47,18 @@ in `docs/adr/`.
 - Python deps that are NOT installed by default:
   `structlog httpx "mcp[cli]" aiohttp pycryptodome pyjwt asyncpg pytest pytest-asyncio`
   (+ `fakeredis` for the Redis-path tests; `nats-py` for the ADR-0006 NATS
-  tests; `aiokafka` for the ADR-0015 Kafka tests). Do NOT `pip install iso8583`: the worker ships its own codec and the
+  tests; `aiokafka` for the ADR-0015 Kafka tests; `fastavro` for the ADR-0016
+  Avro tests; both come with `pip install -e "worker[kafka]"`). Do NOT `pip install iso8583`: the worker ships its own codec and the
   PyPI name resolves to an unrelated project whose sdist does not build.
   Missing `pycryptodome` fails every EMV/ARQC/payShield/VISA crypto test
   with ModuleNotFoundError — that is **environmental, not a regression**. Same
   for missing `aiohttp` (test_cybersource_sim collection) and missing `nats-py`
   (the NATS adapter/responder/flow suites — they skip, not fail, on absence)
-  or `aiokafka` (the Kafka suites skip the same way; `test_kafka_live` runs
-  only with `KAFKA_TEST_BOOTSTRAP` set, see `docs/adapters/kafka.md`).
+  or `aiokafka` / `fastavro` (the Kafka and Avro suites skip the same way;
+  `test_kafka_live` runs only with `KAFKA_TEST_BOOTSTRAP` set, see
+  `docs/adapters/kafka.md`). Before 2026-12-03 CI installed the worker without
+  its `kafka` extra, so the Kafka suites skipped there; the ADR-0016 branch
+  fixed the CI install.
 - If cross-package collection ever produces import collisions, run suites **per
   package** — that is the known-safe mode (and what CI does). `test_payshield_e2e`
   can flake when run with the whole worker suite (shared simulator state); it
@@ -183,7 +187,7 @@ in `docs/adr/`.
 
 - `docs/ATLAS.md` — architecture with reasoning + roadmap (the companion to
   this file).
-- `docs/adr/` — fifteen ADRs; 0001 (fleet), 0004 (networks) and 0006 (NATS)
+- `docs/adr/` — sixteen ADRs; 0001 (fleet), 0004 (networks) and 0006 (NATS)
   are fully implemented, 0002 (proxy tap/intercept/stub) through stage 2 with
   only TLS deferred (now specced as 0008, proposed), 0005 (insight service)
   built as advise-only, 0007 (playground) backend built, portal page written
@@ -214,8 +218,13 @@ in `docs/adr/`.
   cluster: produce / request-reply / consume, responder simulator, flow
   participants with a topic claim, admin page, diagnostics layer; no broker
   in the stack) **Accepted** 2026-12-02, phases 0 to 6 built 2026-12-02/03,
-  verified against a real broker, host click-through owed; statuses in the
-  files are kept truthful.
+  verified against a real broker, host click-through owed, 0016 (Avro codec
+  on Kafka with the team's Schema Registry, read only: Schema-Registry
+  framing, JSON value mapping, decode never raises, registry checked by Test
+  and diagnostics; no registry in the stack) **Accepted** 2026-12-03, phases
+  0 to 5 built the same day, verified against a real broker and registry with
+  a foreign Avro client, host click-through owed; statuses in the files are
+  kept truthful.
 - `.claude/skills/payprobe-run-and-operate`, `payprobe-config-and-flags` and
   `payprobe-agents` — operator-grade API/env-flag/agent reference, kept current.
 - `docs/history/` — finished build specs, plans and working notes (accurate at

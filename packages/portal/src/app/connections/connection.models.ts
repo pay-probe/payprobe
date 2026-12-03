@@ -250,7 +250,7 @@ export interface KafkaConfig {
   replyTopic: string;
   /** Inbound: consumer group (default payprobe.flow.<id> / payprobe.sim.<id>). */
   groupId: string;
-  codec: "json" | "bytes" | "iso8583";
+  codec: KafkaCodec;
   acks: "all" | "1" | "0";
   requestTimeoutSec: number;
   /** Static headers on every produce, as JSON object text. */
@@ -273,7 +273,29 @@ export interface KafkaConfig {
   authPassword: string;
   /** Extra CA certificate (PEM) trusted on top of the system store. */
   tlsCaPem: string;
+  /** Schema Registry (ADR-0016; codec avro): read-only, never registers. */
+  registryUrl: string;
+  /** Basic auth; the password is a secret (masked on read, encrypted at rest). */
+  registryUsername: string;
+  registryPassword: string;
+  /** Bearer token instead of basic auth; a secret like the password. */
+  registryToken: string;
+  /** Extra CA certificate (PEM) for the registry; verification is always on. */
+  registryCaPem: string;
+  registryTimeoutSec: number | null;
+  /** The `avro` section as JSON text: `value_subjects` / `schema_ids` pins. */
+  avroPinsJson: string;
 }
+
+/** Kafka payload codecs; `avro` reads schemas from the team's Schema Registry
+ *  (ADR-0016). An unknown codec is refused at connect, never sent as JSON. */
+export type KafkaCodec = "json" | "bytes" | "iso8583" | "avro";
+export const KAFKA_CODECS: readonly { value: KafkaCodec; label: string }[] = [
+  { value: "json", label: "JSON" },
+  { value: "avro", label: "Avro (Schema Registry)" },
+  { value: "bytes", label: "Raw bytes" },
+  { value: "iso8583", label: "ISO 8583" },
+];
 
 /** What *Test connection* / diagnostics put on the wire (mirror of
  *  `worker.adapters.tcp.HEALTH_MODES`). */
@@ -450,7 +472,38 @@ export const DEFAULT_KAFKA: KafkaConfig = {
   authUsername: "",
   authPassword: "",
   tlsCaPem: "",
+  registryUrl: "",
+  registryUsername: "",
+  registryPassword: "",
+  registryToken: "",
+  registryCaPem: "",
+  registryTimeoutSec: null,
+  avroPinsJson: "",
 };
+
+/** Parse the `avro` pins JSON; null when empty, malformed or not an object
+ *  (never throws: the emitter runs on every render). */
+export function parseAvroPins(text: string): Record<string, unknown> | null {
+  return parseKafkaHeaders(text);
+}
+
+/** What is wrong with a Kafka connection's Avro settings, for the form
+ *  (empty when the codec is not avro or nothing is wrong). */
+export function kafkaAvroProblems(k: KafkaConfig): string[] {
+  if (k.codec !== "avro") return [];
+  const out: string[] = [];
+  const url = k.registryUrl.trim();
+  if (!url) out.push("Avro needs the Schema Registry URL.");
+  else if (!/^https?:\/\/[^/\s]+/i.test(url))
+    out.push("The Schema Registry URL must start with http:// or https://.");
+  else if (/^https?:\/\/[^/@\s]*@/i.test(url))
+    out.push(
+      "Put registry credentials in the auth fields, not in the URL (they would be stored in clear).",
+    );
+  if (k.avroPinsJson.trim() && parseAvroPins(k.avroPinsJson) === null)
+    out.push("Subject / id pins must be a JSON object.");
+  return out;
+}
 
 /** True when the Kafka security protocol uses SASL (username / password). */
 export function kafkaUsesSasl(p: KafkaSecurityProtocol): boolean {
@@ -740,6 +793,8 @@ const KAFKA_KEYS = [
   "sasl_mechanism",
   "auth",
   "tls",
+  "schema_registry",
+  "avro",
 ];
 const KAFKA_SECTIONS: Record<string, string[]> = {
   reply_headers: ["correlation", "reply_topic"],
@@ -751,6 +806,8 @@ const KAFKA_SECTIONS: Record<string, string[]> = {
   ],
   auth: ["username", "password"],
   tls: ["ca_pem"],
+  schema_registry: ["url", "auth", "tls", "timeout_sec"],
+  avro: ["value_subjects", "schema_ids"],
 };
 const PAYSHIELD_KEYS = ["host", "port", "header", "response_timeout_sec"];
 const DB_KEYS = [
@@ -1020,6 +1077,21 @@ function kafkaToAdapterConfig(i: Connection): Record<string, unknown> {
   if (k.authPassword) auth["password"] = k.authPassword;
   if (Object.keys(auth).length) cfg["auth"] = auth;
   if (k.tlsCaPem.trim()) cfg["tls"] = { ca_pem: k.tlsCaPem.trim() };
+  // Schema Registry (ADR-0016): emitted whenever set, like the security keys,
+  // so switching the codec away from avro and back loses nothing.
+  const reg: Record<string, unknown> = {};
+  if (k.registryUrl.trim()) reg["url"] = k.registryUrl.trim();
+  const regAuth: Record<string, unknown> = {};
+  if (k.registryUsername.trim())
+    regAuth["username"] = k.registryUsername.trim();
+  if (k.registryPassword) regAuth["password"] = k.registryPassword;
+  if (k.registryToken) regAuth["token"] = k.registryToken;
+  if (Object.keys(regAuth).length) reg["auth"] = regAuth;
+  if (k.registryCaPem.trim()) reg["tls"] = { ca_pem: k.registryCaPem.trim() };
+  if (k.registryTimeoutSec) reg["timeout_sec"] = k.registryTimeoutSec;
+  if (Object.keys(reg).length) cfg["schema_registry"] = reg;
+  const pins = parseAvroPins(k.avroPinsJson);
+  if (pins && Object.keys(pins).length) cfg["avro"] = pins;
   // Off means off: unmodelled create_topics sub-keys left in `extra` would
   // otherwise re-create a truthy section and the worker would create topics.
   let extra = i.extra;
@@ -1284,6 +1356,8 @@ export function fromAdapterConfig(
     const auth = (cfg["auth"] ?? {}) as Record<string, any>;
     const tls = (cfg["tls"] ?? {}) as Record<string, any>;
     const names = (cfg["reply_headers"] ?? {}) as Record<string, any>;
+    const reg = (cfg["schema_registry"] ?? {}) as Record<string, any>;
+    const regAuth = (reg["auth"] ?? {}) as Record<string, any>;
     const ct = cfg["create_topics"];
     const create = isPlainObject(ct) ? (ct as Record<string, any>) : null;
     const servers = cfg["bootstrap_servers"] ?? [];
@@ -1339,6 +1413,15 @@ export function fromAdapterConfig(
         authUsername: auth["username"] ?? "",
         authPassword: auth["password"] ?? "",
         tlsCaPem: tls["ca_pem"] ?? "",
+        registryUrl: reg["url"] ?? "",
+        registryUsername: regAuth["username"] ?? "",
+        registryPassword: regAuth["password"] ?? "",
+        registryToken: regAuth["token"] ?? "",
+        registryCaPem: (reg["tls"] ?? {})["ca_pem"] ?? "",
+        registryTimeoutSec: num(reg["timeout_sec"]),
+        avroPinsJson: isPlainObject(cfg["avro"])
+          ? JSON.stringify(cfg["avro"], null, 2)
+          : "",
       },
     };
   }

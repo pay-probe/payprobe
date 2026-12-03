@@ -1,9 +1,11 @@
 import {
   Connection,
+  DEFAULT_KAFKA,
   blankConnection,
   extraKeyNames,
   fromAdapterConfig,
   healthCheckToApi,
+  kafkaAvroProblems,
   toAdapterConfig,
 } from "./connection.models";
 
@@ -286,6 +288,67 @@ describe("connection.models round-trip", () => {
       username: "u",
       password: "••••1234",
     });
+  });
+
+  // ADR-0016: codec avro, its Schema Registry section and the subject pins.
+  const kafkaAvro = {
+    adapter: "kafka",
+    host: "broker-1",
+    port: 9092,
+    topic: "pay.auth",
+    codec: "avro",
+    schema_registry: {
+      url: "https://registry:8081",
+      auth: { username: "svc", password: "••••cret" },
+      tls: { ca_pem: "-----BEGIN CERTIFICATE-----" },
+      timeout_sec: 3,
+    },
+    avro: {
+      value_subjects: { "pay.auth": "auth-v2" },
+      schema_ids: { "pay.auth.reply": 42 },
+    },
+  };
+
+  it("round-trips the Avro codec, the registry section and the pins", () => {
+    const form = fromAdapterConfig("bus", kafkaAvro);
+    expect(form.kafka.codec).toBe("avro");
+    expect(form.kafka.registryPassword).toBe("••••cret");
+    expect(form.extra).toEqual({});
+    expect(kafkaAvroProblems(form.kafka)).toEqual([]);
+    expect(toAdapterConfig(form)).toEqual(kafkaAvro);
+  });
+
+  it("keeps a registry token and an unmodelled registry key", () => {
+    const cfg = {
+      adapter: "kafka",
+      host: "broker-1",
+      port: 9092,
+      codec: "avro",
+      schema_registry: {
+        url: "https://registry:8081",
+        auth: { token: "••••abcd" },
+        proxy: "http://egress:3128",
+      },
+    };
+    expect(toAdapterConfig(fromAdapterConfig("bus", cfg))).toEqual(cfg);
+  });
+
+  it("names what blocks saving an Avro connection", () => {
+    const k = (over: Record<string, unknown>) =>
+      ({ ...DEFAULT_KAFKA, codec: "avro", ...over }) as typeof DEFAULT_KAFKA;
+    expect(kafkaAvroProblems(k({}))).toEqual([
+      "Avro needs the Schema Registry URL.",
+    ]);
+    expect(kafkaAvroProblems(k({ registryUrl: "registry:8081" }))[0]).toContain(
+      "http:// or https://",
+    );
+    expect(
+      kafkaAvroProblems(k({ registryUrl: "https://u:p@registry" }))[0],
+    ).toContain("not in the URL");
+    expect(
+      kafkaAvroProblems(k({ registryUrl: "https://r", avroPinsJson: "[1]" })),
+    ).toEqual(["Subject / id pins must be a JSON object."]);
+    expect(kafkaAvroProblems({ ...DEFAULT_KAFKA })).toEqual([]);
   });
 
   it("keeps Kafka security keys when the protocol is set back to PLAINTEXT", () => {

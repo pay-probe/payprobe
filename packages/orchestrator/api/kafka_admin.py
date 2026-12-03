@@ -11,7 +11,9 @@ adapter's factories, so tests substitute the in-memory cluster and the
 optional dependency stays lazy.
 
 Cost: every call opens one admin client (plus one consumer for lag) and closes
-it. ``groups`` makes one offsets request per group, so it is capped at
+it. With the ``avro`` codec (ADR-0016) :func:`probe` also reads the Schema
+Registry: one subject lookup per named topic, read-only, stopping at the first
+"unreachable". ``groups`` makes one offsets request per group, so it is capped at
 ``MAX_GROUPS`` and filterable by prefix.
 """
 
@@ -216,7 +218,48 @@ async def probe(cfg: dict, *, with_names: bool = False) -> dict:
         user = _user_topics(existing)
         out["topic_names"] = user[:MAX_TOPIC_NAMES]
         out["topic_names_truncated"] = len(user) > MAX_TOPIC_NAMES
+    registry = await registry_probe(cfg)
+    if registry is not None:
+        out["registry"] = registry
     return out
+
+
+async def registry_probe(cfg: dict) -> dict | None:
+    """Read-only Schema Registry check for an ``avro`` connection (ADR-0016
+    decision 10): the value subject of every topic the connection names, and
+    the schema id it resolves to. None for any other codec. Never raises."""
+    from worker.adapters.messaging import avro, codecs
+
+    url = avro.redact_url((cfg.get("schema_registry") or {}).get("url"))
+    try:
+        if codecs.check(cfg.get("codec"), "kafka") != "avro":
+            return None
+        codec = _kafka().make_avro("avro", cfg)
+    except Exception as exc:  # noqa: BLE001 - a config error is the result, never raised
+        return {"url": url, "error": str(exc)}
+    out: dict[str, Any] = {"url": codec.registry.url, "subjects": {}}
+    try:
+        for topic in named_topics(cfg):
+            out["subjects"][topic] = await codec.describe(topic)
+    except avro.RegistryUnreachable as exc:
+        out["error"] = str(exc)
+    finally:
+        await codec.close()
+    return out
+
+
+def _registry_reading(reg: dict) -> tuple[list[str], str | None]:
+    """Facts and the first error of a :func:`registry_probe` result."""
+    if reg.get("error"):
+        return [], str(reg["error"])
+    facts, errors = [], []
+    for topic, row in (reg.get("subjects") or {}).items():
+        label = row.get("subject") or f"pinned id {row.get('schema_id')}"
+        if row.get("error"):
+            errors.append(f"topic '{topic}' ({label}): {row['error']}")
+        else:
+            facts.append(f"{label}: schema id {row.get('schema_id')}")
+    return facts, (f"schema registry reachable; {errors[0]}" if errors else None)
 
 
 def verdict(cfg: dict, res: dict) -> dict:
@@ -225,7 +268,21 @@ def verdict(cfg: dict, res: dict) -> dict:
 
     A missing topic fails, unless the connection sets ``create_topics``: then it
     is created at the first connect of a run, and the check passes with a note.
+    With the ``avro`` codec an unreachable registry or a topic whose value
+    subject does not resolve fails too (ADR-0016 decision 10).
     """
+    v = _topic_verdict(cfg, res)
+    reg = res.get("registry")
+    if reg is None:
+        return v
+    facts, error = _registry_reading(reg)
+    v["detail"] = "; ".join([v["detail"], *facts]) if facts else v["detail"]
+    if error and v["ok"]:
+        v.update(ok=False, error=error)
+    return v
+
+
+def _topic_verdict(cfg: dict, res: dict) -> dict:
     brokers = int(res.get("brokers") or 0)
     topics = res.get("topics") or {}
     create = bool(cfg.get("create_topics"))

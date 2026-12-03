@@ -28,6 +28,8 @@ import {
   blankConnection,
   extraKeyNames,
   healthCheckToApi,
+  KAFKA_CODECS,
+  kafkaAvroProblems,
   kafkaUsesSasl,
   kafkaUsesTls,
   parseJsonObject,
@@ -641,6 +643,13 @@ export class ConnectionsComponent implements OnInit {
   kafkaTls(d: Connection): boolean {
     return kafkaUsesTls(d.kafka.securityProtocol);
   }
+  /** Kafka codec choices (ADR-0016 adds Avro with a Schema Registry). */
+  readonly kafkaCodecs = KAFKA_CODECS;
+  /** What blocks saving a Kafka connection's Avro settings (empty = fine). */
+  kafkaAvroProblems(d: Connection): string[] {
+    return kafkaAvroProblems(d.kafka);
+  }
+
   /** Error text for the Kafka static-headers JSON ("" when fine). */
   kafkaHeadersError(d: Connection): string {
     const t = (d.kafka.headersJson ?? "").trim();
@@ -671,7 +680,9 @@ export class ConnectionsComponent implements OnInit {
         ? "ISO 8583"
         : k.codec === "bytes"
           ? "raw bytes"
-          : "JSON";
+          : k.codec === "avro"
+            ? "Avro (schema from the registry)"
+            : "JSON";
     if (d.mode === "inbound") {
       const topics = list(k.topics);
       const shown = topics.length ? topics : k.topic ? [k.topic] : [];
@@ -996,6 +1007,10 @@ export class ConnectionsComponent implements OnInit {
     }
     if (d.adapter === "kafka" && this.kafkaHeadersError(d)) {
       this.ui.toast("error", this.kafkaHeadersError(d));
+      return;
+    }
+    if (d.adapter === "kafka" && this.kafkaAvroProblems(d).length) {
+      this.ui.toast("error", this.kafkaAvroProblems(d)[0]);
       return;
     }
     if (d.adapter === "tcp") {

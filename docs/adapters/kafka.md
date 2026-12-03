@@ -3,11 +3,14 @@
 PayProbe connects to a Kafka cluster your team already runs. It produces,
 sends request/reply messages, waits for events, and stands in for a consumer
 (a simulator or a participant flow). It never runs, embeds or reconfigures
-the cluster. Decision record: ADR-0015.
+the cluster. Decision records: ADR-0015 (the adapter family) and ADR-0016
+(Avro with your Schema Registry).
 
 The client library is `aiokafka` (`>=0.15,<1`). It is optional. A worker or
 orchestrator without it reports the `kafka` adapter as unavailable; the
-images install it.
+images install it. The `avro` codec also needs `fastavro` (`>=1.9,<2`) and
+`httpx`; all three come with the worker's `kafka` extra
+(`pip install -e "packages/worker[kafka]"`).
 
 ## 1. Create the connection
 
@@ -53,7 +56,9 @@ worker-shaped config:
 | `topics` | topics a responder consumes | `[topic]` |
 | `reply_topic` | where `request` waits for replies | none |
 | `group_id` | consumer group of a responder | `payprobe.flow.<flow_id>` / `payprobe.sim.<simulator_id>` |
-| `codec` | `json`, `bytes` or `iso8583` | `json` |
+| `codec` | `json`, `bytes`, `iso8583` or `avro` (section 2); any other name is refused at connect | `json` |
+| `schema_registry` | `avro` only: `{url, auth: {username, password} or {token}, tls: {ca_pem}, timeout_sec}` | none |
+| `avro` | `avro` only, optional pins: `{value_subjects: {topic: subject}, schema_ids: {topic: id}}` | subject `<topic>-value`, latest version |
 | `acks` | `all`, `1` or `0` | `all` |
 | `request_timeout_sec` | wait for a reply or an event | `2.0` |
 | `headers` | static headers on every produced message | `{}` |
@@ -90,10 +95,111 @@ topic, even with `create_topics` set) and share one rule:
 | a missing topic with `create_topics` set | Test passes with a note; Diagnostics shows `warn`: created at the first connect of a run |
 | `no answer from the brokers within 12 s` | wrong address, a firewall, or a listener for another security protocol |
 | `connection has no brokers configured` | neither `host` nor `bootstrap_servers` is set |
+| `schema registry reachable; topic 'pay.auth.reply' (pay.auth.reply-value): ... not found` | codec `avro`: register the value schema in your registry, or pin a subject or id (section 2) |
+| `schema registry unreachable at https://...: ConnectError` | codec `avro`: wrong URL, a firewall, or a certificate the CA does not cover |
 
 The topics checked are `topic`, every entry of `topics` and `reply_topic`.
+With codec `avro` each of them must also resolve to a value schema: a topic
+PayProbe only reads still has to, because one rule serves Test and
+Diagnostics. Pin a subject for such a topic when its name is not
+`<topic>-value`.
 
-## 2. Scenario steps
+## 2. Avro with your Schema Registry
+
+Codec `avro` reads and writes the framing every common Kafka Avro client
+uses: byte 0 is `0x00`, bytes 1 to 4 are the schema id (big-endian), then the
+Avro binary body. Schemas come from your team's Schema Registry, which
+PayProbe only reads: `GET /subjects/{subject}/versions/latest` and
+`GET /schemas/ids/{id}`. It never registers, changes or deletes a schema, and
+PayProbe runs no registry of its own.
+
+```json
+{
+  "name": "kafka_auth_avro",
+  "adapter": "kafka",
+  "bootstrap_servers": ["broker-1:9092"],
+  "topic": "pay.auth",
+  "reply_topic": "pay.auth.reply",
+  "codec": "avro",
+  "schema_registry": {
+    "url": "https://schema-registry:8081",
+    "auth": {"username": "svc-payprobe", "password": "..."}
+  }
+}
+```
+
+Which schema:
+
+- **Producing** to a topic uses the latest version of the subject
+  `<topic>-value`. `avro.value_subjects` pins another subject for a topic,
+  `avro.schema_ids` pins a fixed schema id. A responder encodes its reply with
+  the reply topic's subject.
+- **Consuming** decodes by the id in the message header, whatever subject
+  registered it.
+- The connection's `topic` (a responder: its `reply_topic`) is resolved when
+  it connects. A missing subject fails the connect or the simulator start
+  with the registry's message; nothing is sent.
+
+Values stay JSON in scenarios, rules, assertions and traces:
+
+| Avro type | Decoded to | Accepted when producing |
+|---|---|---|
+| `decimal` (bytes or fixed) | string with the schema's scale, `"1500.50"` | string or number; more decimal places than the scale is refused, never rounded |
+| `timestamp-millis`, `timestamp-micros` | ISO 8601 UTC, `"2026-12-03T10:15:30.123000Z"` | ISO string, or epoch number in the type's unit |
+| `date` | `"2026-12-03"` | that string, or days since 1970-01-01 |
+| `time-millis`, `time-micros` | `"10:15:30.250000"` | that string, or the type's integer |
+| `uuid` | string | string |
+| `bytes`, `fixed` | lowercase hex | hex string |
+| `int`, `long`, `float`, `double` | number | number, or a numeric string |
+| `boolean` | `true` / `false` | boolean, or `"true"` / `"false"` |
+| `enum` | symbol | symbol |
+| union with `null` | value or `null` | value or `null` |
+
+A missing field takes the schema's default; a missing field with no default
+fails the step with the field's path. A field the schema does not have is
+dropped, as the reference serializer does, so a misspelt field that has a
+default is not an error: check the decoded body when a value looks unset. Ordering comparisons treat a decimal
+string as a number: `gte` and `lte` in rules and `consume` matches, `lt`,
+`lte`, `gt` and `gte` in flow conditions and step assertions. So
+`{"amount": {"gte": 1000}}` matches `"1500.50"`. `eq` in rules, matches and
+step assertions compares the value as given: write `"1500.50"`, not
+`1500.5` (a flow condition's `eq` compares numbers).
+
+A message that cannot be decoded does not stop a consumer. Its body becomes
+`{"error": ..., "hex": ..., "len": ..., "schema_id": ...}`. The causes: no
+`0x00` header (the producer did not use the registry framing), an id the
+registry does not know, a schema type other than `AVRO` (Protobuf, JSON
+Schema), a schema with references, the registry unreachable, or a body that
+does not match its schema. Responses, consume results and the Network Trace
+carry `schema_id` (`reply_schema_id` on a request).
+
+A participant flow correlates hops in the Network Trace by a body field,
+`correlation.field` on its connection (default `correlation_id`), which it
+adds to every downstream message. An Avro schema without that field drops it;
+set `correlation.field` to a field the schema has, for example `rrn`.
+
+The registry `password` and `token` are secrets like `auth.password`:
+encrypted at rest and listed masked in the Secrets Vault; the connections API
+returns them to authorised callers, because the orchestrator runs from it. A URL
+with credentials in it (`https://user:pass@host`) is refused. TLS always
+verifies the registry certificate; `schema_registry.tls.ca_pem` adds a
+private CA. Registry errors carry the HTTP status and the registry's message
+(at most 200 characters), never a credential.
+
+Cost: no registry call per message. One call per subject when a connection
+first uses it (the id it returns is cached too) and one per unknown schema id;
+concurrent lookups of one key share one call; at most 256 parsed schemas are
+cached per connection instance; a failed lookup is answered from memory for
+30 s, so a registry outage is not one call per message. Encode and decode cost
+3.7 and 3.6 microseconds for a 5-field record (fastavro 1.14.0, measured
+2026-12-03 on an Apple-silicon Mac).
+
+Not supported (ADR-0016, out of scope): registering or evolving schemas,
+Avro keys (keys stay text), inline schemas without a registry, Protobuf and
+JSON Schema, schema references, other framings (8-byte ids, ids in headers),
+Avro on NATS.
+
+## 3. Scenario steps
 
 The constructor's **Kafka (messaging)** target has three actions.
 
@@ -126,7 +232,7 @@ authorization step, wait for the completion event with the same RRN:
 found per partition by timestamp, so an event the previous step caused is not
 missed. Pass `since_ms` (epoch ms) to start elsewhere.
 
-## 3. Simulators and participant flows
+## 4. Simulators and participant flows
 
 A **Kafka responder** simulator (Simulators page preset) joins consumer group
 `group_id`, decodes each message and matches rules on `topic`, `key`,
@@ -145,7 +251,7 @@ the end of every partition. Messages produced while no responder ran are
 skipped on purpose; their requesters timed out long ago. Later rebalances
 resume the group's committed offsets.
 
-## 4. Networks: the topic claim
+## 5. Networks: the topic claim
 
 Kafka participants bind no port. A network claims `(cluster, topic, group)`
 instead, checked before anything starts:
@@ -161,7 +267,7 @@ A group balances only up to the topic's partition count. A fourth instance on
 a 3-partition topic is joined but idle: Live Sessions shows it with zero
 partition rows. The planner does not check this; it makes no broker call.
 
-## 5. The Kafka page
+## 6. The Kafka page
 
 The Kafka page addresses a cluster through a Kafka connection. It shows
 brokers, topics (partitions, replication factor, under-replicated
@@ -175,7 +281,7 @@ API: `GET /kafka/cluster`, `GET|POST /kafka/topics`,
 `list_kafka_topics`, `create_kafka_topic`, `delete_kafka_topic`,
 `list_kafka_groups`.
 
-## 6. What PayProbe leaves on your cluster
+## 7. What PayProbe leaves on your cluster
 
 | Thing | Left behind? |
 |---|---|
@@ -184,20 +290,21 @@ API: `GET /kafka/cluster`, `GET|POST /kafka/topics`,
 | created topics' retention | `retention.ms = 3600000` (1 h) unless the spec sets it |
 | consumer groups of responders and flows (`payprobe.flow.*`, `payprobe.sim.*`) | stay until the broker expires their offsets (`offsets.retention.minutes`, broker default 7 days); aiokafka has no group delete |
 | `request` reply consumers | nothing: no group, no committed offsets |
+| Schema Registry (codec `avro`) | nothing: PayProbe only reads it |
 
-## 7. Cost and limits
+## 8. Cost and limits
 
 - Every `request` client instance reads **every** reply on the reply topic and
   keeps its own. N load workers at R replies/s read N x R messages/s in total.
   This is what keeps a reply from landing at a sibling worker.
 - `consume` opens one consumer per call. It is for functional assertions, not
   for load runs.
-- Not supported: Schema Registry, Avro and Protobuf codecs; transactions and
-  exactly-once; OAUTHBEARER and GSSAPI SASL.
+- Not supported: Protobuf and JSON Schema codecs (Avro is section 2);
+  transactions and exactly-once; OAUTHBEARER and GSSAPI SASL.
 - Throughput of the aiokafka produce path is not measured yet. Measure your
   load run before quoting a TPS.
 
-## 8. Testing the adapter against a real broker
+## 9. Testing the adapter against a real broker
 
 The fake-cluster suites run anywhere (`aiokafka` installed). The real-broker
 round trip is opt-in:

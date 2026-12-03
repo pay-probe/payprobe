@@ -28,7 +28,8 @@ RUN pip install --no-cache-dir \
     "cryptography>=42.0" \
     "aiohttp>=3.9" \
     "nats-py>=2.6" \
-    "aiokafka>=0.15,<1"  # HttpResponder + NATS (ADR-0006) and Kafka (ADR-0015) responders/participants; worker runs in-process
+    "aiokafka>=0.15,<1" \
+    "fastavro>=1.9,<2"  # HttpResponder + NATS (ADR-0006) and Kafka (ADR-0015, Avro ADR-0016) responders/participants; worker runs in-process
 # cryptography powers SecretBox (sign-off snapshot encryption-at-rest) when
 # PAYPROBE_SECRET_KEY is set; harmless no-op import otherwise.
 

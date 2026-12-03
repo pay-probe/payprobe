@@ -856,10 +856,40 @@ async def _kafka_checks(
                     target=topic, error="topic does not exist on the cluster",
                     hint="create it on the Kafka page, set create_topics on the connection, "
                          "or fix the topic name"))
+        reg = res.get("registry")
+        if reg is not None:  # codec avro (ADR-0016): the same reading as Test connection
+            out.extend(_registry_checks(name, reg))
         return out
 
     grouped = await asyncio.gather(*(_one(d) for d in docs))
     return [c for group in grouped for c in group]
+
+
+def _registry_checks(name: str, reg: dict) -> list[dict]:
+    """Schema Registry rows of one ``avro`` Kafka connection: reachable, then
+    one row per topic whose value subject resolves (or does not)."""
+    url = str(reg.get("url") or "")
+    if reg.get("error"):
+        return [_check(
+            f"kafka.registry.{name}", "kafka", f"Schema Registry: {name}", "fail",
+            target=url, error=str(reg["error"]),
+            hint="check schema_registry.url, its auth and CA on the connection, and that "
+                 "the orchestrator can reach the registry")]
+    out = [_check(f"kafka.registry.{name}", "kafka", f"Schema Registry: {name}", "ok",
+                  target=url, detail="reachable")]
+    for topic, row in (reg.get("subjects") or {}).items():
+        label = row.get("subject") or f"pinned id {row.get('schema_id')}"
+        if row.get("error"):
+            out.append(_check(
+                f"kafka.subject.{name}.{topic}", "kafka", f"Subject {label}: {name}", "fail",
+                target=topic, error=str(row["error"]),
+                hint="register the topic's value schema in the registry, or pin the subject "
+                     "(avro.value_subjects) or schema id (avro.schema_ids) on the connection"))
+        else:
+            out.append(_check(
+                f"kafka.subject.{name}.{topic}", "kafka", f"Subject {label}: {name}", "ok",
+                target=topic, detail=f"schema id {row.get('schema_id')}"))
+    return out
 
 
 # -- listeners layer ---------------------------------------------------------------

@@ -10,6 +10,9 @@ ISO 8583 bytes over a subject:
 * ``bytes``   — raw binary. Encodes from ``{"hex": …}`` / ``{"base64": …}`` /
   ``{"text": …}`` (or a bare ``str``/``bytes``); decodes to a dict exposing all
   three views so a rule or assertion can match whichever is convenient.
+* ``avro``: Kafka only (ADR-0016). Schema-Registry-framed Avro, done by
+  :class:`worker.adapters.messaging.avro.AvroCodec` because it needs registry
+  lookups; :func:`check` refuses it elsewhere and refuses unknown names.
 * ``iso8583`` — reuse the one shared codec (:mod:`payprobe_common.iso8583` via
   :mod:`worker.adapters.tcp.iso8583`) so a ``{mti, de:{…}}`` payload packs to
   ISO 8583 bytes and inbound bytes unpack to ``{mti, de, fields}``; no broker-specific
@@ -28,6 +31,24 @@ import json
 from typing import Any
 
 DEFAULT_CODEC = "json"
+#: every codec name a broker adapter accepts; ``avro`` is Kafka-only (ADR-0016).
+KNOWN_CODECS = ("json", "bytes", "iso8583", "avro")
+
+
+def check(codec: str | None, family: str) -> str:
+    """The codec name a connection asks for, validated for ``family``
+    (``"kafka"`` / ``"nats"``). Raises ``ValueError`` instead of letting an
+    unknown name fall through to JSON (ADR-0016 decision 2)."""
+    name = str(codec or DEFAULT_CODEC).strip().lower()
+    if name not in KNOWN_CODECS:
+        raise ValueError(f"unknown codec '{codec}'; use one of {', '.join(KNOWN_CODECS)}")
+    if name == "avro":
+        if family != "kafka":
+            raise ValueError(f"codec 'avro' is for Kafka connections only, not {family}")
+        from .avro import fastavro_module
+
+        fastavro_module()  # refuses with an install hint when fastavro is missing
+    return name
 
 
 def _iso_fields(config: dict | None) -> dict:
@@ -45,6 +66,8 @@ def _iso_encoding(config: dict | None):
 def encode(payload: Any, codec: str = DEFAULT_CODEC, config: dict | None = None) -> bytes:
     """Structured payload -> broker message bytes for ``codec``."""
     codec = (codec or DEFAULT_CODEC).lower()
+    if codec == "avro":  # needs a registry lookup: the Kafka family's AvroCodec does it
+        raise ValueError("codec 'avro' encodes through the Kafka adapter's AvroCodec")
     if codec == "bytes":
         return _encode_bytes(payload)
     if codec == "iso8583":
@@ -64,6 +87,12 @@ def decode(raw: bytes, codec: str = DEFAULT_CODEC, config: dict | None = None) -
     responder can still trace and match on it."""
     raw = bytes(raw or b"")
     codec = (codec or DEFAULT_CODEC).lower()
+    if codec == "avro":  # never raises: an error view, like any undecodable body
+        return {
+            "error": "codec 'avro' decodes through the Kafka adapter's AvroCodec",
+            "hex": raw[:512].hex(),
+            "len": len(raw),
+        }
     if codec == "bytes":
         return _decode_bytes(raw)
     if codec == "iso8583":

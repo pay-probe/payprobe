@@ -257,7 +257,9 @@ const NATS_TEMPLATE = `{
 /** Kafka responder (ADR-0015): connect out to the team's cluster, consume
  *  topics in a consumer group (default payprobe.sim.<id>) and answer each
  *  request on its reply-topic header, else on `reply_topic`. Binds no port:
- *  `host`/`port` (or `bootstrap_servers`) address a broker. */
+ *  `host`/`port` (or `bootstrap_servers`) address a broker. For Avro set
+ *  `"codec": "avro"` and `"schema_registry": {"url": ...}` (ADR-0016); the
+ *  reply topic's value subject must exist in that registry. */
 const KAFKA_TEMPLATE = `{
   "protocol": "kafka",
   "host": "broker-1",
