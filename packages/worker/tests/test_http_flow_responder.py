@@ -82,3 +82,39 @@ async def test_capture_gate_suppresses_recording():
     r._capture = True
     await r._resolve_async(_req(100, cid="live"))
     assert len(r.traces("live")) == 1
+
+
+# Replies with a generated id and a counter, to prove one listening instance
+# keeps one generator across messages.
+GEN_FLOW = {
+    "id": "gen-api",
+    "nodes": [
+        {"id": "t", "kind": "trigger"},
+        {
+            "id": "ok",
+            "kind": "reply",
+            "payload": {"status": 200, "json": {"id": "${uuid}", "n": "${seq.reply}"}},
+        },
+    ],
+    "edges": [{"source": "t", "source_port": "out", "target": "ok"}],
+}
+
+
+async def test_flow_uuid_differs_per_message_and_seq_counts_up():
+    """Regression 2026-12-03: each message built a fresh generator seeded with
+    the flow id, so every reply carried the same ${uuid} and ${seq.*} stayed 1."""
+    r = HttpFlowResponder({"protocol": "http"}, GEN_FLOW, run_id="gen-api")
+    one = (await r._resolve_async(_req(1, cid="g-1")))["json"]
+    two = (await r._resolve_async(_req(1, cid="g-2")))["json"]
+    assert len(one["id"]) == 32 and one["id"] != two["id"]
+    assert (one["n"], two["n"]) == (1, 2)
+
+
+async def test_flow_uuid_differs_across_instances_of_one_flow():
+    """A restarted participant (a new instance, same flow id) must not replay
+    the previous instance's ids."""
+    a = HttpFlowResponder({"protocol": "http"}, GEN_FLOW, run_id="gen-api")
+    b = HttpFlowResponder({"protocol": "http"}, GEN_FLOW, run_id="gen-api")
+    ra = (await a._resolve_async(_req(1, cid="g-a")))["json"]["id"]
+    rb = (await b._resolve_async(_req(1, cid="g-b")))["json"]["id"]
+    assert ra != rb

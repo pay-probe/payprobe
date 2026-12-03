@@ -9,6 +9,7 @@ Pure mock execution — no real systems, no Redis, no Postgres required.
 import asyncio
 import json
 import sys
+import uuid
 from pathlib import Path
 
 try:
@@ -39,7 +40,7 @@ async def _main(argv: list[str]) -> int:
     env, scenarios = _load(argv)
     sink = InMemorySink()
     engine = WorkerEngine(env, sink)
-    summary = await engine.run_scenario_batch(scenarios, run_id="cli-run")
+    summary = await engine.run_scenario_batch(scenarios, run_id=f"cli-{uuid.uuid4().hex[:8]}")
 
     print(f"\nRun status: {summary['status'].upper()}")
     for phase, info in summary["phases"].items():

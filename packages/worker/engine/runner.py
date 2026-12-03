@@ -292,6 +292,9 @@ class GraphExecutor:
         #: tokens. Shared across transactions on a load shard so counters advance;
         #: a fresh one is created per run when not supplied.
         self._generators = generators
+        #: How often each scenario id ran on this runner without a shared
+        #: generator, so a scenario listed twice in one run seeds two streams.
+        self._gen_runs: dict[str, int] = {}
         #: Sub-scenario definitions a ``call`` node can run, keyed by scenario id
         #: (attached by the launcher). Set per-run in ``run``.
         self._subflows: dict[str, dict] = {}
@@ -1523,15 +1526,21 @@ class ScenarioRunner(GraphExecutor):
         # Load runs share one seeded generator context across the shard; ordinary
         # runs build a per-scenario one so ${pool.card}/${pool.terminal} resolve
         # from the scenario's (possibly registry-resolved) inline cards/terminals.
+        # The seed carries the run id: seeded with the scenario id alone, every
+        # run of one scenario drew the same ${uuid} / ${rand.*} (until 2026-12-03).
+        generators = self._generators
+        if generators is None:
+            k = self._gen_runs.get(scenario_id, 0)
+            self._gen_runs[scenario_id] = k + 1
+            generators = GeneratorContext(
+                seed=f"{self.run_id}:{scenario_id}:{k}",
+                terminals=scenario.get("terminals"),
+                cards=scenario.get("cards"),
+            )
         context: dict[str, Any] = {
             "vars": scenario.get("variables") or {},
             "tables": scenario.get("tables") or {},
-            GEN_KEY: self._generators
-            or GeneratorContext(
-                seed=scenario_id,
-                terminals=scenario.get("terminals"),
-                cards=scenario.get("cards"),
-            ),
+            GEN_KEY: generators,
         }
         # Begin a new transaction so every ${card.*} reference in this scenario
         # describes the same card, while successive transactions (load runs reuse

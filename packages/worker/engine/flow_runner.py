@@ -83,9 +83,11 @@ class FlowRunner(GraphExecutor):
             "request": request,
             "trigger": {"request": request},
             "state": state if state is not None else {},
+            # A listening participant passes its instance's generator, so
+            # ${seq.*} advances and ${uuid} differs from message to message.
             GEN_KEY: self._generators
             or GeneratorContext(
-                seed=flow_id,
+                seed=f"{self.run_id}:{flow_id}",
                 terminals=flow.get("terminals"),
                 cards=flow.get("cards"),
             ),

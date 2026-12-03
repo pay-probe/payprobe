@@ -29,6 +29,7 @@ from typing import Any
 
 from ..engine.events import NullSink
 from ..engine.flow_runner import FlowRunner
+from ..engine.generators import GeneratorContext
 from .registry import AdapterRegistry
 
 
@@ -54,6 +55,14 @@ class FlowTraceMixin:
         #: Shared simulated state for this listening instance — ``state`` nodes
         #: mutate it; persists across messages (balances, counters, sign-on…).
         self._state: dict = {}
+        #: One generator for this listening instance, shared by every message:
+        #: ``${seq.*}`` counts up, ``${uuid}`` / ``${rand.*}`` differ per message
+        #: and the ``${card.*}`` / ``${terminal.*}`` pools rotate per message.
+        #: Unseeded: ``run_id`` here is the flow id, stable across restarts, so a
+        #: seed from it would replay the same values after every restart.
+        self._generators = GeneratorContext(
+            terminals=self.flow.get("terminals"), cards=self.flow.get("cards")
+        )
         #: Downstream adapters this flow's outbound ``action`` nodes call, keyed
         #: by connection name (worker-shaped config). Lazily connected.
         self._downstream_cfg = downstream or {}
@@ -200,7 +209,7 @@ class FlowTraceMixin:
             )
             return sr
 
-        runner = FlowRunner(self._sink, run_id=self._run_id)
+        runner = FlowRunner(self._sink, run_id=self._run_id, generators=self._generators)
         flow_error: str | None = None
         status = "ok"
         action: Any = None

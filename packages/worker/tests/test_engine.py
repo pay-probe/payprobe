@@ -211,6 +211,62 @@ async def test_pool_card_resolves_from_scenario_cards_in_normal_run():
     assert step["request"]["terminal"] == "TERM0001"
 
 
+def _uuid_scenario():
+    return {
+        "id": "sc-uuid",
+        "name": "uuid_per_run",
+        "test_class": "integration",
+        "steps": [
+            {
+                "id": "s1",
+                "target": "http",
+                "action": "send_auth_request",
+                "payload": {
+                    "id": "${uuid}",
+                    "id2": "${uuid}",
+                    "trace": "${rand.digits(6)}",
+                    "amount": 1,
+                },
+                "assertions": [],
+            },
+        ],
+    }
+
+
+def _sent(summary, i=0):
+    return summary["scenarios"][i]["steps"][0]["request"]
+
+
+@pytest.mark.asyncio
+async def test_uuid_differs_between_runs_of_one_scenario():
+    """Regression 2026-12-03: the per-run generator was seeded with the scenario
+    id alone, so every run of one scenario sent the same ${uuid} / ${rand.*}."""
+    engine = WorkerEngine(MOCK_ENV, InMemorySink())
+    a = _sent(await engine.run_scenario_batch([_uuid_scenario()], run_id="run-u1"))
+    b = _sent(await engine.run_scenario_batch([_uuid_scenario()], run_id="run-u2"))
+    assert len(a["id"]) == 32 and len(b["id"]) == 32
+    assert a["id"] != b["id"]
+    assert a["trace"] != b["trace"]
+    assert a["id"] != a["id2"]  # two tokens in one payload draw two ids
+
+
+@pytest.mark.asyncio
+async def test_uuid_reproducible_for_one_run_id():
+    """The seed is still a pure function of the run id: replaying a run id
+    replays its generated values."""
+    engine = WorkerEngine(MOCK_ENV, InMemorySink())
+    a = _sent(await engine.run_scenario_batch([_uuid_scenario()], run_id="run-same"))
+    b = _sent(await engine.run_scenario_batch([_uuid_scenario()], run_id="run-same"))
+    assert a == b
+
+
+@pytest.mark.asyncio
+async def test_uuid_differs_for_a_scenario_listed_twice_in_one_run():
+    engine = WorkerEngine(MOCK_ENV, InMemorySink())
+    summary = await engine.run_scenario_batch([_uuid_scenario(), _uuid_scenario()], run_id="run-2x")
+    assert _sent(summary, 0)["id"] != _sent(summary, 1)["id"]
+
+
 @pytest.mark.asyncio
 async def test_assertion_expected_resolves_request_echo_and_generators():
     """``expected`` is resolved like the payload: ``${request.*}`` is this step's

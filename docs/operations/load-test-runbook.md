@@ -96,6 +96,25 @@ Generator tokens available anywhere in a payload: `${uuid}`, `${seq.NAME}` / `${
 `${rand.pan(bin[,len])}`, `${now.rrn|epoch|iso}`, `${now.fmt(<strftime>[,utc_offset_hours])}`,
 `${pool.terminal|card}`, `${card.pan|expiry|cvv|track2|seq}`, `${terminal.seq}`.
 
+Where the values come from. A load worker seeds its generators from
+`run_id:worker_index`. An ordinary run seeds one stream per scenario from
+`run_id:scenario_id`, so two runs of one scenario send different `${uuid}` and
+`${rand.*}` values, and replaying a run id replays them. A listening
+participant flow holds one unseeded generator per running instance: `${uuid}`
+and `${rand.*}` differ on every message, `${seq.*}` counts up across messages,
+and the card and terminal pools rotate per message. A restart starts a new
+instance, so its `${seq.*}` starts again at 1. The counter belongs to one
+instance: two instances of one flow (fleet placements, members of one Kafka
+group) each count 1, 2, 3, so `${seq.*}` in a flow is not unique across the
+flow. Known gap: when one instance handles messages concurrently, a message
+that starts while another still waits on a downstream call rebinds the
+`${card.*}` / `${terminal.*}` record under it (load runs share their generator
+the same way). Before 2026-12-03 an ordinary run
+was seeded with the scenario id alone and a flow with the flow id on every
+message, so `${uuid}` came out the same on every run and on every reply. The
+step frame preview still uses a fixed seed on purpose: it shows sample values,
+and a run draws its own.
+
 **An incrementing DE 11 (STAN) under load needs no Code step.** In an ISO 8583
 step put `"11": "${seq.stan(6)}"` in `values`: 000001, 000002, ... zero-padded,
 wrapping after 999999, resolved in-process (a Code step forks a Python process

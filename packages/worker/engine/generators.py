@@ -70,7 +70,10 @@ card record). A fresh card is drawn for each transaction:
 The whole point is *one* :class:`GeneratorContext` per worker shard, shared
 across every transaction, so counters advance and the RNG is reproducible
 (seeded from run id + worker index). The functional engine creates a default
-context per run, so generators also work in ordinary (non-load) scenarios.
+context per scenario in a run, seeded from ``run_id:scenario_id:<n>``, so
+generators also work in ordinary (non-load) scenarios and two runs of one
+scenario draw different values. A listening participant flow keeps one
+unseeded context per instance across its messages.
 :meth:`GeneratorContext.new_transaction` is called by the runner at the start of
 each top-level transaction to rotate the transaction-bound card.
 """
