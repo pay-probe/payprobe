@@ -458,7 +458,8 @@ async def test_layer_scoping_and_summary_counts():
 async def test_unknown_layer_falls_back_to_all():
     report = await run_diagnostics(make_ctx(), layers=["bogus"])
     assert report["layers"] == [
-        "services", "connections", "providers", "databases", "nats", "listeners", "runs"]
+        "services", "connections", "providers", "databases", "nats", "kafka", "listeners",
+        "runs"]
 
 
 # -- nats layer (ADR-0006) ------------------------------------------------------

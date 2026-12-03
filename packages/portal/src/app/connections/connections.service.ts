@@ -18,6 +18,25 @@ type StoredConnection = Record<string, unknown> & { name: string };
  * scenarios — not the browser. `connections` is a local cache kept in sync by
  * `reload()`; mutations hit the API then refresh the cache.
  */
+/** What `POST /connections/test` answers. `detail` and `kafka` are set for a
+ *  Kafka connection (ADR-0015 #18): brokers, partitions per named topic (null =
+ *  missing), topics `create_topics` will make, and, on request, the cluster's
+ *  topic names. */
+export interface ConnectionTestResult {
+  ok: boolean;
+  latency_ms: number;
+  error: string | null;
+  detail?: string;
+  kafka?: {
+    brokers: number;
+    cluster_id?: string | null;
+    topics: Record<string, number | null>;
+    will_create: string[];
+    topic_names?: string[];
+    topic_names_truncated?: boolean;
+  };
+}
+
 @Injectable({ providedIn: "root" })
 export class ConnectionsService {
   private readonly http = inject(HttpClient);
@@ -123,17 +142,20 @@ export class ConnectionsService {
   }
 
   /** Probe a connection live (opens the socket + signs on). Hits the
-   *  orchestrator, which owns the worker adapter. Never persists. */
+   *  orchestrator, which owns the worker adapter. Never persists. A Kafka
+   *  test is read-only (metadata + topic existence, never creates a topic);
+   *  `listTopics` also returns the cluster's topic names for a picker. */
   test(
     conn: Connection,
-  ): Observable<{ ok: boolean; latency_ms: number; error: string | null }> {
-    return this.http.post<{
-      ok: boolean;
-      latency_ms: number;
-      error: string | null;
-    }>(`${this.cfg.runApiBase}/connections/test`, {
-      config: toAdapterConfig(conn),
-    });
+    opts: { listTopics?: boolean } = {},
+  ): Observable<ConnectionTestResult> {
+    return this.http.post<ConnectionTestResult>(
+      `${this.cfg.runApiBase}/connections/test`,
+      {
+        config: toAdapterConfig(conn),
+        ...(opts.listTopics ? { list_topics: true } : {}),
+      },
+    );
   }
 
   nameExists(name: string, exclude?: string): boolean {

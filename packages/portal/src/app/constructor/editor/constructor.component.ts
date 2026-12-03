@@ -2558,10 +2558,13 @@ export class ConstructorComponent implements OnInit {
   /** Adapter family a step's target binds to — drives the Connection picker. */
   private targetFamily(
     target: string,
-  ): "header_echo" | "grpc" | "http" | "iso8583" | "db" {
+  ): "header_echo" | "grpc" | "http" | "iso8583" | "db" | "nats" | "kafka" {
     if (target === "hsm" || target === "hsm_tcp") return "header_echo";
     if (target === "grpc") return "grpc";
     if (target === "http") return "http";
+    // broker families bind only their own connections (ADR-0006, ADR-0015)
+    if (target === "nats") return "nats";
+    if (target === "kafka") return "kafka";
     if (target.startsWith("db_probe")) return "db";
     return "iso8583";
   }
@@ -2573,10 +2576,12 @@ export class ConstructorComponent implements OnInit {
   private familyOfConnection(c: {
     adapter?: string;
     protocol?: string;
-  }): "header_echo" | "grpc" | "http" | "iso8583" | "db" {
+  }): "header_echo" | "grpc" | "http" | "iso8583" | "db" | "nats" | "kafka" {
     const a = (c.adapter as string) || "tcp";
     if (a === "grpc") return "grpc";
     if (a === "http") return "http";
+    if (a === "nats") return "nats";
+    if (a === "kafka") return "kafka";
     if (a === "payshield" || a === "hsm_client") return "header_echo";
     if (a.startsWith("db_probe")) return "db";
     return c.protocol === "header_echo" ? "header_echo" : "iso8583";

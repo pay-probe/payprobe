@@ -69,6 +69,7 @@ export const NAV: NavItem[] = [
       },
       { label: "Simulators", route: "/simulators", icon: "server" },
       { label: "NATS Cluster", route: "/nats", icon: "activity" },
+      { label: "Kafka", route: "/kafka", icon: "activity" },
       { label: "Live Sessions", route: "/peers", icon: "activity" },
     ],
   },

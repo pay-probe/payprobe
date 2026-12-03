@@ -6,6 +6,13 @@
         scenarios</span
       >
     </div>
+    <a
+      class="btn btn--ghost"
+      routerLink="/connections/kafka-wizard"
+      title="Guided setup for a Kafka cluster you already run: brokers, security, a live test, then topics picked from the cluster"
+    >
+      <pp-icon name="message" [size]="14" /> Kafka wizard
+    </a>
     <button class="btn btn--primary" (click)="newConnection()">
       + New connection
     </button>
@@ -137,7 +144,12 @@
                 <span
                   class="test-badge"
                   [title]="
-                    t.ok ? 'Reachable in ' + t.latency_ms + ' ms' : t.error
+                    t.ok
+                      ? 'Reachable in ' +
+                        t.latency_ms +
+                        ' ms' +
+                        (t.detail ? ' · ' + t.detail : '')
+                      : t.error + (t.detail ? ' · ' + t.detail : '')
                   "
                 >
                   <pp-badge [tone]="t.ok ? 'success' : 'danger'">
@@ -174,13 +186,14 @@
               <span>Adapter</span>
               <select
                 [(ngModel)]="d.adapter"
-                (ngModelChange)="markDirty()"
+                (ngModelChange)="onAdapterChange(d)"
                 [disabled]="!!d.extends"
               >
                 <option value="tcp">TCP (ISO 8583 / header echo)</option>
                 <option value="grpc">gRPC</option>
                 <option value="http">REST / HTTP</option>
                 <option value="nats">NATS (messaging)</option>
+                <option value="kafka">Kafka (messaging)</option>
                 <option value="payshield">payShield (HSM client)</option>
                 <option value="db_probe_core">Database probe — core</option>
                 <option value="db_probe_switch">Database probe — switch</option>
@@ -1349,6 +1362,421 @@ service Echo &#123; rpc Say (Msg) returns (Msg); &#125;'
                   placeholder="pay.>"
                 ></textarea>
               </label>
+            </div>
+          }
+
+          @if (d.adapter === "kafka") {
+            <div class="flow">
+              <pp-icon name="message" [size]="15" />
+              <span>{{ kafkaFlow(d) }}</span>
+            </div>
+            <p class="muted" style="margin: 0 0 8px">
+              Kafka is broker-mediated (ADR-0015): nothing binds a port here.
+              Host/Port (or Bootstrap servers) address the team's existing
+              cluster; PayProbe never runs it. An inbound responder consumes
+              Topics in its consumer group, an outbound client produces to
+              Topic.
+            </p>
+
+            <h4 class="sub-h"><pp-icon name="server" [size]="13" /> Cluster</h4>
+            <div class="grid2">
+              <label class="fld">
+                <span
+                  >Host
+                  <small class="muted"
+                    >(one bootstrap broker, not a bind address)</small
+                  ></span
+                >
+                <input
+                  type="text"
+                  [(ngModel)]="d.host"
+                  (ngModelChange)="markDirty()"
+                  placeholder="broker-1"
+                />
+              </label>
+              <label class="fld">
+                <span
+                  >Port
+                  <small class="muted"
+                    >(the broker listener, 9092 by default)</small
+                  ></span
+                >
+                <input
+                  type="number"
+                  [(ngModel)]="d.port"
+                  (ngModelChange)="markDirty()"
+                  placeholder="9092"
+                />
+              </label>
+              <label class="fld grid2__full">
+                <span
+                  >Bootstrap servers
+                  <small class="muted"
+                    >(host:port list, comma separated; when set it wins over
+                    host/port)</small
+                  ></span
+                >
+                <input
+                  type="text"
+                  [(ngModel)]="d.kafka.bootstrapServers"
+                  (ngModelChange)="markDirty()"
+                  placeholder="broker-1:9092, broker-2:9092"
+                />
+              </label>
+            </div>
+
+            <h4 class="sub-h">
+              <pp-icon name="message" [size]="13" /> Topics
+              <small class="muted">{{
+                d.mode === "inbound"
+                  ? "(what this responder consumes)"
+                  : "(where this client produces)"
+              }}</small>
+            </h4>
+            <div class="grid2">
+              <label class="fld">
+                <span
+                  >Topic
+                  <small class="muted"
+                    >(default topic for produce, request and consume)</small
+                  ></span
+                >
+                <input
+                  type="text"
+                  [(ngModel)]="d.kafka.topic"
+                  (ngModelChange)="markDirty()"
+                  placeholder="pay.auth"
+                />
+              </label>
+              <label class="fld">
+                <span
+                  >Reply topic
+                  <small class="muted"
+                    >(where a request waits for its reply)</small
+                  ></span
+                >
+                <input
+                  type="text"
+                  [(ngModel)]="d.kafka.replyTopic"
+                  (ngModelChange)="markDirty()"
+                  placeholder="pay.auth.reply"
+                />
+              </label>
+              <label class="fld">
+                <span
+                  >Topics
+                  <small class="muted"
+                    >(inbound: consume these, comma separated; empty =
+                    Topic)</small
+                  ></span
+                >
+                <input
+                  type="text"
+                  [(ngModel)]="d.kafka.topics"
+                  (ngModelChange)="markDirty()"
+                  placeholder="pay.auth, pay.reversal"
+                />
+              </label>
+              <label class="fld">
+                <span
+                  >Consumer group
+                  <small class="muted"
+                    >(inbound: members of one group split the partitions; empty
+                    = payprobe.flow.&lt;flow id&gt;)</small
+                  ></span
+                >
+                <input
+                  type="text"
+                  [(ngModel)]="d.kafka.groupId"
+                  (ngModelChange)="markDirty()"
+                  placeholder="issuers"
+                />
+              </label>
+            </div>
+
+            <h4 class="sub-h">
+              <pp-icon name="format" [size]="13" /> Messages
+            </h4>
+            <div class="grid2">
+              <label class="fld">
+                <span
+                  >Codec
+                  <small class="muted"
+                    >(how a payload becomes bytes on the topic)</small
+                  ></span
+                >
+                <select
+                  [(ngModel)]="d.kafka.codec"
+                  (ngModelChange)="markDirty()"
+                >
+                  <option value="json">JSON</option>
+                  <option value="bytes">Bytes (hex / base64)</option>
+                  <option value="iso8583">ISO 8583</option>
+                </select>
+              </label>
+              <label class="fld">
+                <span
+                  >Acks
+                  <small class="muted"
+                    >(how many replicas confirm a produce before it
+                    counts)</small
+                  ></span
+                >
+                <select
+                  [(ngModel)]="d.kafka.acks"
+                  (ngModelChange)="markDirty()"
+                >
+                  <option value="all">all (every in-sync replica)</option>
+                  <option value="1">1 (the leader only)</option>
+                  <option value="0">0 (no confirmation)</option>
+                </select>
+              </label>
+              <label class="fld">
+                <span
+                  >Request timeout
+                  <small class="muted"
+                    >(seconds a request or consume waits)</small
+                  ></span
+                >
+                <input
+                  type="number"
+                  [(ngModel)]="d.kafka.requestTimeoutSec"
+                  (ngModelChange)="markDirty()"
+                  placeholder="2"
+                />
+              </label>
+              <label class="fld">
+                <span
+                  >Correlation header
+                  <small class="muted"
+                    >(header that pairs a reply with its request)</small
+                  ></span
+                >
+                <input
+                  type="text"
+                  [(ngModel)]="d.kafka.correlationHeader"
+                  (ngModelChange)="markDirty()"
+                  placeholder="kafka_correlationId"
+                />
+              </label>
+              <label class="fld">
+                <span
+                  >Reply-topic header
+                  <small class="muted"
+                    >(header that tells the responder where to answer)</small
+                  ></span
+                >
+                <input
+                  type="text"
+                  [(ngModel)]="d.kafka.replyTopicHeader"
+                  (ngModelChange)="markDirty()"
+                  placeholder="kafka_replyTopic"
+                />
+              </label>
+              <label class="fld grid2__full">
+                <span
+                  >Static headers
+                  <small class="muted"
+                    >(JSON object added to every produced message)</small
+                  ></span
+                >
+                <textarea
+                  rows="2"
+                  [(ngModel)]="d.kafka.headersJson"
+                  (ngModelChange)="markDirty()"
+                  placeholder='{"source": "payprobe"}'
+                ></textarea>
+                @if (kafkaHeadersError(d)) {
+                  <p class="hint hint--error">
+                    <pp-icon name="info" [size]="13" />
+                    {{ kafkaHeadersError(d) }}
+                  </p>
+                }
+              </label>
+            </div>
+
+            <h4 class="sub-h">
+              <pp-icon name="database" [size]="13" /> Topic lifecycle
+              <small class="muted"
+                >(optional: topics found on the cluster are never
+                changed)</small
+              >
+            </h4>
+            <div class="grid2">
+              <label class="fld chk">
+                <input
+                  type="checkbox"
+                  [(ngModel)]="d.kafka.createTopics"
+                  (ngModelChange)="markDirty()"
+                />
+                <span
+                  >Create topics if missing
+                  <small class="muted"
+                    >(creates Topic and Reply topic on connect; off = never
+                    create)</small
+                  ></span
+                >
+              </label>
+              <label class="fld chk">
+                <input
+                  type="checkbox"
+                  [(ngModel)]="d.kafka.deleteOnStop"
+                  (ngModelChange)="markDirty()"
+                />
+                <span
+                  >Delete on stop
+                  <small class="muted"
+                    >(deletes only the topics this connection created)</small
+                  ></span
+                >
+              </label>
+              @if (d.kafka.createTopics) {
+                <label class="fld">
+                  <span
+                    >Partitions
+                    <small class="muted"
+                      >(partition count of a created topic)</small
+                    ></span
+                  >
+                  <input
+                    type="number"
+                    min="1"
+                    [(ngModel)]="d.kafka.createPartitions"
+                    (ngModelChange)="markDirty()"
+                    placeholder="3"
+                  />
+                </label>
+                <label class="fld">
+                  <span
+                    >Replication factor
+                    <small class="muted"
+                      >(copies per partition; empty = min(3, brokers))</small
+                    ></span
+                  >
+                  <input
+                    type="number"
+                    min="1"
+                    [(ngModel)]="d.kafka.createReplicationFactor"
+                    (ngModelChange)="markDirty()"
+                    placeholder="3"
+                  />
+                </label>
+                <label class="fld">
+                  <span
+                    >Retention (ms)
+                    <small class="muted"
+                      >(how long messages are kept; empty = 3600000, 1 h)</small
+                    ></span
+                  >
+                  <input
+                    type="number"
+                    min="60000"
+                    [(ngModel)]="d.kafka.createRetentionMs"
+                    (ngModelChange)="markDirty()"
+                    placeholder="3600000"
+                  />
+                </label>
+                <label class="fld">
+                  <span
+                    >Retention (bytes)
+                    <small class="muted"
+                      >(size cap per partition; empty = the broker
+                      default)</small
+                    ></span
+                  >
+                  <input
+                    type="number"
+                    min="1"
+                    [(ngModel)]="d.kafka.createRetentionBytes"
+                    (ngModelChange)="markDirty()"
+                  />
+                </label>
+              }
+            </div>
+
+            <h4 class="sub-h">
+              <pp-icon name="lock" [size]="13" /> Security
+              <small class="muted"
+                >(TLS certificates are always verified; the password is masked
+                and encrypted at rest)</small
+              >
+            </h4>
+            <div class="grid2">
+              <label class="fld">
+                <span
+                  >Security protocol
+                  <small class="muted"
+                    >(how the client talks to the brokers)</small
+                  ></span
+                >
+                <select
+                  [(ngModel)]="d.kafka.securityProtocol"
+                  (ngModelChange)="markDirty()"
+                >
+                  <option value="PLAINTEXT">PLAINTEXT</option>
+                  <option value="SSL">SSL (TLS)</option>
+                  <option value="SASL_PLAINTEXT">SASL_PLAINTEXT</option>
+                  <option value="SASL_SSL">SASL_SSL (SASL over TLS)</option>
+                </select>
+              </label>
+              @if (kafkaSasl(d)) {
+                <label class="fld">
+                  <span
+                    >SASL mechanism
+                    <small class="muted"
+                      >(how the username and password are checked)</small
+                    ></span
+                  >
+                  <select
+                    [(ngModel)]="d.kafka.saslMechanism"
+                    (ngModelChange)="markDirty()"
+                  >
+                    <option value="PLAIN">PLAIN</option>
+                    <option value="SCRAM-SHA-256">SCRAM-SHA-256</option>
+                    <option value="SCRAM-SHA-512">SCRAM-SHA-512</option>
+                  </select>
+                </label>
+                <label class="fld">
+                  <span
+                    >Username <small class="muted">(the SASL user)</small></span
+                  >
+                  <input
+                    type="text"
+                    [(ngModel)]="d.kafka.authUsername"
+                    (ngModelChange)="markDirty()"
+                  />
+                </label>
+                <label class="fld">
+                  <span
+                    >Password
+                    <small class="muted"
+                      >(secret; a masked value is kept as is on save)</small
+                    ></span
+                  >
+                  <input
+                    type="password"
+                    [(ngModel)]="d.kafka.authPassword"
+                    (ngModelChange)="markDirty()"
+                    placeholder="••••••"
+                  />
+                </label>
+              }
+              @if (kafkaTls(d)) {
+                <label class="fld grid2__full">
+                  <span
+                    >CA certificate
+                    <small class="muted"
+                      >(PEM, trusted on top of the system store)</small
+                    ></span
+                  >
+                  <textarea
+                    rows="3"
+                    [(ngModel)]="d.kafka.tlsCaPem"
+                    (ngModelChange)="markDirty()"
+                    placeholder="-----BEGIN CERTIFICATE-----"
+                  ></textarea>
+                </label>
+              }
             </div>
           }
 

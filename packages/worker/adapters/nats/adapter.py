@@ -41,7 +41,7 @@ import time
 from typing import Any
 
 from ..base.base_adapter import BaseAdapter, StepResult
-from . import codecs
+from ..messaging import codecs
 
 
 async def _nats_connect(servers: list[str], **opts: Any):

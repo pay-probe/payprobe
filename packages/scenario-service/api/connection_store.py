@@ -64,6 +64,7 @@ _ALLOWED_ADAPTERS = {
     "grpc",
     "http",
     "nats",
+    "kafka",
     "payshield",
     "hsm_client",
     "db_probe_core",
@@ -407,10 +408,18 @@ class ConnectionStore:
         value itself. Used by the Secrets Vault inventory.
         """
         refs: list[dict] = []
+
+        def walk(owner: str, node: dict, prefix: str, parent: str | None) -> None:
+            # Nested maps too: a broker connection keeps its credentials under
+            # ``auth`` (NATS token, Kafka SASL password), listed as
+            # ``auth.password``. Before 2026-12-02 only top-level fields were.
+            for field, value in node.items():
+                path = f"{prefix}{field}"
+                if isinstance(value, dict):
+                    walk(owner, value, f"{path}.", str(field))
+                elif is_secret_key(str(field), parent) and isinstance(value, str) and value:
+                    refs.append({"owner": owner, "field": path, "fingerprint": fingerprint(value)})
+
         for name in sorted(self._connections):
-            for field, value in self._connections[name].items():
-                if is_secret_key(str(field)) and isinstance(value, str) and value:
-                    refs.append(
-                        {"owner": name, "field": field, "fingerprint": fingerprint(value)}
-                    )
+            walk(name, self._connections[name], "", None)
         return refs

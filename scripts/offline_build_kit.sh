@@ -75,6 +75,7 @@ httpx>=0.27
 pycryptodome>=3.20
 aiohttp>=3.9
 nats-py>=2.6
+aiokafka>=0.15,<1
 uvloop>=0.19
 python-pkcs11>=0.7
 oracledb>=3.0

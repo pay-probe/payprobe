@@ -88,7 +88,7 @@ class FlowTraceMixin:
             return "hsm"
         if a.startswith("db_probe"):
             return "db"
-        if a in ("grpc", "http", "nats"):
+        if a in ("grpc", "http", "nats", "kafka"):
             return a
         if a == "group":
             return "group"

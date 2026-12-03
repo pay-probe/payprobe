@@ -17,6 +17,9 @@ Layers (each check carries a ``layer``):
                      resolution → live adapter probe (connect + sign-on/health).
                      Environment overrides are applied first, so the doctor
                      tests what a run would actually dial.
+* ``kafka``        (ADR-0015) per Kafka connection: bootstrap brokers
+                     answer metadata, then its ``topic`` / ``reply_topic``
+                     exist on the cluster (with partition counts).
 * ``listeners``    — every running simulator / participant listener is probed
                      for a real accepting socket, and outbound connections that
                      dial localhost are cross-checked against bound ports
@@ -45,7 +48,10 @@ from urllib.parse import urlparse
 
 from report_service.diagnose import _CATEGORY_HELP, classify_error
 
-LAYERS = ("services", "connections", "providers", "databases", "nats", "listeners", "runs")
+from .kafka_admin import verdict as kafka_verdict
+
+LAYERS = ("services", "connections", "providers", "databases", "nats", "kafka", "listeners",
+          "runs")
 
 #: cap concurrent live probes so a doctor pass can't stampede the platform
 _MAX_CONCURRENCY = 8
@@ -176,6 +182,10 @@ class DiagContext:
     #: nats_admin.cluster_health dict. Optional — when absent the nats layer is
     #: skipped, so existing callers/tests keep working unchanged.
     nats_health: Callable[[list[str], list[str] | None], Awaitable[dict]] | None = None
+    #: Kafka probe (ADR-0015): effective connection config -> {brokers,
+    #: topics: {name: partitions | None}}. Optional; absent, the kafka layer
+    #: reports skip.
+    kafka_probe: Callable[[dict], Awaitable[dict]] | None = None
     #: OAuth2 client-credentials token probe (ADR-0009): an authentication
     #: block -> {ok, error}. Used by the providers layer to answer "is a token
     #: obtainable?" for oauth2 provider connections (PayPal). Optional — when
@@ -245,6 +255,17 @@ def _conn_endpoint(cfg: dict) -> tuple[str | None, int | None]:
         else:
             host = host or "127.0.0.1"
             port = port or 4222
+    if str(cfg.get("adapter") or "").lower() == "kafka":  # kafka cluster (ADR-0015)
+        # Reachability is the first bootstrap broker; default port 9092. The
+        # 'kafka' layer goes deeper (metadata, topics).
+        servers = cfg.get("bootstrap_servers")
+        if servers:
+            first = servers[0] if isinstance(servers, list) else str(servers).split(",")[0]
+            h, _, p = str(first).strip().rpartition(":")
+            host, port = (h or first), (int(p) if p.isdigit() else 9092)
+        else:
+            host = host or "127.0.0.1"
+            port = port or 9092
     try:
         port = int(port) if port is not None else None
     except (TypeError, ValueError):
@@ -374,11 +395,13 @@ async def _one_connection(
     # inbound "is a local port accepting?" check doesn't apply — fall through to
     # the broker-reachability probe below. Whether a responder/flow is actually
     # subscribed to the subject is covered by the dedicated 'nats' layer.
-    is_nats = adapter == "nats"
+    # Kafka (ADR-0015) likewise: an inbound Kafka connection is a consumer of
+    # the team's cluster, never a local port.
+    is_broker = adapter in ("nats", "kafka")
 
     # inbound connections don't dial anywhere — the platform should be
     # LISTENING on that port. Verify a local socket accepts.
-    if mode == "inbound" and not is_nats:
+    if mode == "inbound" and not is_broker:
         err = await _tcp_accepts("127.0.0.1", port)
         if err is None:
             checks.append(_check(
@@ -776,6 +799,69 @@ async def _database_checks(
     return [c for group in grouped for c in group]
 
 
+# -- kafka layer (ADR-0015) ---------------------------------------------------------
+
+async def _kafka_checks(
+    ctx: DiagContext, env_name: str | None, only: str | None,
+) -> list[dict]:
+    """Per Kafka connection: brokers reachable, then topic / reply topic exist."""
+    if ctx.kafka_probe is None:
+        return []
+    try:
+        docs = await ctx.http_get_json(ctx.scenario_api_url.rstrip("/") + "/connections")
+    except Exception:  # noqa: BLE001 - the services layer reports scenario-service
+        docs = []
+    docs = [d for d in docs or [] if isinstance(d, dict)
+            and str(d.get("adapter") or "").lower() == "kafka"
+            and (not only or str(d.get("name")) == only)]
+    if not docs:
+        return [_check("kafka.none", "kafka", "Kafka connections", "skip",
+                       detail="no Kafka connections")]
+    sem = asyncio.Semaphore(_MAX_CONCURRENCY)
+
+    async def _one(doc: dict) -> list[dict]:
+        name = str(doc.get("name"))
+        cfg = ctx.connection_effective(doc, env_name)
+        servers = cfg.get("bootstrap_servers") or f"{cfg.get('host')}:{cfg.get('port') or 9092}"
+        target = ", ".join(servers) if isinstance(servers, list) else str(servers)
+        async with sem:
+            try:
+                res, ms = await _timed(ctx.kafka_probe(cfg))
+            except Exception as exc:  # noqa: BLE001 - a probe error IS the result
+                return [_check(
+                    f"kafka.reach.{name}", "kafka", f"Kafka reachable: {name}", "fail",
+                    target=target, error=f"{type(exc).__name__}: {exc}",
+                    hint="check the bootstrap brokers, the security_protocol / SASL "
+                         "settings and that the orchestrator can reach the advertised "
+                         "broker addresses, not only the bootstrap one")]
+        out = [_check(f"kafka.reach.{name}", "kafka", f"Kafka reachable: {name}", "ok",
+                      target=target, latency_ms=ms,
+                      detail=f"{res.get('brokers', 0)} broker(s) in metadata")]
+        # same rule as Test connection (kafka_admin.verdict): a missing topic
+        # fails unless create_topics will make it at the first connect
+        will_create = set(kafka_verdict(cfg, res)["will_create"])
+        for topic, parts in (res.get("topics") or {}).items():
+            if parts:
+                out.append(_check(
+                    f"kafka.topic.{name}.{topic}", "kafka", f"Topic {topic}: {name}", "ok",
+                    target=topic, detail=f"{parts} partition(s)"))
+            elif topic in will_create:
+                out.append(_check(
+                    f"kafka.topic.{name}.{topic}", "kafka", f"Topic {topic}: {name}", "warn",
+                    target=topic,
+                    detail="missing; created at the first connect of a run (create_topics)"))
+            else:
+                out.append(_check(
+                    f"kafka.topic.{name}.{topic}", "kafka", f"Topic {topic}: {name}", "fail",
+                    target=topic, error="topic does not exist on the cluster",
+                    hint="create it on the Kafka page, set create_topics on the connection, "
+                         "or fix the topic name"))
+        return out
+
+    grouped = await asyncio.gather(*(_one(d) for d in docs))
+    return [c for group in grouped for c in group]
+
+
 # -- listeners layer ---------------------------------------------------------------
 
 async def _listener_checks(ctx: DiagContext) -> list[dict]:
@@ -1054,6 +1140,8 @@ async def run_diagnostics(
         checks += await _database_checks(ctx, environment, connection)
     if "nats" in want:
         checks += await _nats_checks(ctx)
+    if "kafka" in want:
+        checks += await _kafka_checks(ctx, environment, connection)
     if "listeners" in want:
         checks += await _listener_checks(ctx)
     if "runs" in want:

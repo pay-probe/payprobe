@@ -31,7 +31,7 @@ export interface McpCatalog {
 }
 
 export const MCP_CATALOG: McpCatalog = {
-  "toolCount": 249,
+  "toolCount": 254,
   "groups": [
     {
       "name": "Discovery",
@@ -590,6 +590,36 @@ export const MCP_CATALOG: McpCatalog = {
           "name": "delete_nats_consumer",
           "title": "Delete JetStream consumer",
           "kind": "stop"
+        }
+      ]
+    },
+    {
+      "name": "Kafka (ADR-0015)",
+      "tools": [
+        {
+          "name": "kafka_cluster",
+          "title": "Kafka cluster overview",
+          "kind": "read"
+        },
+        {
+          "name": "list_kafka_topics",
+          "title": "List Kafka topics",
+          "kind": "read"
+        },
+        {
+          "name": "create_kafka_topic",
+          "title": "Create Kafka topic",
+          "kind": "run"
+        },
+        {
+          "name": "delete_kafka_topic",
+          "title": "Delete Kafka topic",
+          "kind": "stop"
+        },
+        {
+          "name": "list_kafka_groups",
+          "title": "List Kafka consumer groups + lag",
+          "kind": "read"
         }
       ]
     },

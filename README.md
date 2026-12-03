@@ -56,7 +56,7 @@ storm it, and score a resilience certificate.)*
 - **Protocol simulators** — rules-driven ISO 8583 responder, VISA Base I
   (auth/reversal/clearing + CVV2/PVV/ARQC), Thales payShield 10K HSM (real
   crypto under a test LMK), CyberSource-style REST gateway, NATS/JetStream
-  responders
+  and Kafka responders
 - **Networks** — wire participants, simulators and traffic drivers on a canvas;
   start order is derived, ports are planned before anything binds, partial
   starts roll back; opt-in **fleet mode** places listeners across worker hosts
@@ -147,6 +147,7 @@ config-driven, chaos-capable, and usable standalone or as a node in a network:
 | payShield 10K | payShield host commands | NC/A0/BU/CW/CY/CA/EC/M6/M8 with real crypto under a test LMK |
 | CyberSource-style gateway | REST | decision ladder (accept/review/reject/error) |
 | NATS responder | NATS / JetStream | subject-based rules, queue-group fan-out |
+| Kafka responder | Apache Kafka (your existing cluster) | consumer-group member, rules on topic/key/headers/body, replies on the reply-topic header |
 | TCP proxy / tap | any TCP | transparent MITM: capture (redacted), intercept, stub, save-as-scenario |
 
 ## Adapters
@@ -159,6 +160,7 @@ Outbound protocol support for scenario steps and load drivers:
 | `http` | REST / HTTPS | ✅ Stable |
 | `grpc` | gRPC (descriptor / compile / reflection) | ✅ Stable |
 | `nats` | NATS publish / request / JetStream | ✅ Stable |
+| `kafka` | Apache Kafka produce / request-reply / consume on an existing cluster (TLS, SASL PLAIN/SCRAM); PayProbe runs no broker | 🧪 Beta |
 | `hsm` | payShield host commands | ✅ Stable |
 | `db_probe` | PostgreSQL, SQLite (read-only by database session, named queries as connection data; Oracle / MSSQL / MySQL as extras, not yet built) | 🧪 Beta |
 | `mock_*` | In-memory | ✅ All systems |
@@ -286,6 +288,11 @@ with trend lines, and resilience certificates at `/resilience`.
 > credentials. Keep keys/PINs/passwords in the scoped **variables/secrets**
 > mechanism (encrypted at rest, masked in every API, resolved at run time),
 > never in a connection or committed scenario.
+>
+> The exception is credentials a client library needs at connect time (Kafka
+> `auth.password`, NATS `auth`, a db probe `password`): they live in the
+> connection, encrypted at rest with `PAYPROBE_SECRET_KEY` and listed masked in
+> the Secrets Vault. The connections API returns them to authorised callers.
 
 ## Documentation
 
@@ -294,9 +301,10 @@ with trend lines, and resilience certificates at `/resilience`.
 | [Quick Start](docs/getting-started/quick-start.md) | Up and running in 10 minutes |
 | [Showcase network](docs/getting-started/showcase.md) | The full demo network, one command |
 | [ATLAS](docs/ATLAS.md) | Architecture with its reasoning + the honest roadmap |
-| [ADRs](docs/adr/) | Fleet, proxy tap, report gates, networks, insights, NATS, playground, proxy TLS, loop containers + failure routes |
+| [ADRs](docs/adr/) | Fleet, proxy tap, report gates, networks, insights, NATS, playground, proxy TLS, loop containers + failure routes, Kafka |
 | [Architecture Overview](docs/architecture/overview.md) | How the system fits together |
 | [Writing an Adapter](docs/adapters/writing-an-adapter.md) | Add support for a new system |
+| [Testing a Kafka-based system](docs/adapters/kafka.md) | Kafka connection, request/reply, expect-event, responder, topic claim, admin page |
 | [Using the Code Step](docs/scenarios/code-step.md) | Custom Python/TypeScript nodes |
 | [Loops and failure routes](docs/scenarios/loops-and-failures.md) | Loop containers, error ports, On failure, handled failures (ADR-0014) |
 | [Configuration Reference](docs/operations/configuration.md) | Every env var, with defaults |

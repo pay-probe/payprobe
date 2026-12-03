@@ -254,6 +254,24 @@ const NATS_TEMPLATE = `{
   "default": { "json": { "decision": "APPROVE" } }
 }`;
 
+/** Kafka responder (ADR-0015): connect out to the team's cluster, consume
+ *  topics in a consumer group (default payprobe.sim.<id>) and answer each
+ *  request on its reply-topic header, else on `reply_topic`. Binds no port:
+ *  `host`/`port` (or `bootstrap_servers`) address a broker. */
+const KAFKA_TEMPLATE = `{
+  "protocol": "kafka",
+  "host": "broker-1",
+  "port": 9092,
+  "topics": ["pay.auth"],
+  "reply_topic": "pay.auth.reply",
+  "codec": "json",
+  "rules": [
+    { "when": { "body": { "amount": { "gte": 100000 } } },
+      "respond": { "json": { "decision": "DECLINE" } } }
+  ],
+  "default": { "json": { "decision": "APPROVE" } }
+}`;
+
 interface Breakdown {
   key: string;
   count: number;
@@ -416,6 +434,15 @@ interface Breakdown {
                 >
                   <pp-icon name="activity" [size]="13" [strokeWidth]="2.5" />
                   NATS responder
+                </button>
+                <button
+                  type="button"
+                  class="seg"
+                  [class.seg--on]="preset() === 'kafka'"
+                  (click)="usePreset('kafka')"
+                >
+                  <pp-icon name="activity" [size]="13" [strokeWidth]="2.5" />
+                  Kafka responder
                 </button>
                 <button
                   type="button"
@@ -1547,6 +1574,7 @@ export class SimulatorsComponent implements OnInit, OnDestroy {
     | "adyen"
     | "paypal"
     | "nats"
+    | "kafka"
     | "proxy"
   >("basic");
 
@@ -1685,6 +1713,7 @@ export class SimulatorsComponent implements OnInit, OnDestroy {
       | "adyen"
       | "paypal"
       | "nats"
+      | "kafka"
       | "proxy",
   ) {
     this.preset.set(which);
@@ -1709,6 +1738,9 @@ export class SimulatorsComponent implements OnInit, OnDestroy {
     } else if (which === "nats") {
       this.config = NATS_TEMPLATE;
       if (this.label === "switch-sim") this.label = "nats-responder";
+    } else if (which === "kafka") {
+      this.config = KAFKA_TEMPLATE;
+      if (this.label === "switch-sim") this.label = "kafka-responder";
     } else if (which === "proxy") {
       this.config = PROXY_TEMPLATE;
       if (this.label === "switch-sim") this.label = "tcp-proxy";
