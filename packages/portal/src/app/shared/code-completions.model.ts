@@ -152,10 +152,27 @@ export function replacePrefix(textBeforeCursor: string): string {
   return /[A-Za-z_][\w[\]"'.-]*$/.exec(textBeforeCursor)?.[0] ?? "";
 }
 
+/**
+ * The partial `${...` reference before the cursor that a reference completion
+ * replaces (JSON parameter editors): from the last `$` whose `${` is still
+ * open, else "". So `"msgId": "${load_a` is replaced by the whole reference.
+ */
+export function refPrefix(textBeforeCursor: string): string {
+  return /\$(\{[A-Za-z0-9_.[\]-]*)?$/.exec(textBeforeCursor)?.[0] ?? "";
+}
+
 // -- Monaco adapter (registered once per language, hints looked up per model) --
 
 const hintsByModel = new Map<string, CodeHints>();
+/** `${...}` references a JSON editor offers, per model (constructor params). */
+const refsByModel = new Map<string, string[]>();
 let registered = false;
+
+/** Attach (or replace) the `${...}` references for one JSON model; null detaches. */
+export function setModelRefs(modelUri: string, refs: string[] | null): void {
+  if (refs && refs.length) refsByModel.set(modelUri, refs);
+  else refsByModel.delete(modelUri);
+}
 
 /** Attach (or replace) the hints for one editor model; null detaches. */
 export function setModelHints(modelUri: string, hints: CodeHints | null): void {
@@ -172,6 +189,38 @@ export function registerCodeCompletions(monaco: any): void {
     field: monaco.languages.CompletionItemKind.Field,
     snippet: monaco.languages.CompletionItemKind.Snippet,
   };
+  monaco.languages.registerCompletionItemProvider("json", {
+    triggerCharacters: ["$", "{", "."],
+    provideCompletionItems: (model: any, position: any) => {
+      // Only editors that passed refs (step parameters) get these items.
+      const refs = refsByModel.get(model.uri.toString());
+      if (!refs) return { suggestions: [] };
+      const before = model.getValueInRange({
+        startLineNumber: position.lineNumber,
+        startColumn: 1,
+        endLineNumber: position.lineNumber,
+        endColumn: position.column,
+      });
+      const prefix = refPrefix(before);
+      if (!prefix) return { suggestions: [] };
+      const range = {
+        startLineNumber: position.lineNumber,
+        endLineNumber: position.lineNumber,
+        startColumn: position.column - prefix.length,
+        endColumn: position.column,
+      };
+      return {
+        suggestions: refs.map((ref) => ({
+          label: ref,
+          kind: kinds.variable,
+          insertText: ref,
+          filterText: ref,
+          detail: "reference, resolved when the step runs",
+          range,
+        })),
+      };
+    },
+  });
   for (const language of CODE_LANGUAGES) {
     monaco.languages.registerCompletionItemProvider(language, {
       triggerCharacters: ["[", '"', "."],
