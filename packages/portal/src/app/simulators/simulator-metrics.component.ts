@@ -14,6 +14,15 @@ import {
   SavedSimulator,
   SimulatorMetrics,
 } from "../run-monitor/run-api.service";
+import {
+  isBrokerLine,
+  brokerWhere,
+  brokerTime,
+  brokerBodySummary,
+  brokerDetail,
+  breakdownKeyWidth,
+  breakdownTitle,
+} from "./broker-log";
 import { UiService } from "../shared/ui.service";
 import { PagePoll, PollHealth } from "../shared/poll-health";
 import { StaleChipComponent } from "../shared/ui/stale-chip.component";
@@ -153,8 +162,8 @@ interface Breakdown {
                 <p class="muted empty">No replies yet.</p>
               }
               @for (b of rcBreakdown(); track b.key) {
-                <div class="bar">
-                  <span class="bar__k mono">{{ b.key }}</span>
+                <div class="bar" [style.--bar-k]="rcKeyWidth()">
+                  <span class="bar__k mono" [title]="b.key">{{ b.key }}</span>
                   <span class="bar__track">
                     <span class="bar__fill" [style.width.%]="b.pct"></span>
                   </span>
@@ -164,13 +173,15 @@ interface Breakdown {
             </div>
 
             <div class="panel">
-              <div class="panel__head"><h3>Message types</h3></div>
+              <div class="panel__head">
+                <h3>{{ breakdownTitle(m.protocol) }}</h3>
+              </div>
               @if (!mtiBreakdown().length) {
                 <p class="muted empty">No traffic yet.</p>
               }
               @for (b of mtiBreakdown(); track b.key) {
-                <div class="bar">
-                  <span class="bar__k mono">{{ b.key }}</span>
+                <div class="bar" [style.--bar-k]="mtiKeyWidth()">
+                  <span class="bar__k mono" [title]="b.key">{{ b.key }}</span>
                   <span class="bar__track">
                     <span
                       class="bar__fill bar__fill--alt"
@@ -192,23 +203,50 @@ interface Breakdown {
             </div>
             @if (!m.log?.length) {
               <p class="muted empty">
-                No traffic yet — point a step's connection at port {{ m.port }}.
+                @if (m.port) {
+                  No traffic yet — point a step's connection at port
+                  {{ m.port }}.
+                } @else {
+                  No messages yet. Only messages published after the start are
+                  shown.
+                }
               </p>
             }
             <div class="log">
               @for (line of (m.log || []).slice().reverse(); track $index) {
-                <code class="logline">
-                  @if (line.mti) {
-                    <span class="logline__mti">MTI {{ line.mti }}</span>
-                    <span class="logline__de">{{ deSummary(line.de) }}</span>
-                  } @else {
-                    <span class="logline__mti">{{ line.command }}</span>
-                    <span class="logline__de">hdr {{ line.header }}</span>
-                  }
-                  @if (line.chaos) {
-                    <span class="fault">⚡ {{ line.chaos }}</span>
-                  }
-                </code>
+                @if (isBrokerLine(line)) {
+                  <details class="bline">
+                    <summary class="logline">
+                      @if (brokerTime(line); as t) {
+                        <span class="logline__t">{{ t }}</span>
+                      }
+                      <span class="logline__mti">{{ brokerWhere(line) }}</span>
+                      @if (line.key) {
+                        <span class="logline__k">key {{ line.key }}</span>
+                      }
+                      <span class="logline__de">{{
+                        brokerBodySummary(line)
+                      }}</span>
+                      @if (line.chaos) {
+                        <span class="fault">⚡ {{ line.chaos }}</span>
+                      }
+                    </summary>
+                    <pre class="bline__body">{{ brokerDetail(line) }}</pre>
+                  </details>
+                } @else {
+                  <code class="logline">
+                    @if (line.mti) {
+                      <span class="logline__mti">MTI {{ line.mti }}</span>
+                      <span class="logline__de">{{ deSummary(line.de) }}</span>
+                    } @else {
+                      <span class="logline__mti">{{ line.command }}</span>
+                      <span class="logline__de">hdr {{ line.header }}</span>
+                    }
+                    @if (line.chaos) {
+                      <span class="fault">⚡ {{ line.chaos }}</span>
+                    }
+                  </code>
+                }
               }
             </div>
           </section>
@@ -326,13 +364,16 @@ interface Breakdown {
 
       .bar {
         display: grid;
-        grid-template-columns: 56px 1fr auto;
+        grid-template-columns: var(--bar-k, 56px) 1fr auto;
         align-items: center;
         gap: var(--space-2);
         font-size: var(--text-sm);
       }
       .bar__k {
         color: var(--text-secondary);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
       .bar__track {
         height: 10px;
@@ -378,6 +419,44 @@ interface Breakdown {
       .logline__mti {
         color: var(--brand);
         font-weight: var(--weight-semibold);
+      }
+      .logline__t {
+        flex: none;
+        color: var(--text-tertiary, var(--text-secondary));
+      }
+      .logline__k {
+        flex: none;
+        color: var(--text-primary);
+      }
+      .bline > summary {
+        cursor: pointer;
+        list-style: none;
+      }
+      .bline > summary::-webkit-details-marker {
+        display: none;
+      }
+      .bline > summary::before {
+        content: "▸";
+        flex: none;
+        color: var(--text-secondary);
+      }
+      .bline[open] > summary::before {
+        content: "▾";
+      }
+      .bline > summary:focus-visible {
+        outline: 2px solid var(--brand);
+        outline-offset: 1px;
+      }
+      .bline__body {
+        margin: 4px 0 6px 16px;
+        padding: var(--space-2);
+        max-height: 240px;
+        overflow: auto;
+        font-family: var(--font-mono, ui-monospace, monospace);
+        font-size: var(--text-xs);
+        white-space: pre;
+        background: var(--surface-2, rgba(127, 127, 127, 0.08));
+        border-radius: var(--radius-sm, 4px);
       }
       .logline__de {
         color: var(--text-secondary);
@@ -478,6 +557,13 @@ export class SimulatorMetricsComponent implements OnInit, OnDestroy {
   readonly mtiBreakdown = computed(() =>
     this.breakdown(this.metrics()?.stats.by_mti),
   );
+  readonly rcKeyWidth = computed(() =>
+    breakdownKeyWidth(this.rcBreakdown(), 6),
+  );
+  readonly mtiKeyWidth = computed(() =>
+    breakdownKeyWidth(this.mtiBreakdown(), 6),
+  );
+  readonly breakdownTitle = breakdownTitle;
 
   ngOnInit() {
     const id = this.route.snapshot.paramMap.get("id") || "";
@@ -562,6 +648,12 @@ export class SimulatorMetricsComponent implements OnInit, OnDestroy {
       error: () => this.ui.toast("error", "Could not clear stats."),
     });
   }
+
+  readonly isBrokerLine = isBrokerLine;
+  readonly brokerWhere = brokerWhere;
+  readonly brokerTime = brokerTime;
+  readonly brokerBodySummary = brokerBodySummary;
+  readonly brokerDetail = brokerDetail;
 
   deSummary(de?: Record<string, string>): string {
     if (!de) return "";

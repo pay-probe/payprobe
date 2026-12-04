@@ -641,11 +641,27 @@ export interface Simulator {
 }
 
 export interface SimulatorLogLine {
+  /** ISO 8583 responders. */
   mti?: string;
   de?: Record<string, string>;
+  /** payShield responder. */
   header?: string;
   command?: string;
   chaos?: string;
+  /** Kafka responder (ADR-0015): one consumed record. */
+  topic?: string;
+  partition?: number;
+  offset?: number;
+  /** Epoch ms the producer (or broker) stamped on the record. */
+  timestamp?: number;
+  key?: string | null;
+  headers?: Record<string, string>;
+  /** Avro codec only (ADR-0016). */
+  schema_id?: number | null;
+  /** NATS responder (ADR-0006). */
+  subject?: string;
+  /** Decoded message body (Kafka and NATS). */
+  body?: unknown;
 }
 
 /** A saved (persisted) simulator definition + its live running state. */

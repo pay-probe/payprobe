@@ -256,6 +256,25 @@ copies the correlation header and reuses the request key. A message with no
 reply topic is counted and not answered. Chaos (latency, drop, malformed,
 partial) works as on every other responder.
 
+To watch a topic without writing to it, start a responder with no
+`reply_topic`, no rules and `"default": {"drop": true}`, and leave `group_id`
+unset so it does not take partitions from the real consumer:
+
+```json
+{"protocol": "kafka", "bootstrap_servers": ["broker-1:9092"],
+ "topics": ["pay.auth", "pay.auth.reply"], "codec": "json",
+ "rules": [], "default": {"drop": true}}
+```
+
+The simulator's **Topics** breakdown counts records per topic, and every
+record of a listen-only responder counts as `(drop)` under Response codes.
+**Recent traffic** shows the last 8 records (the metrics page
+and `GET /simulators/{id}` field `log`: the last 50) as
+`topic[partition]@offset`, key and body; click a record for its headers and
+the full body. The responder keeps every record it received in memory until
+**Clear** (`POST /simulators/{id}/clear`) or stop, with no cap: stop it when
+done on a busy topic.
+
 A participant flow whose trigger connection is Kafka runs as a Kafka
 consumer. The Network Trace records topic, partition, offset and group for
 each hop.
