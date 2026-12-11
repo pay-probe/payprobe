@@ -339,3 +339,37 @@
   background: color-mix(in srgb, var(--color-fail) 14%, transparent);
   color: var(--color-fail);
 }
+
+.banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 10px 16px;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+
+  span {
+    flex: 1 1 auto;
+  }
+
+  &--ok {
+    background: color-mix(in srgb, var(--color-success) 14%, transparent);
+    color: var(--color-success);
+  }
+
+  &--warn {
+    background: color-mix(in srgb, var(--color-warning) 16%, transparent);
+    color: var(--color-warning);
+  }
+
+  &__close {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 1;
+    padding: 2px 4px;
+  }
+}

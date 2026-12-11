@@ -1117,6 +1117,31 @@ def clone_format(fid: str, name: str | None = None,
     return _request("POST", f"{SCENARIO_API}/formats/{fid}/clone", body)
 
 
+def export_formats(fid: str | None = None) -> dict:
+    """Export custom message formats as one portable document:
+    ``{"kind": "payprobe.message-formats", "version": 1, "formats": [...],
+    "keys_omitted": [...]}``. With ``fid`` only that format, otherwise every
+    custom format; built-ins are never exported. An entry keeps the format's
+    id. A secret-named value held as clear text (``mac.key`` as hex) is left
+    out (its format id is listed in ``keys_omitted``); a ``${key.NAME}``
+    reference is kept."""
+    path = f"/formats/{fid}/export" if fid else "/formats/export"
+    return _request("GET", f"{SCENARIO_API}{path}")
+
+
+def import_formats(document: dict, on_conflict: str = "fail") -> dict:
+    """Create message formats from an ``export_formats`` document (or one bare
+    format object), all or nothing. Entries keep their ids so references stay
+    valid. An id that already exists is a 409 listing the conflicts unless
+    ``on_conflict`` is ``replace`` (overwrite) or ``skip`` (keep the stored
+    one); a built-in id is never written. Returns the ids ``created``,
+    ``replaced``, ``skipped`` and ``keys_missing`` (formats that came without
+    their key material: a simulator or connection bound to a format whose
+    ``mac`` block has no key refuses to start until the key is set)."""
+    return _request("POST", f"{SCENARIO_API}/formats/import{_q(on_conflict=on_conflict)}",
+                    document)
+
+
 def delete_format(fid: str) -> dict:
     """Delete a message format."""
     return _request("DELETE", f"{SCENARIO_API}/formats/{fid}")

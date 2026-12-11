@@ -31,7 +31,7 @@ export interface McpCatalog {
 }
 
 export const MCP_CATALOG: McpCatalog = {
-  "toolCount": 254,
+  "toolCount": 256,
   "groups": [
     {
       "name": "Discovery",
@@ -725,6 +725,16 @@ export const MCP_CATALOG: McpCatalog = {
           "name": "delete_format",
           "title": "Delete message format",
           "kind": "delete"
+        },
+        {
+          "name": "export_formats",
+          "title": "Export message formats",
+          "kind": "read"
+        },
+        {
+          "name": "import_formats",
+          "title": "Import message formats",
+          "kind": "upsert"
         }
       ]
     },

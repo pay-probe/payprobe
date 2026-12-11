@@ -668,6 +668,13 @@ _PARITY_CASES = [
      {"project_id": "p2"}),
     ("import_scenario", ({"name": "x", "steps": []},), {"project_id": "p1"}, "POST",
      f"{_SC}/scenarios/import?project_id=p1", {"name": "x", "steps": []}),
+    # message format export / import
+    ("export_formats", (), {}, "GET", f"{_SC}/formats/export", None),
+    ("export_formats", ("f1",), {}, "GET", f"{_SC}/formats/f1/export", None),
+    ("import_formats", ({"formats": []},), {}, "POST",
+     f"{_SC}/formats/import?on_conflict=fail", {"formats": []}),
+    ("import_formats", ({"formats": []},), {"on_conflict": "replace"}, "POST",
+     f"{_SC}/formats/import?on_conflict=replace", {"formats": []}),
     # scenario sets
     ("list_scenario_sets", ("p1",), {}, "GET", f"{_SC}/projects/p1/sets", None),
     ("create_scenario_set", ("p1", "smoke"), {"scenario_ids": ["s1"]}, "POST",

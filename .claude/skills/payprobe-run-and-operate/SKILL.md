@@ -552,6 +552,58 @@ Notes (verified in `orchestrator/api/main.py` + `api/playground.py`):
   failed claim check (inbound) stores nothing extra: the saved connection
   does not know it was untested.
 
+## Message format export / import (2026-12-11)
+
+Moves custom Message Formats between installations as one JSON file. All
+three endpoints are on scenario-service (:8000, `/api/scenarios/` behind nginx)
+and need the same auth as the other `/formats` calls.
+
+| Call | Does |
+|---|---|
+| `GET /formats/export` | Every custom format in one file, `message-formats.json`. Built-ins are left out. |
+| `GET /formats/{id}/export` | One custom format. A built-in id is a 400 (clone it, export the clone). |
+| `POST /formats/import?on_conflict=fail\|replace\|skip` | Raw JSON body. Creates the formats of the file, all or nothing. |
+
+- File shape: `{"kind": "payprobe.message-formats", "version": 1, "formats":
+  [{id, protocol, name, version, group, description, definition}],
+  "keys_omitted": [ids]}`. Import also reads one bare format object. A file
+  with a `version` above 1 is a 422. YAML is not read.
+- **Ids are kept.** Connections, simulators and steps refer to a format by id
+  (`format_id`, `message_format_id`), so an imported format answers to the same
+  references. An entry without an `id` gets one from its name and version.
+- **Conflicts.** An id that already exists is a 409 that lists the conflicts
+  and writes nothing (`on_conflict=fail`, the default). `replace` overwrites
+  the stored format. `skip` keeps the stored format and creates the rest. A
+  built-in id is never written: it is a conflict under `fail` and skipped
+  under `replace` and `skip`.
+- **Validation.** Every entry passes the same checks as `POST /formats`
+  before anything is written. One bad entry is a 422 naming `formats[i]` and
+  its name, and the registry file is not touched.
+- **Key material.** A secret-named value held as clear text (`mac.key` as hex)
+  is left out of the file, and the format id is listed in `keys_omitted`. A
+  `${key.NAME}` reference is kept. Import reports `keys_missing`: written
+  formats the file lists in `keys_omitted`, and any format with a `mac` block
+  and no key. A simulator or connection bound to a format whose `mac` block
+  has no key does not start: the ISO 8583 client adapter and the TCP responder
+  both refuse it at construction with `mac.key is required`. Set the key with
+  `PUT /formats/{id}`.
+- Response of import: `{"created": [ids], "replaced": [ids], "skipped": [ids],
+  "keys_missing": [ids]}`.
+- Portal: Message Formats page, **Import** and **Export all** in the header,
+  **Export** on an open custom format (disabled while it has unsaved edits).
+  **Export all** writes saved versions and says so when the open format has
+  unsaved edits. The result of an export or import stays in a banner on the
+  page until dismissed.
+  A 409 asks "Replace", then "Import new only". MCP: `export_formats`,
+  `import_formats`.
+- Not covered: the test keys a `${key.NAME}` reference names travel
+  separately (Test data, keys). The request size is bounded by the proxy
+  (nginx default 1 MB, no `client_max_body_size` is set under `infra/nginx`;
+  an export of the built-in 1987 table measured 9,524 bytes).
+- Known gap, older than this feature: `GET /formats` and `formats.json` hold
+  an inline `mac.key` in clear text. Only the export file drops it. Use a
+  `${key.NAME}` reference.
+
 ## Provenance and maintenance
 
 Verified 2026-07-03 against the working tree (compose file, nginx conf,

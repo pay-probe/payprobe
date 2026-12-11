@@ -1022,7 +1022,7 @@ export class DocsComponent {
       title: "Manage a message format",
       icon: "list",
       route: "/message-formats",
-      desc: "Edit the DE table, the MTI list and which DEs each MTI must carry.",
+      desc: "Edit the DE table, the MTI list and which DEs each MTI must carry. Export a custom format to a JSON file and import it on another installation under the same id.",
     },
     {
       title: "Add a data table",

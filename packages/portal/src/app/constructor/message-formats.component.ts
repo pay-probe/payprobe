@@ -1,6 +1,8 @@
 import {
   Component,
+  ElementRef,
   OnInit,
+  ViewChild,
   computed,
   inject,
   signal,
@@ -25,6 +27,18 @@ import {
   parseMtis,
   parsePresence,
 } from "./iso-mapping.model";
+import {
+  FormatExportFile,
+  ImportConflictMode,
+  TransferNotice,
+  exportFilename,
+  exportNotice,
+  importNotice,
+  isConflictDetail,
+  newCount,
+  replaceQuestion,
+  skipQuestion,
+} from "./message-format-transfer.model";
 
 interface Iso8583Row extends Iso8583Field {
   de: string;
@@ -82,6 +96,8 @@ const FIELD_TYPES = ["n", "an", "ans", "b", "z"];
  * Message Formats manager — maintain versioned ISO8583 / ISO20022 specs per
  * integration. Clone a built-in to make an editable version, tweak the field
  * table (ISO8583) or message type (ISO20022), and reuse it across flows.
+ * Export writes custom formats to a JSON file; Import creates them from one,
+ * keeping their ids, so a dialect moves between installations.
  */
 @Component({
   selector: "app-message-formats",
@@ -106,6 +122,16 @@ export class MessageFormatsComponent implements OnInit {
   readonly saving = signal(false);
   readonly dirty = signal(false);
   readonly error = signal<string | null>(null);
+
+  @ViewChild("importInput")
+  importInput?: ElementRef<HTMLInputElement>;
+  readonly importing = signal(false);
+  /** Result of the last export or import, shown until dismissed. */
+  readonly notice = signal<TransferNotice | null>(null);
+  /** Formats an operator created: what "Export all" writes. */
+  readonly customCount = computed(
+    () => this.formats().filter((f) => !f.builtin).length,
+  );
 
   /** Per-protocol sections, each split into named sub-groups. */
   readonly groups = computed(() => {
@@ -146,12 +172,13 @@ export class MessageFormatsComponent implements OnInit {
     this.reload();
   }
 
-  reload(selectId?: string): void {
+  reload(selectId?: string, then?: () => void): void {
     this.loading.set(true);
     this.api.formats().subscribe({
       next: (list) => {
         this.formats.set(list);
         this.loading.set(false);
+        then?.();
         if (selectId) {
           const f = list.find((x) => x.id === selectId);
           if (f) this.draft.set(this.toEdit(f));
@@ -420,5 +447,132 @@ export class MessageFormatsComponent implements OnInit {
       },
       error: () => this.ui.toast("error", "Delete failed."),
     });
+  }
+
+  // -- export / import -----------------------------------------------------
+
+  /** Download the saved version of one custom format. */
+  exportOne(d: EditFormat): void {
+    this.api.exportFormat(d.id).subscribe({
+      next: (file) =>
+        this.download(file, exportFilename(d.name, d.version, d.id)),
+      error: (err) =>
+        this.ui.toast("error", this.detailText(err, "Export failed.")),
+    });
+  }
+
+  /** Download every custom format as one file. */
+  exportAll(): void {
+    this.api.exportFormats().subscribe({
+      next: (file) => this.download(file, "message-formats.json"),
+      error: (err) =>
+        this.ui.toast("error", this.detailText(err, "Export failed.")),
+    });
+  }
+
+  private download(file: FormatExportFile, filename: string): void {
+    const blob = new Blob([JSON.stringify(file, null, 2) + "\n"], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+    const notice = exportNotice(filename, file);
+    // "Export all" stays enabled with an edited format open; say what it wrote.
+    this.notice.set(
+      this.dirty()
+        ? {
+            kind: "warn",
+            text: `${notice.text} The file holds saved versions: the unsaved edits in the open format are not in it.`,
+          }
+        : notice,
+    );
+  }
+
+  async pickImportFile(): Promise<void> {
+    // An import can replace the open format, so unsaved edits go first.
+    if (!(await this.confirmDiscard())) return;
+    this.importInput?.nativeElement.click();
+  }
+
+  async onImportFile(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = ""; // allow re-selecting the same file
+    if (!file) return;
+    this.runImport(file.name, await file.text(), "fail");
+  }
+
+  private runImport(
+    file: string,
+    content: string,
+    mode: ImportConflictMode,
+  ): void {
+    this.importing.set(true);
+    this.api.importFormats(content, mode).subscribe({
+      next: (result) => {
+        this.importing.set(false);
+        const written = [...result.created, ...result.replaced];
+        // Open the first imported format. With nothing written the editor
+        // keeps what it shows.
+        if (written.length) this.dirty.set(false);
+        this.reload(written[0], () =>
+          this.notice.set(
+            importNotice(
+              file,
+              result,
+              (id) => this.formats().find((f) => f.id === id)?.name ?? id,
+            ),
+          ),
+        );
+        if (written.length)
+          this.ui.toast(
+            "success",
+            `Imported ${written.length} format${written.length === 1 ? "" : "s"}`,
+          );
+      },
+      error: async (err) => {
+        this.importing.set(false);
+        const detail = err?.error?.detail;
+        if (err?.status !== 409 || !isConflictDetail(detail)) {
+          this.notice.set(null);
+          this.ui.toast(
+            "error",
+            `Import rejected: ${this.detailText(err, "is the scenario service running?")}`,
+          );
+          return;
+        }
+        // Nothing was written. Ask what to do with the formats that exist.
+        const question = replaceQuestion(detail);
+        if (
+          question &&
+          (await this.ui.confirm(question, {
+            title: "Replace existing formats",
+            confirmLabel: "Replace",
+            danger: true,
+          }))
+        ) {
+          this.runImport(file, content, "replace");
+        } else if (
+          newCount(detail) > 0 &&
+          (await this.ui.confirm(skipQuestion(detail), {
+            title: "Import the new formats only",
+            confirmLabel: "Import new",
+          }))
+        ) {
+          this.runImport(file, content, "skip");
+        } else {
+          this.ui.toast("error", "Nothing was imported.");
+        }
+      },
+    });
+  }
+
+  private detailText(err: unknown, fallback: string): string {
+    const detail = (err as { error?: { detail?: unknown } })?.error?.detail;
+    return typeof detail === "string" ? detail : fallback;
   }
 }

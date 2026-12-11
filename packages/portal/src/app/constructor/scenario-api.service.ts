@@ -34,6 +34,11 @@ import {
   TestClass,
   ValidationResult,
 } from "./scenario.models";
+import {
+  FormatExportFile,
+  FormatImportResult,
+  ImportConflictMode,
+} from "./message-format-transfer.model";
 
 export interface VarsResponse {
   variables: Record<string, unknown>;
@@ -126,6 +131,34 @@ export class ScenarioApiService {
   deleteFormat(id: string): Observable<void> {
     return this.http.delete<void>(
       `${this.base}/formats/${encodeURIComponent(id)}`,
+    );
+  }
+
+  /** One custom format as an export file (built-ins are refused). */
+  exportFormat(id: string): Observable<FormatExportFile> {
+    return this.http.get<FormatExportFile>(
+      `${this.base}/formats/${encodeURIComponent(id)}/export`,
+    );
+  }
+
+  /** Every custom format as one export file. */
+  exportFormats(): Observable<FormatExportFile> {
+    return this.http.get<FormatExportFile>(`${this.base}/formats/export`);
+  }
+
+  /** Create the formats of an export file (its text). All or nothing; an id
+   *  that already exists is a 409 unless `onConflict` says what to do. */
+  importFormats(
+    content: string,
+    onConflict: ImportConflictMode = "fail",
+  ): Observable<FormatImportResult> {
+    return this.http.post<FormatImportResult>(
+      `${this.base}/formats/import`,
+      content,
+      {
+        headers: { "Content-Type": "text/plain" },
+        params: { on_conflict: onConflict },
+      },
     );
   }
 

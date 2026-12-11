@@ -87,7 +87,12 @@ from models.network_flow import (
 from .participant_group_store import ParticipantGroupStore
 from models.participant_group import ParticipantGroup, ParticipantGroupDraft
 from .topology_store import TopologyStore  # legacy: only seeds network flows
-from .format_store import FormatStore
+from .format_store import (
+    FormatImportConflict,
+    FormatImportError,
+    FormatStore,
+    export_document,
+)
 from .table_store import DataTable, DataTableDraft, TableStore
 from .test_data_store import (
     BinRange,
@@ -437,6 +442,83 @@ async def list_formats(
     protocol: str | None = None, formats: FormatStore = Depends(get_format_store),
 ) -> list[MessageFormat]:
     return formats.list(protocol)
+
+
+def _format_download(doc: dict, filename: str) -> Response:
+    return Response(
+        content=json.dumps(doc, indent=2, ensure_ascii=False) + "\n",
+        media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+def _format_filename(fmt: MessageFormat) -> str:
+    """``<name>-<version>.json``; the id when the name has no ASCII letter or
+    digit to build a file name from."""
+    label = f"{fmt.name}-{fmt.version}" if fmt.version else fmt.name
+    stem = _FILENAME_SAFE_RE.sub("_", label).strip("._-")
+    if not re.search(r"[A-Za-z0-9]", stem):
+        stem = _FILENAME_SAFE_RE.sub("_", fmt.id).strip("._-") or "message-format"
+    return f"{stem}.json"
+
+
+# Declared before ``/formats/{fid}``: the path would otherwise read as fid="export".
+@router.get("/formats/export", operation_id="exportFormats")
+async def export_formats(formats: FormatStore = Depends(get_format_store)) -> Response:
+    """Download every custom format as one JSON file (built-ins ship with the
+    product and are left out). See ``export_format`` for the file shape."""
+    return _format_download(export_document(formats.custom()), "message-formats.json")
+
+
+@router.get("/formats/{fid}/export", operation_id="exportFormat")
+async def export_format(fid: str, formats: FormatStore = Depends(get_format_store)) -> Response:
+    """Download one custom format as a JSON file ``POST /formats/import`` reads:
+    ``{"kind": "payprobe.message-formats", "version": 1, "formats": [...],
+    "keys_omitted": [...]}``. An entry keeps the format's id. A secret-named
+    value held as clear text (``mac.key`` as hex) is left out and its format id
+    listed in ``keys_omitted``; a ``${key.NAME}`` reference is kept."""
+    fmt = formats.get(fid)
+    if fmt is None:
+        raise HTTPException(404, f"no message format '{fid}'")
+    if fmt.builtin:
+        raise HTTPException(
+            400, "built-in formats ship with the product: clone it and export the clone")
+    return _format_download(export_document([fmt]), _format_filename(fmt))
+
+
+@router.post("/formats/import", operation_id="importFormats")
+async def import_formats(
+    request: Request,
+    on_conflict: Literal["fail", "replace", "skip"] = "fail",
+    formats: FormatStore = Depends(get_format_store),
+) -> dict:
+    """Create formats from an export file (raw JSON body), all or nothing.
+
+    Accepts the files of the two export endpoints and one bare format object.
+    An entry keeps its ``id`` so references to the format stay valid. An id
+    that already exists is a 409 listing the conflicts unless ``on_conflict``
+    is ``replace`` (overwrite) or ``skip`` (keep the stored one). A built-in id
+    is never written. Returns the ids ``created``, ``replaced`` and
+    ``skipped``, and ``keys_missing``: written formats that came without their
+    key material (the file's ``keys_omitted``, or a ``mac`` block with no key).
+    """
+    raw = (await request.body()).decode("utf-8", errors="replace")
+    if not raw.strip():
+        raise HTTPException(status_code=422, detail="request body is empty")
+    try:
+        document = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=422, detail=f"body is not valid JSON: {exc}")
+    try:
+        return formats.import_document(document, on_conflict)
+    except FormatImportError as exc:
+        raise HTTPException(status_code=422, detail=f"invalid message format file: {exc}")
+    except FormatImportConflict as exc:
+        raise HTTPException(status_code=409, detail={
+            "message": f"{len(exc.conflicts)} of {exc.total} formats already exist",
+            "conflicts": exc.conflicts,
+            "total": exc.total,
+        })
 
 
 @router.get("/formats/{fid}", response_model=MessageFormat, operation_id="getFormat")

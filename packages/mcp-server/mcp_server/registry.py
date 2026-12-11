@@ -196,6 +196,8 @@ TOOL_GROUPS: list[tuple[str, list[tuple[str, str, dict]]]] = [
         ("update_format", "Update message format", UPSERT),
         ("clone_format", "Clone message format", CREATE),
         ("delete_format", "Delete message format", DELETE),
+        ("export_formats", "Export message formats", READ),
+        ("import_formats", "Import message formats", UPSERT),
     ]),
     ("Test data", [
         ("list_card_pools", "List card pools", READ),

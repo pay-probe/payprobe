@@ -5,12 +5,59 @@
         >Versioned ISO 8583 / ISO 20022 specs · per integration</span
       >
     </div>
+    <button
+      class="btn"
+      (click)="pickImportFile()"
+      [disabled]="importing()"
+      title="Create formats from an export file. Formats keep their ids, so connections, simulators and steps that use them stay valid."
+    >
+      {{ importing() ? "Importing…" : "Import" }}
+    </button>
+    <input
+      #importInput
+      type="file"
+      accept=".json,application/json"
+      hidden
+      (change)="onImportFile($event)"
+    />
+    <button
+      class="btn"
+      (click)="exportAll()"
+      [disabled]="!customCount()"
+      [title]="
+        customCount()
+          ? 'Download every custom format as one JSON file. Built-ins ship with the product and are left out.'
+          : 'No custom formats to export. Clone a built-in or create a format first.'
+      "
+    >
+      Export all
+      @if (customCount()) {
+        <span class="muted">{{ customCount() }}</span>
+      }
+    </button>
     <button class="btn" (click)="newFormat('iso8583')">+ ISO 8583</button>
     <button class="btn" (click)="newFormat('iso20022')">+ ISO 20022</button>
   </pp-page-header>
 
   @if (error(); as e) {
     <div class="banner banner--error">{{ e }}</div>
+  }
+  @if (notice(); as n) {
+    <div
+      class="banner"
+      [class.banner--ok]="n.kind === 'ok'"
+      [class.banner--warn]="n.kind === 'warn'"
+      role="status"
+    >
+      <span>{{ n.text }}</span>
+      <button
+        class="banner__close"
+        (click)="notice.set(null)"
+        aria-label="Dismiss"
+      >
+        ✕
+      </button>
+    </div>
   }
 
   <div class="mf__body">
@@ -65,6 +112,20 @@
             <span class="editor__dirty">● unsaved</span>
           }
           <button class="btn" (click)="clone(d)">Clone</button>
+          @if (!d.isNew && !d.builtin) {
+            <button
+              class="btn"
+              (click)="exportOne(d)"
+              [disabled]="dirty()"
+              [title]="
+                dirty()
+                  ? 'Save first: the file holds the saved version.'
+                  : 'Download this format as a JSON file to import on another installation.'
+              "
+            >
+              Export
+            </button>
+          }
           @if (!d.isNew && !d.builtin) {
             <button class="btn btn--danger" (click)="remove(d)">Delete</button>
           }
@@ -281,6 +342,9 @@
           <p class="muted">
             Pick a format to view it, or create one per integration / dialect.
             Built-ins are read-only — clone to customise.
+            <strong>Export</strong> writes a custom format to a JSON file and
+            <strong>Import</strong> creates it on another installation under the
+            same id.
           </p>
         </div>
       }
