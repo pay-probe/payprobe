@@ -458,7 +458,8 @@ export class ConstructorComponent implements OnInit {
 
   onConfigResizeKey(event: KeyboardEvent): void {
     const step = event.shiftKey ? 80 : 20;
-    if (event.key === "ArrowLeft") this.setConfigWidth(this.configWidth() + step);
+    if (event.key === "ArrowLeft")
+      this.setConfigWidth(this.configWidth() + step);
     else if (event.key === "ArrowRight")
       this.setConfigWidth(this.configWidth() - step);
     else if (event.key === "Home") this.setConfigWidth(CONFIG_WIDTH_DEFAULT);
