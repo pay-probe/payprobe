@@ -361,9 +361,9 @@ export class RunApiService {
   }
   saveCaptureAsScenario(
     id: string,
-    body: { name: string; project_id?: string },
-  ): Observable<{ scenario_id: string; name: string; steps: number }> {
-    return this.http.post<{ scenario_id: string; name: string; steps: number }>(
+    body: { name: string; project_id?: string } & ReplayOptions,
+  ): Observable<ReplaySaveResult> {
+    return this.http.post<ReplaySaveResult>(
       `${this.base}/simulators/${id}/capture/save-as-scenario`,
       body,
     );
@@ -706,6 +706,32 @@ export interface CaptureRow {
 }
 
 /** GET /simulators/{id}/capture — recorded proxy traffic. */
+/** How captured ISO 8583 traffic becomes a runnable baseline (ADR-0018). */
+export interface ReplayOptions {
+  /** Test-data card pool the replayed card fields (DE 2, 14, 35) draw from. */
+  card_pool?: string | null;
+  /** false keeps the captured request values instead of fresh STAN/RRN/times. */
+  tokenize?: boolean;
+  /** false checks only the response code instead of every recorded field. */
+  baseline?: boolean;
+  /** Response DEs not compared by value; omitted means the server default. */
+  ignore_fields?: string[] | null;
+}
+
+/** What a save-as-scenario built (ADR-0018 Decision 7). */
+export interface ReplaySaveResult {
+  scenario_id: string;
+  name: string;
+  steps: number;
+  unanswered: number;
+  unmatched_responses: number;
+  host_initiated: number;
+  undecoded: number;
+  tokenized: string[];
+  dropped: string[];
+  warnings: string[];
+}
+
 export interface CaptureSnapshot {
   id: string;
   label: string;

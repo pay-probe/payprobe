@@ -709,6 +709,11 @@ _PARITY_CASES = [
     ("clear_proxy_capture", ("px",), {}, "DELETE", f"{_RUN}/simulators/px/capture", None),
     ("save_proxy_capture_as_scenario", ("px", "Captured"), {}, "POST",
      f"{_RUN}/simulators/px/capture/save-as-scenario", {"name": "Captured"}),
+    ("save_proxy_capture_as_scenario", ("px", "Captured"),
+     {"card_pool": "test-cards", "baseline": False, "ignore_fields": ["38"]}, "POST",
+     f"{_RUN}/simulators/px/capture/save-as-scenario",
+     {"name": "Captured", "card_pool": "test-cards", "baseline": False,
+      "ignore_fields": ["38"]}),
     # NATS
     ("save_nats_server", ("c1", ["nats://h:4222"]), {}, "PUT", f"{_SC}/nats-servers/c1",
      {"name": "c1", "description": "", "servers": ["nats://h:4222"], "monitoring": []}),

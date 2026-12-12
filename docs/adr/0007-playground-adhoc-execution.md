@@ -2,7 +2,7 @@
 
 **Status:** Accepted — backend implemented (phases 1–3, 2026-07-16); portal
 page written 2026-07-16 but UNVERIFIED — needs a host `npm run build` +
-click-through (the sandbox cannot build the portal)
+click-through (the sandbox cannot build the portal); save-as-scenario builds ISO 8583 steps through the ADR-0018 replay builder since 2026-12-12
 **Date:** 2026-07-15
 **Deciders:** PayProbe maintainers (David + reviewers)
 

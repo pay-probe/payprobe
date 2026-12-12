@@ -25,23 +25,59 @@ import time
 from collections import deque
 from typing import Any
 
-#: ISO 8583 DEs masked entirely (track data, expiry, PIN block, CVV-ish).
-_FULL_MASK_DE = {"14", "35", "45", "52", "53"}
+from payprobe_common.iso8583.tlv import build_tlv, parse_tlv
+
+#: ISO 8583 DEs masked entirely: expiry (14), extended PAN (34), tracks
+#: (35, 36, 45), PIN block (52), security control (53). ADR-0018 added 34, 36.
+_FULL_MASK_DE = {"14", "34", "35", "36", "45", "52", "53"}
 #: DE2 (PAN) gets BIN+last4 masking rather than a full wipe.
 _PAN_DE = "2"
+#: DE 55 (EMV ICC data) keeps its terminal/cryptogram tags but loses the
+#: cardholder tags (ADR-0018): PAN, track 1/2 equivalents, expiry, name.
+_EMV_DE = "55"
+_EMV_CARD_TAGS = frozenset({"5A", "56", "57", "5F20", "5F24", "9F1F", "9F20", "9F6B"})
 
 
 def mask_pan(pan: str) -> str:
     """Mask a PAN to ``BIN(6) + middle '*' + last4``. Short values are fully
-    masked (nothing safe to reveal)."""
+    masked (nothing safe to reveal). Idempotent: a masked PAN stays as it is."""
     s = str(pan or "")
     if len(s) <= 10:
         return "*" * len(s)
     return s[:6] + ("*" * (len(s) - 10)) + s[-4:]
 
 
+def redact_emv(value: Any) -> Any:
+    """DE 55 without the cardholder tags (``_EMV_CARD_TAGS``), still a valid
+    BER-TLV hex string. A value that is not hex, or that does not parse back to
+    exactly the bytes it came from, is masked whole: a partial parse must never
+    let card data through. Idempotent."""
+    text = "".join(str(value or "").split()).upper()
+    if not text:
+        return value
+    try:
+        nodes = parse_tlv(text)
+        if build_tlv(nodes) != text:
+            return "*" * len(str(value))
+    except (ValueError, IndexError, KeyError):
+        return "*" * len(str(value))
+
+    def keep(items: list[dict]) -> list[dict]:
+        out = []
+        for node in items:
+            if node["tag"] in _EMV_CARD_TAGS:
+                continue
+            if "children" in node:
+                node = {**node, "children": keep(node["children"])}
+            out.append(node)
+        return out
+
+    return build_tlv(keep(nodes))
+
+
 def redact_values(values: dict[str, Any]) -> dict[str, Any]:
-    """Return a copy of an ISO 8583 DE map with sensitive elements masked."""
+    """Return a copy of an ISO 8583 DE map with sensitive elements masked.
+    Idempotent, so a builder may apply it again to rows already redacted."""
     out: dict[str, Any] = {}
     for de, val in (values or {}).items():
         key = str(de)
@@ -49,6 +85,8 @@ def redact_values(values: dict[str, Any]) -> dict[str, Any]:
             out[key] = mask_pan(str(val))
         elif key in _FULL_MASK_DE:
             out[key] = "*" * len(str(val))
+        elif key == _EMV_DE:
+            out[key] = redact_emv(val)
         else:
             out[key] = val
     return out
@@ -143,10 +181,19 @@ class CaptureBuffer:
     def __len__(self) -> int:
         return len(self._rows)
 
-    def add(self, direction: str, parsed: dict, raw: bytes | None = None) -> None:
+    def add(
+        self,
+        direction: str,
+        parsed: dict,
+        raw: bytes | None = None,
+        *,
+        conn: int | None = None,
+    ) -> None:
         """Record one relayed frame. ``parsed`` is the proxy's decoded view
         (``{mti, de, ...}`` or ``{undecoded: True}``); ``raw`` is the on-wire
-        application body, stored (hex) only when ``store_raw``."""
+        application body, stored (hex) only when ``store_raw``. ``conn`` is the
+        proxy's serial for the client connection the frame travelled on; replay
+        pairs requests and responses within one connection (ADR-0018)."""
         if not self.enabled:
             return
         # Evaluate logging rules on the ORIGINAL (unredacted) decoded view.
@@ -162,6 +209,8 @@ class CaptureBuffer:
             "ts": round(time.time(), 3),
             "direction": direction,
         }
+        if conn is not None:
+            row["conn"] = conn
         if parsed.get("undecoded"):
             row["undecoded"] = True
         else:
@@ -189,45 +238,70 @@ class CaptureBuffer:
         self.skipped = 0
 
 
-def build_scenario_draft(rows: list[dict], name: str, *, target: str = "tcp_iso8583") -> dict:
-    """Turn captured rows into a ScenarioDraft-shaped dict.
+def build_scenario_draft(
+    rows: list[dict],
+    name: str,
+    *,
+    target: str = "tcp_iso8583",
+    card_pool: str | None = None,
+    tokenize: bool = True,
+    baseline: bool = True,
+    ignore_fields: list[str] | None = None,
+) -> dict:
+    """Turn captured rows into a ScenarioDraft-shaped dict (ADR-0018).
 
-    Pairs each client→upstream request (``c2u``) with the next upstream→client
-    response (``u2c``): the request becomes a ``send_message`` step (replaying its
-    MTI + DE values), the response becomes a ``response_code`` assertion. Sensitive
-    fields are already masked in the rows, so the draft is a template — replace
-    masked card data (or wire a test-data pool) before running against a real host.
+    Each request is paired with its own response (same connection, DE 11 / DE 41,
+    response class; :func:`.replay.pair_exchanges`) and becomes a
+    ``send_message`` step. By default the request is tokenized so it runs again
+    (card fields from ``card_pool``, fresh STAN / RRN / times, PIN block and MAC
+    dropped) and the recorded response becomes the step's baseline assertions.
+    Rows are redacted again whatever the capture's ``redact`` setting.
+
+    The draft carries ``_report``: ``{steps, unanswered, unmatched_responses,
+    undecoded, tokenized, dropped, warnings}``. Callers pop it before storing.
     """
+    from .replay import DraftReport, build_step, normalize_ignore, pair_exchanges
+
+    pairs, stats = pair_exchanges(rows)
+    ignore = normalize_ignore(ignore_fields)
+    report = DraftReport()
     steps: list[dict] = []
-    pending: dict | None = None
-    for row in rows:
-        if row.get("undecoded"):
-            continue
-        if row.get("direction") == "c2u":
-            pending = row
-        elif row.get("direction") == "u2c" and pending is not None:
-            sid = f"step_{len(steps) + 1:03d}"
-            assertions: list[dict] = []
-            rc = (row.get("values") or {}).get("39")
-            if rc is not None:
-                assertions.append({"field": "response_code", "operator": "eq", "expected": rc})
-            steps.append(
-                {
-                    "id": sid,
-                    "target": target,
-                    "action": "send_message",
-                    "payload": {"mti": pending.get("mti"), "values": pending.get("values", {})},
-                    "assertions": assertions,
-                }
-            )
-            pending = None
+    for req, resp in pairs:
+        step, facts = build_step(
+            f"step_{len(steps) + 1:03d}",
+            target,
+            req,
+            resp,
+            tokenize=tokenize,
+            baseline=baseline,
+            ignore=ignore,
+        )
+        report.add(facts)
+        steps.append(step)
+    summary = {"steps": len(steps), **stats, **report.as_dict(card_pool)}
     return {
         "name": name,
-        "description": (
-            "Built from captured proxy traffic. Sensitive fields are masked — "
-            "replace card data (or attach a test-data pool) before running "
-            "against a real host."
-        ),
-        "tags": ["captured", "proxy"],
+        "description": draft_description("captured proxy traffic", summary, card_pool),
+        "tags": ["captured", "proxy", "replay"],
+        "card_pool": card_pool or "",
         "steps": steps,
+        "_report": summary,
     }
+
+
+def draft_description(source: str, summary: dict, card_pool: str | None) -> str:
+    """The scenario description: where it came from and what the build did, so
+    a reader of the scenario knows it is a replay (ADR-0018 Decision 7)."""
+    parts = [f"Built from {source} (ADR-0018). Card data is masked in what was stored."]
+    if summary.get("tokenized"):
+        parts.append("Generated per run: DE " + ", ".join(summary["tokenized"]) + ".")
+    if summary.get("dropped"):
+        parts.append("Dropped: DE " + ", ".join(summary["dropped"]) + ".")
+    if card_pool:
+        parts.append(f"Card pool: {card_pool}.")
+    if summary.get("unanswered"):
+        parts.append(
+            f"{summary['unanswered']} captured request(s) had no response and were skipped."
+        )
+    parts.extend(summary.get("warnings") or [])
+    return " ".join(parts)

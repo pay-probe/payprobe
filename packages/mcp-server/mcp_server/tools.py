@@ -529,13 +529,41 @@ def clear_proxy_capture(sid: str) -> dict:
 
 
 def save_proxy_capture_as_scenario(sid: str, name: str,
-                                   project_id: str | None = None) -> dict:
-    """Turn a proxy's recorded request/response pairs into a stored scenario.
-    Returns ``{scenario_id, name, ...}``; 400 when nothing was captured."""
+                                   project_id: str | None = None,
+                                   card_pool: str | None = None,
+                                   tokenize: bool = True,
+                                   baseline: bool = True,
+                                   ignore_fields: list[str] | None = None) -> dict:
+    """Turn a proxy's recorded request/response pairs into a stored scenario
+    that runs again and checks every recorded response field (ADR-0018).
+
+    ``card_pool`` names the test-data card pool the replayed card fields draw
+    from. ``tokenize=False`` keeps the captured (masked) request values instead
+    of fresh STAN / RRN / times and pool card data. ``baseline=False`` checks
+    only the response code. ``ignore_fields`` lists response DEs not compared by
+    value (default 7, 12, 13, 15, 37, 38, 54, 55, 64, 128).
+    Returns ``{scenario_id, name, steps, unanswered, tokenized, dropped,
+    warnings, ...}``; 400 when nothing was captured."""
     body: dict = {"name": name}
     if project_id:
         body["project_id"] = project_id
+    body.update(_replay_options(card_pool, tokenize, baseline, ignore_fields))
     return _request("POST", f"{RUN_API}/simulators/{sid}/capture/save-as-scenario", body)
+
+
+def _replay_options(card_pool: str | None, tokenize: bool, baseline: bool,
+                    ignore_fields: list[str] | None) -> dict:
+    """The ADR-0018 save options that differ from the server defaults."""
+    out: dict = {}
+    if card_pool:
+        out["card_pool"] = card_pool
+    if not tokenize:
+        out["tokenize"] = False
+    if not baseline:
+        out["baseline"] = False
+    if ignore_fields is not None:
+        out["ignore_fields"] = ignore_fields
+    return out
 
 
 # -- payShield 10K HSM simulator ----------------------------------------------
@@ -1778,14 +1806,21 @@ def refire_playground_entry(seq: int) -> dict:
 
 
 def save_playground_as_scenario(name: str, seqs: list[int] | None = None,
-                                project_id: str | None = None) -> dict:
+                                project_id: str | None = None,
+                                card_pool: str | None = None,
+                                tokenize: bool = True,
+                                baseline: bool = True,
+                                ignore_fields: list[str] | None = None) -> dict:
     """Turn playground history entries (``seqs``, default all, oldest first)
-    into a stored scenario."""
+    into a stored scenario. ISO 8583 entries are built like a proxy capture
+    (ADR-0018): the options mean what they mean on
+    ``save_proxy_capture_as_scenario``."""
     body: dict = {"name": name}
     if seqs is not None:
         body["seqs"] = seqs
     if project_id:
         body["project_id"] = project_id
+    body.update(_replay_options(card_pool, tokenize, baseline, ignore_fields))
     return _request("POST", f"{RUN_API}/playground/save-as-scenario", body)
 
 

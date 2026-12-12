@@ -138,6 +138,10 @@ export interface PlaygroundSaveResult {
   scenario_id: string;
   name: string;
   steps: number;
+  /** ADR-0018 save report: DEs generated per run, dropped, and warnings. */
+  tokenized?: string[];
+  dropped?: string[];
+  warnings?: string[];
 }
 
 /** Typed client for the orchestrator's Playground surface (ADR-0007). */
@@ -188,6 +192,8 @@ export class PlaygroundApiService {
     name: string;
     seqs?: number[];
     project_id?: string | null;
+    /** Card pool the replayed card fields draw from (ADR-0018). */
+    card_pool?: string | null;
   }): Observable<PlaygroundSaveResult> {
     return this.http.post<PlaygroundSaveResult>(
       `${this.base}/playground/save-as-scenario`,

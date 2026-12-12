@@ -1,6 +1,6 @@
 # ADR-0002: Transparent TCP proxy / tap (forwarding mode for TcpResponder)
 
-**Status:** Implemented (stages 1–2; TLS deferred) — status verified 2026-07-07
+**Status:** Implemented (stages 1–2; TLS deferred) — status verified 2026-07-07; save-as-scenario superseded by ADR-0018 (2026-12-12: pairing per connection, runnable requests, field-level baseline)
 **Date:** 2026-06-26
 **Deciders:** PayProbe maintainers (David + reviewers)
 
