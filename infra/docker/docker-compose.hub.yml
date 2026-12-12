@@ -145,6 +145,9 @@ services:
       ASSIST_LLM_KEY: ${ASSIST_LLM_API_KEY:-}
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-dev-insecure-change-me}
       PAYPROBE_ENV: ${PAYPROBE_ENV:-dev}
+      # SecretBox: encrypts secret-named fields of this service's registries at rest
+      # (one key for every service; unset = plaintext). See .env.example.
+      PAYPROBE_SECRET_KEY: ${PAYPROBE_SECRET_KEY:-}
     volumes:
       # First-start registry seeding (read-only repo files).
       - ../../examples/scenarios:/seed:ro
@@ -176,6 +179,9 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:8080,http://localhost:4200}
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-dev-insecure-change-me}
       PAYPROBE_ENV: ${PAYPROBE_ENV:-dev}
+      # SecretBox: encrypts secret-named fields of this service's registries at rest
+      # (one key for every service; unset = plaintext). See .env.example.
+      PAYPROBE_SECRET_KEY: ${PAYPROBE_SECRET_KEY:-}
       PAYPROBE_CODE_SANDBOX: ${PAYPROBE_CODE_SANDBOX:-auto}
       PAYPROBE_WORKER_PROVISIONER: ${PAYPROBE_WORKER_PROVISIONER:-docker}
       # Pull the published worker for dynamically-provisioned load workers.

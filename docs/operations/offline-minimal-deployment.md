@@ -73,7 +73,7 @@ Env file keys (all required unless a default is shown):
 | `CORS_ORIGINS` | `https://<host>:<port>` of the portal |
 | `AUTH_JWT_SECRET` | long random secret shared by the services |
 | `AUTH_ADMIN_USER` / `AUTH_ADMIN_PASSWORD` | bootstrap administrator (first start only) |
-| `PAYPROBE_SECRET_KEY` | encrypts connection secrets at rest |
+| `PAYPROBE_SECRET_KEY` | required here: one Fernet key that encrypts secret-named fields at rest in scenario-service (connections, variables, keys) and the orchestrator (simulators, sign-offs). Back it up with `PAYPROBE_DATA`: another key cannot read what this one wrote |
 | `PAYPROBE_ENV` | `prod` (default here): fail-closed auth and durable stores |
 | `MCP_BIND`, `MCP_PORT`, `MCP_ALLOWED_HOSTS` | MCP server bind address (default `127.0.0.1`), host port (8200) and extra `Host` values for the SDK's DNS-rebinding guard |
 

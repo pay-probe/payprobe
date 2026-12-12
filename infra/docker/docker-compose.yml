@@ -177,6 +177,9 @@ services:
       # Verify JWTs minted by auth-service (shared secret).
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-dev-insecure-change-me}
       PAYPROBE_ENV: ${PAYPROBE_ENV:-dev}
+      # SecretBox: encrypts secret-named fields of this service's registries at rest
+      # (one key for every service; unset = plaintext). See .env.example.
+      PAYPROBE_SECRET_KEY: ${PAYPROBE_SECRET_KEY:-}
     volumes:
       - ../../examples/scenarios:/seed:ro
       # First-start registry seeding: environments (selectors) + connections
@@ -227,6 +230,9 @@ services:
       # PAYPROBE_ENV=dev keeps the gate open for local work.
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-dev-insecure-change-me}
       PAYPROBE_ENV: ${PAYPROBE_ENV:-dev}
+      # SecretBox: encrypts secret-named fields of this service's registries at rest
+      # (one key for every service; unset = plaintext). See .env.example.
+      PAYPROBE_SECRET_KEY: ${PAYPROBE_SECRET_KEY:-}
       # Code-node sandbox: auto (isolate network when the kernel allows),
       # strict (require it — recommended for untrusted authors), or off.
       PAYPROBE_CODE_SANDBOX: ${PAYPROBE_CODE_SANDBOX:-auto}
