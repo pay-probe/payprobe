@@ -2547,6 +2547,15 @@ def log_scheduler_error(sched: dict, exc: Exception) -> None:
 
 
 @app.on_event("startup")
+async def _require_secret_key() -> None:
+    # Outside dev, refuse to store simulator keys and sign-offs in plaintext
+    # (ADR-0019). The stores loaded at import; with no key they wrote nothing.
+    from payprobe_common.crypto import require_secret_key
+
+    require_secret_key("orchestrator")
+
+
+@app.on_event("startup")
 async def _start_scheduler() -> None:
     if os.environ.get("DISABLE_SCHEDULER") != "1":
         asyncio.create_task(_scheduler_loop())

@@ -26,7 +26,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from payprobe_common.crypto import default_box, mask_doc, merge_masked
+from payprobe_common.crypto import default_box, mask_doc, merge_masked, reencrypt_on_load
 
 
 def _now_iso() -> str:
@@ -64,6 +64,8 @@ class SimulatorStore:
                 self._items = {k: default_box.decrypt_doc(v) for k, v in raw.items()}
             except (json.JSONDecodeError, OSError):
                 self._items = {}
+                return
+            reencrypt_on_load(default_box, raw, self._save, "saved simulators")
 
     def _save(self) -> None:
         if not self._path:

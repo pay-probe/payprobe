@@ -38,11 +38,13 @@ cp .env.example .env      # then edit
 
 All values have working defaults, so an empty `.env` still works. For anything
 beyond local use, change at least `POSTGRES_PASSWORD` and `AUTH_JWT_SECRET`, and
-set `PAYPROBE_SECRET_KEY`. Without it, connection passwords, keys and the other
-secret-named fields sit on the volumes as plaintext (the Secrets page shows
-"Not encrypted at rest"; it reports scenario-service only). The key goes to scenario-service,
-orchestrator and agent-hub; `.env.example` has the commands that generate one
-and what happens when it changes.
+set `PAYPROBE_SECRET_KEY`. With `PAYPROBE_ENV` other than `dev`, `development`,
+`test` or `local`, scenario-service, orchestrator and agent-hub refuse to start
+without it (ADR-0019). In dev without it, connection passwords, keys and the
+other secret-named fields sit on the volumes as plaintext (the Secrets page
+shows "Not encrypted at rest"; it reports scenario-service only). The first
+start with a key encrypts what was stored before it. `.env.example` has the
+commands that generate one and what happens when it changes.
 
 Pick images with `PAYPROBE_NS` / `PAYPROBE_TAG` (default `datikos` / `latest`):
 

@@ -29,7 +29,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from .crypto import SecretBox, default_box
+from .crypto import SecretBox, default_box, reencrypt_on_load
 
 
 def slug(text: str) -> str:
@@ -73,6 +73,7 @@ class EnvironmentStore:
             except (json.JSONDecodeError, OSError):
                 raw = {}
             self._envs = {n: self._box.decrypt_doc(doc) for n, doc in raw.items()}
+            reencrypt_on_load(self._box, raw, self._save, "environments")
 
     def _save(self) -> None:
         if not self._path:

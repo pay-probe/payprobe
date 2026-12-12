@@ -12,6 +12,10 @@ The other three scopes live here, in a single JSON document (``VARIABLES_FILE``;
     {"global": {NAME: VALUE},
      "project": {project_id: {NAME: VALUE}},
      "set": {set_id: {NAME: VALUE}}}
+
+The value of every name listed in ``secret_names`` for its scope is encrypted
+with the shared SecretBox when written (``enc:v1:``) and decrypted on load
+(ADR-0019); a secret value is stored, and read back, as a string.
 """
 from __future__ import annotations
 
@@ -20,7 +24,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from .crypto import fingerprint
+from .crypto import SecretBox, default_box, fingerprint, reencrypt_on_load
 
 
 def merge_variables(
@@ -40,7 +44,8 @@ def merge_variables(
 
 
 class VariableStore:
-    def __init__(self, path: str | None = None) -> None:
+    def __init__(self, path: str | None = None, secret_box: SecretBox | None = None) -> None:
+        self._box = secret_box or default_box
         self._lock = threading.Lock()
         self._path: Path | None = (
             Path(path) if path and path not in (":memory:", "") else None
@@ -69,15 +74,48 @@ class VariableStore:
                     },
                 }
             except (json.JSONDecodeError, OSError):
-                pass
+                return
+            plain = {"secrets": [{"secret": str(v)} for v in self._secret_values_in(self._doc)]}
+            self._decrypt_secrets()
+            reencrypt_on_load(self._box, plain, self._save, "variables")
 
     def _save(self) -> None:
         if not self._path:
             return
         self._path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self._path.with_suffix(self._path.suffix + ".tmp")
-        tmp.write_text(json.dumps(self._doc, indent=2))
+        tmp.write_text(json.dumps(self._encrypted_copy(), indent=2))
         tmp.replace(self._path)
+
+    def _secret_cells(self, doc: dict):
+        """``(values_dict, name)`` for every secret-marked variable in ``doc``."""
+        sn = doc["secret_names"]
+        for name in sn.get("global") or []:
+            if name in doc["global"]:
+                yield doc["global"], name
+        for scope in ("project", "set"):
+            for scope_id, names in (sn.get(scope) or {}).items():
+                vals = doc[scope].get(scope_id) or {}
+                for name in names or []:
+                    if name in vals:
+                        yield vals, name
+
+    def _secret_values_in(self, doc: dict) -> list:
+        return [vals[name] for vals, name in self._secret_cells(doc)
+                if vals[name] not in (None, "")]
+
+    def _encrypted_copy(self) -> dict:
+        """The document as written to disk: secret values encrypted."""
+        out = json.loads(json.dumps(self._doc))
+        for vals, name in self._secret_cells(out):
+            if vals[name] not in (None, ""):
+                vals[name] = self._box.encrypt(str(vals[name]))
+        return out
+
+    def _decrypt_secrets(self) -> None:
+        for vals, name in self._secret_cells(self._doc):
+            if isinstance(vals[name], str):
+                vals[name] = self._box.decrypt(vals[name])
 
     # -- accessors -----------------------------------------------------------
 

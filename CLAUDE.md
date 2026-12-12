@@ -130,7 +130,10 @@ in `docs/adr/`.
    values come from the override matrix — the connection is the shape, the
    matrix is the values.
 8. **Secrets never round-trip in plaintext.** SecretBox encrypts at rest,
-   APIs mask, the vault page never reveals. Don't "fix" masking.
+   APIs mask, the vault page never reveals. Don't "fix" masking. Outside a
+   dev `PAYPROBE_ENV` the services that store secrets refuse to start
+   without `PAYPROBE_SECRET_KEY` (ADR-0019); a new file-backed store that
+   holds secrets calls `reencrypt_on_load` and `require_secret_key` applies.
 9. **Agents get tools only through a scoped toolkit** (ADR-0010). A heartbeat
    holds no service client, base URL or token of its own: it calls
    `payprobe_common.agent_toolkit.scoped_dispatch` behind a `ToolScope` built
@@ -187,7 +190,7 @@ in `docs/adr/`.
 
 - `docs/ATLAS.md` — architecture with reasoning + roadmap (the companion to
   this file).
-- `docs/adr/` — eighteen ADRs; 0001 (fleet), 0004 (networks) and 0006 (NATS)
+- `docs/adr/` — nineteen ADRs; 0001 (fleet), 0004 (networks) and 0006 (NATS)
   are fully implemented, 0002 (proxy tap/intercept/stub) through stage 2 with
   only TLS deferred (now specced as 0008, proposed), 0005 (insight service)
   built as advise-only, 0007 (playground) backend built, portal page written
@@ -233,8 +236,10 @@ in `docs/adr/`.
   saves pair each response with its request per connection, tokenize the
   request so it runs again, and turn the recorded response into field-level
   assertions; masking adds DE 34 / 36 and the DE 55 card tags) **Accepted**
-  2026-12-12, phases 0 to 6 built the same day, host click-through owed;
-  statuses in the files are kept truthful.
+  2026-12-12, phases 0 to 6 built the same day, host click-through owed,
+  0019 (`PAYPROBE_SECRET_KEY` required outside a dev `PAYPROBE_ENV`,
+  file-backed stores encrypt old plaintext on load, secret variables
+  encrypted) **Accepted** 2026-12-12; statuses in the files are kept truthful.
 - `.claude/skills/payprobe-run-and-operate`, `payprobe-config-and-flags` and
   `payprobe-agents` — operator-grade API/env-flag/agent reference, kept current.
 - `docs/history/` — finished build specs, plans and working notes (accurate at

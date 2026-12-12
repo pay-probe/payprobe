@@ -137,6 +137,12 @@ class SecretBox:
         """Deep-copy ``doc`` decrypting any ``enc:v1:`` values (key-agnostic)."""
         return self._walk(doc, encrypt=False)
 
+    def needs_encryption(self, doc: Any) -> bool:
+        """True when the box has a key and ``doc`` (as read from disk) still
+        holds a secret-named value in plaintext: a store then writes itself
+        back once so the key covers what was stored before it (ADR-0019)."""
+        return self.enabled and self.encrypt_doc(doc) != doc
+
     def _walk(
         self, node: Any, *, encrypt: bool, secret_ctx: bool = False, parent: str | None = None
     ) -> Any:
@@ -207,3 +213,44 @@ def merge_masked(incoming: Any, stored: Any) -> Any:
 
 # Process-wide default box from the environment.
 default_box = SecretBox()
+
+def reencrypt_on_load(box: Any, on_disk: Any, save: Any, store: str) -> bool:
+    """Write a store back once when its file still holds plaintext secrets and
+    the box now has a key (ADR-0019): setting the key encrypts what was stored
+    before it at the next start, not at the next edit. ``on_disk`` is the
+    document as read from the file; ``save`` rewrites the file (it encrypts).
+    Returns whether it rewrote. A box without ``needs_encryption`` (a test
+    passthrough) never rewrites."""
+    check = getattr(box, "needs_encryption", None)
+    if check is None or not check(on_disk):
+        return False
+    save()
+    import logging
+
+    logging.getLogger("payprobe.secrets").info(
+        "%s: encrypted secrets that were stored as plaintext before PAYPROBE_SECRET_KEY was set",
+        store,
+    )
+    return True
+
+
+#: ``PAYPROBE_ENV`` values that count as development: the auth gates and the
+#: secret-key requirement relax only for these. Unset is NOT dev.
+DEV_ENVS = frozenset({"dev", "development", "test", "local"})
+
+
+def require_secret_key(service: str, box: SecretBox | None = None) -> None:
+    """Refuse to start without ``PAYPROBE_SECRET_KEY`` outside dev (ADR-0019).
+
+    Called once at startup by every service that writes secrets at rest. In a
+    dev ``PAYPROBE_ENV`` a missing key only means plaintext files; anywhere else
+    it raises, so a production deployment cannot store credentials in clear."""
+    env = os.environ.get("PAYPROBE_ENV", "").strip().lower()
+    if env in DEV_ENVS or (box or default_box).enabled:
+        return
+    raise RuntimeError(
+        f"{service}: PAYPROBE_SECRET_KEY is required when PAYPROBE_ENV="
+        f"{env or '(unset)'}; secrets would be stored as plaintext. Generate one "
+        "with: openssl rand -base64 32 | tr '+/' '-_' (see deploy/.env.example), "
+        "or set PAYPROBE_ENV=dev for local work."
+    )

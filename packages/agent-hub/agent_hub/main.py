@@ -84,6 +84,10 @@ def _quotas(app_: FastAPI) -> Quotas:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Outside dev, refuse to journal secrets in plaintext (ADR-0019).
+    from payprobe_common.crypto import require_secret_key
+
+    require_secret_key("agent-hub")
     # Fails loudly without a Postgres DSN: the registry has no file fallback.
     app.state.store = await RegistryStore.connect()
     app.state.seeded = await seed_builtin(app.state.store) if _seed_enabled() else []
