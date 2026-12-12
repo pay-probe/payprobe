@@ -28,7 +28,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .crypto import SecretBox, default_box, fingerprint, is_secret_key
+from .crypto import SecretBox, default_box, fingerprint, is_secret_key, reencrypt_on_load
 
 try:  # packages/ on the path (dev: PYTHONPATH=packages; container: /app)
     from payprobe_common import link_framing as _lf
@@ -272,6 +272,7 @@ class ConnectionStore:
                 raw = {}
             # decrypt secret fields into plaintext for in-memory/runtime use
             self._connections = {n: self._box.decrypt_doc(doc) for n, doc in raw.items()}
+            reencrypt_on_load(self._box, raw, self._save, "connections")
 
     def _save(self) -> None:
         if not self._path:

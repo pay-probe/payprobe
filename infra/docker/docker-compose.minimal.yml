@@ -69,6 +69,9 @@ services:
       SCENARIO_API_URL: http://scenario-service:8000
       AUTH_API_URL: http://auth-service:8300
       PAYPROBE_CODE_SANDBOX: ${PAYPROBE_CODE_SANDBOX:-auto}
+      # SecretBox for simulator keys and sign-off snapshots at rest: the same key
+      # scenario-service uses.
+      PAYPROBE_SECRET_KEY: ${PAYPROBE_SECRET_KEY:?set PAYPROBE_SECRET_KEY (simulator and sign-off secrets at rest)}
       # No Docker socket, no load-worker fleet: single-node in-process engine.
       PAYPROBE_WORKER_PROVISIONER: none
       # Oracle thick mode for adapters that open Oracle sessions (Instant Client in the image).

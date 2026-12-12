@@ -30,7 +30,7 @@ from typing import Any, Union
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .crypto import SecretBox, default_box
+from .crypto import SecretBox, default_box, reencrypt_on_load
 
 _ALLOWED_KEY_TYPES = {"bdk", "ipek", "pvk", "zmk", "tmk", "generic"}
 
@@ -201,10 +201,17 @@ class TestDataStore:
             return
         for c in self._COLLECTIONS:
             self._data[c] = dict(raw.get(c) or {})
+        # key material is secret whatever its field is called: check it as one
+        plain_keys = {
+            n: {"secret": d.get("value")}
+            for n, d in (raw.get("keys") or {}).items()
+            if isinstance(d, dict) and d.get("value")
+        }
         # decrypt key material into plaintext for in-memory/runtime use
         for name, doc in self._data["keys"].items():
             if "value" in doc:
                 doc["value"] = self._box.decrypt(doc["value"])
+        reencrypt_on_load(self._box, plain_keys, self._save, "test-data keys")
 
     def _save(self) -> None:
         if not self._path:

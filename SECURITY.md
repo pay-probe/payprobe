@@ -72,8 +72,12 @@ If you deploy PayProbe beyond local mock use:
 - set a real `AUTH_JWT_SECRET`, `POSTGRES_PASSWORD`, and admin password —
   never the compose placeholders;
 - set `PAYPROBE_SECRET_KEY` so secret-named fields (connection credentials,
-  variables, keys, NATS auth, the assistant LLM key) are encrypted at rest with
-  `SecretBox` rather than stored as plaintext JSON;
+  variables, keys, NATS auth, the assistant LLM key, simulator keys, sign-off
+  snapshots, agent journals, secret-marked variables) are encrypted at rest
+  with `SecretBox` rather than stored as plaintext JSON. Outside a dev
+  `PAYPROBE_ENV` the services refuse to start without it, and the first start
+  with a key encrypts what was stored before (ADR-0019). Back it up with the
+  data, since another key cannot read what it wrote;
 - keep credentials in the scoped **variables/secrets** mechanism or an external
   secret manager, never in a connection doc or a committed scenario;
 - run the code-step sandbox in `strict` mode (`PAYPROBE_CODE_SANDBOX=strict`)

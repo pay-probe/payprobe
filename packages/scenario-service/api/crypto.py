@@ -15,6 +15,8 @@ try:  # packages/ on the path (dev: PYTHONPATH=packages; container: /app)
         default_box,
         fingerprint,
         is_secret_key,
+        reencrypt_on_load,
+        require_secret_key,
     )
 except ModuleNotFoundError:  # pragma: no cover — running from the package dir
     import sys
@@ -30,4 +32,6 @@ except ModuleNotFoundError:  # pragma: no cover — running from the package dir
         default_box,
         fingerprint,
         is_secret_key,
+        reencrypt_on_load,
+        require_secret_key,
     )

@@ -25,6 +25,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from payprobe_common.crypto import reencrypt_on_load
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -69,6 +71,10 @@ class SignoffStore:
                 self._baselines = dict(data.get("baselines") or {})
             except (json.JSONDecodeError, OSError):
                 self._items, self._baselines = {}, {}
+                return
+            # content_hash covers the decrypted evidence, so rewriting the file
+            # encrypted leaves every sign-off verifiable (ADR-0019)
+            reencrypt_on_load(self._box, data.get("signoffs") or {}, self._save, "sign-offs")
 
     def _save(self) -> None:
         if not self._path:

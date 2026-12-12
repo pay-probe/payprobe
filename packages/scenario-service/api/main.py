@@ -192,6 +192,10 @@ CONN_SEED_DIR = os.environ.get("CONN_SEED_DIR") or str(Path(SEED_DIR).parent / "
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Outside dev, refuse to store secrets in plaintext (ADR-0019).
+    from .crypto import require_secret_key
+
+    require_secret_key("scenario-service")
     store = await create_store(DATABASE_URL)
     app.state.store = store
     app.state.catalog = CatalogStore(CATALOG_FILE)

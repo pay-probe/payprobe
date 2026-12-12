@@ -583,7 +583,11 @@ save-as-scenario pair each response with its own request per connection,
 replace card data with the card pool's and STAN / RRN / times with per-run
 generators, and turn the recorded response into field-level assertions, so
 a new build's run names every field that changed; no new store, the existing
-assertions, `regressions()` and gates carry it). The finished build specs of the major
+assertions, `regressions()` and gates carry it), 0019 secrets at rest required
+outside dev (Accepted 2026-12-12: scenario-service, orchestrator and agent-hub
+refuse to start without `PAYPROBE_SECRET_KEY` unless `PAYPROBE_ENV` is a dev
+value; each file-backed store encrypts plaintext left from before the key on
+its next load; secret-marked variables are encrypted, which they never were). The finished build specs of the major
 subsystems live in `docs/history/`, in the order they landed;
 `docs/history/PROGRESS.md` and `docs/history/project-review.md` capture the
 mid-project hardening pass. The
