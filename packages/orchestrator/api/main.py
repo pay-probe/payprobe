@@ -3384,9 +3384,41 @@ async def cancel_resilience_run(rid: str) -> Response:
 
 # -- proxy capture (ADR-0002 stage 2) -----------------------------------------
 
-class SaveCaptureRequest(BaseModel):
+class ReplayOptions(BaseModel):
+    """How captured ISO 8583 traffic becomes a runnable baseline (ADR-0018)."""
+
+    #: test-data card pool the replayed ``${card.*}`` fields draw from.
+    card_pool: str | None = None
+    #: make the requests runnable again (card fields from the pool, fresh
+    #: STAN / RRN / times, PIN block and MAC dropped); false keeps them as captured.
+    tokenize: bool = True
+    #: compare every recorded response field (MTI, field list, echoes, values);
+    #: false keeps only ``response_code eq``.
+    baseline: bool = True
+    #: response DEs not compared by value; None means the default
+    #: (7, 12, 13, 15, 37, 38, 54, 55, 64, 128).
+    ignore_fields: list[str] | None = None
+
+
+class SaveCaptureRequest(ReplayOptions):
     name: str
     project_id: str | None = None
+
+
+def _replay_result(created: dict, draft: dict, report: dict) -> dict:
+    """The save response of both save-as-scenario endpoints (ADR-0018 #7)."""
+    return {
+        "scenario_id": created.get("id"),
+        "name": draft["name"],
+        "steps": len(draft["steps"]),
+        "unanswered": report.get("unanswered", 0),
+        "unmatched_responses": report.get("unmatched_responses", 0),
+        "host_initiated": report.get("host_initiated", 0),
+        "undecoded": report.get("undecoded", 0),
+        "tokenized": report.get("tokenized", []),
+        "dropped": report.get("dropped", []),
+        "warnings": report.get("warnings", []),
+    }
 
 
 def _proxy_or_404(sid: str):
@@ -3427,7 +3459,14 @@ async def clear_capture(sid: str) -> Response:
 async def save_capture_as_scenario(sid: str, req: SaveCaptureRequest) -> dict:
     """Turn a captured session into a scenario stored in scenario-service."""
     r = _proxy_or_404(sid)
-    draft = r.capture_scenario_draft(req.name)
+    draft = r.capture_scenario_draft(
+        req.name,
+        card_pool=req.card_pool,
+        tokenize=req.tokenize,
+        baseline=req.baseline,
+        ignore_fields=req.ignore_fields,
+    )
+    report = draft.pop("_report", {})
     if not draft.get("steps"):
         raise HTTPException(400, "capture has no request/response pairs to save")
     created = await _http_post_json(
@@ -3435,11 +3474,7 @@ async def save_capture_as_scenario(sid: str, req: SaveCaptureRequest) -> dict:
         {"scenario": draft, "comment": f"captured from proxy {sid}",
          "project_id": req.project_id},
     )
-    return {
-        "scenario_id": created.get("id"),
-        "name": draft["name"],
-        "steps": len(draft["steps"]),
-    }
+    return _replay_result(created, draft, report)
 
 
 @app.delete("/simulators/{sid}", status_code=204, response_class=Response)
@@ -6582,7 +6617,7 @@ class PlaygroundExecuteRequest(BaseModel):
     label: str | None = None
 
 
-class PlaygroundSaveRequest(BaseModel):
+class PlaygroundSaveRequest(ReplayOptions):
     name: str
     #: history entries to promote (default: every entry, oldest first).
     seqs: list[int] | None = None
@@ -7018,13 +7053,15 @@ async def playground_save_as_scenario(req: PlaygroundSaveRequest,
         rows = [r for r in rows if r["seq"] in wanted]
     if not rows:
         raise HTTPException(400, "no playground history entries to save")
-    draft = build_playground_scenario(rows, req.name)
+    draft = build_playground_scenario(
+        rows, req.name, card_pool=req.card_pool, tokenize=req.tokenize,
+        baseline=req.baseline, ignore_fields=req.ignore_fields)
+    report = draft.pop("_report", {})
     created = await _http_post_json(
         f"{SCENARIO_API_URL}/scenarios",
         {"scenario": draft, "comment": "promoted from playground",
          "project_id": req.project_id})
-    return {"scenario_id": created.get("id"), "name": draft["name"],
-            "steps": len(draft["steps"])}
+    return _replay_result(created, draft, report)
 
 
 @app.get("/environments")

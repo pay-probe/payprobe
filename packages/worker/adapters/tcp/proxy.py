@@ -58,6 +58,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from typing import Any
 
 from . import iso8583
 from .capture import CaptureBuffer, build_scenario_draft
@@ -107,6 +108,10 @@ class TcpProxy(TcpResponder):
         #: Trace alongside flow listeners, fed by what it forwards.
         self._relay_traces: list[dict] = []
         self._open_relay: dict[str, dict] = {}  # cid -> in-flight request record
+        #: Serial per accepted client connection; capture rows carry it as
+        #: ``conn`` so replay pairs a response with a request of the same link
+        #: (ADR-0018).
+        self._conn_seq = 0
         # Rolling window of relayed transactions. Generous by default so a click
         # in Network Trace still finds a recently-listed transaction under load —
         # the payShield correlation header cycles 0001..9999, so we keep at least
@@ -176,7 +181,15 @@ class TcpProxy(TcpResponder):
         self._conns.add(writer)
         peer = writer.get_extra_info("peername")
         peer_str = f"{peer[0]}:{peer[1]}" if isinstance(peer, tuple) else str(peer)
-        in_meta = {"peer": peer_str, "since": time.time(), "msgs": 0, "last": time.time()}
+        self._conn_seq += 1
+        conn_no = self._conn_seq
+        in_meta = {
+            "peer": peer_str,
+            "since": time.time(),
+            "msgs": 0,
+            "last": time.time(),
+            "conn": conn_no,
+        }
         self._conn_meta[writer] = in_meta
 
         up_writer: asyncio.StreamWriter | None = None
@@ -191,7 +204,13 @@ class TcpProxy(TcpResponder):
             up_peer_str = (
                 f"{up_peer[0]}:{up_peer[1]}" if isinstance(up_peer, tuple) else str(up_peer)
             )
-            up_meta = {"peer": up_peer_str, "since": time.time(), "msgs": 0, "last": time.time()}
+            up_meta = {
+                "peer": up_peer_str,
+                "since": time.time(),
+                "msgs": 0,
+                "last": time.time(),
+                "conn": conn_no,
+            }
             self._upstream_meta[up_writer] = up_meta
 
             # Two relay pumps. When either direction ends (EOF or error) we cancel
@@ -251,7 +270,7 @@ class TcpProxy(TcpResponder):
             if body is None:
                 break
             parsed = self._observe(body, direction)
-            self.capture.add(direction, parsed, raw=body)
+            self.capture.add(direction, parsed, raw=body, conn=meta.get("conn"))
             meta["msgs"] = meta.get("msgs", 0) + 1
             meta["last"] = time.time()
 
@@ -261,7 +280,7 @@ class TcpProxy(TcpResponder):
                 self.mode == "stub"
                 and direction == "c2u"
                 and back_writer is not None
-                and await self._stub_request(body, parsed, back_writer)
+                and await self._stub_request(body, parsed, back_writer, conn=meta.get("conn"))
             ):
                 continue  # answered locally — do not forward upstream
             else:
@@ -332,7 +351,12 @@ class TcpProxy(TcpResponder):
         await dst_writer.drain()
 
     async def _stub_request(
-        self, body: bytes, parsed: dict, client_writer: asyncio.StreamWriter
+        self,
+        body: bytes,
+        parsed: dict,
+        client_writer: asyncio.StreamWriter,
+        *,
+        conn: int | None = None,
     ) -> bool:
         """If a request matches a rule, answer it locally (like the responder)
         and return True so the caller skips the upstream hop. Return False to let
@@ -349,7 +373,7 @@ class TcpProxy(TcpResponder):
         resp_body = self._encode(parsed, action)
         # record the synthesised reply on the response leg for visibility
         resp_parsed = self._observe(resp_body, "u2c")
-        self.capture.add("u2c", resp_parsed, raw=resp_body)
+        self.capture.add("u2c", resp_parsed, raw=resp_body, conn=conn)
         frame = self._frame(resp_body)
         if outcome.malformed:
             frame = self.chaos.corrupt(
@@ -476,7 +500,9 @@ class TcpProxy(TcpResponder):
     def clear_capture(self) -> None:
         self.capture.clear()
 
-    def capture_scenario_draft(self, name: str) -> dict:
-        """A ScenarioDraft-shaped dict built from the current capture."""
+    def capture_scenario_draft(self, name: str, **options: Any) -> dict:
+        """A ScenarioDraft-shaped dict built from the current capture.
+        ``options`` are :func:`.capture.build_scenario_draft`'s keyword options
+        (``card_pool``, ``tokenize``, ``baseline``, ``ignore_fields``)."""
         target = "tcp_iso8583" if self.protocol == "iso8583" else self.protocol
-        return build_scenario_draft(self.capture.rows(), name, target=target)
+        return build_scenario_draft(self.capture.rows(), name, target=target, **options)

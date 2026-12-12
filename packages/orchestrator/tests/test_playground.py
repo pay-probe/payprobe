@@ -4,6 +4,8 @@ history + re-fire + save-as-scenario, and the provenance tag on simulators.
 Execution is delegated to the worker engine, so these tests run a real
 TcpResponder and fire real ISO 8583 at it — no adapter mocks."""
 
+import json
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -480,13 +482,16 @@ def test_build_playground_scenario_shapes_steps():
          "response": {"response_code": "00"}},
     ]
     draft = build_playground_scenario(entries, "explored")
-    assert draft["tags"] == ["captured", "playground"]
+    assert draft["tags"] == ["captured", "playground", "replay"]
     assert len(draft["steps"]) == 2
     s1, s2 = draft["steps"]                       # replayed oldest-first
     assert s1["target"] == "switch_visa"
     assert s1["config"] == {"connection": "switch_visa"}
     assert s1["environment_override"] == "staging"
     assert s1["payload"]["message_format_id"] == "visa-base1"
+    # ADR-0018: the masked PAN becomes the card-pool token so the step runs
+    assert s1["payload"]["values"]["2"] == "${card.pan}"
+    # a response without its field map still pins the response code
     assert s1["assertions"] == [
         {"field": "response_code", "operator": "eq", "expected": "00"}]
     assert s2["kind"] == "crypto"
@@ -511,12 +516,20 @@ async def test_save_as_scenario_posts_draft(aclient, responder, monkeypatch):
     resp = await aclient.post("/playground/save-as-scenario",
                               json={"name": "poked", "project_id": "p1"})
     assert resp.status_code == 201
-    assert resp.json() == {"scenario_id": "sc-123", "name": "poked", "steps": 1}
+    body = resp.json()
+    assert {k: body[k] for k in ("scenario_id", "name", "steps")} == {
+        "scenario_id": "sc-123", "name": "poked", "steps": 1}
+    # ADR-0018 #7: the save reports what it generated and what it warns about
+    # DE 2 from the card pool; the STAN and times the adapter filled are fresh per run
+    assert {"2", "11"} <= set(body["tokenized"])
+    assert any("card pool" in w for w in body["warnings"])
     assert posted["url"].endswith("/scenarios")
     draft = posted["body"]["scenario"]
     assert posted["body"]["project_id"] == "p1"
-    # the promoted step carries the MASKED values (a template, like proxy capture)
-    assert draft["steps"][0]["payload"]["values"]["2"] == "400000******7890"
+    # the promoted step never carries the PAN: the card pool supplies it (ADR-0018)
+    assert draft["steps"][0]["payload"]["values"]["2"] == "${card.pan}"
+    assert PAN not in json.dumps(draft)
+    assert "_report" not in draft
 
 
 async def test_save_as_scenario_empty_history_400(client):

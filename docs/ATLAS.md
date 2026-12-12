@@ -577,7 +577,13 @@ the stack; section 2 of the Kafka guide), 0017 connection wizards in one shell
 payShield / NATS / Kafka setup proven by a live check before saving the same
 connection the editor saves, and a read-only claim check that mirrors the
 network planner's port and subject rules for one draft; guide in
-`docs/adapters/connection-wizards.md`). The finished build specs of the major
+`docs/adapters/connection-wizards.md`), 0018 captured traffic as a runnable
+regression baseline (Accepted 2026-12-12: the proxy capture and Playground
+save-as-scenario pair each response with its own request per connection,
+replace card data with the card pool's and STAN / RRN / times with per-run
+generators, and turn the recorded response into field-level assertions, so
+a new build's run names every field that changed; no new store, the existing
+assertions, `regressions()` and gates carry it). The finished build specs of the major
 subsystems live in `docs/history/`, in the order they landed;
 `docs/history/PROGRESS.md` and `docs/history/project-review.md` capture the
 mid-project hardening pass. The

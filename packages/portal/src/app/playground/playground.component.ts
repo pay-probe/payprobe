@@ -17,6 +17,7 @@ import {
   TargetSpec,
 } from "../constructor/scenario.models";
 import { UiService } from "../shared/ui.service";
+import { TestDataService } from "../test-data/test-data.service";
 import { BadgeComponent } from "../shared/ui/badge.component";
 import { ButtonComponent } from "../shared/ui/button.component";
 import { IconComponent } from "../shared/ui/icon.component";
@@ -467,12 +468,24 @@ const ISO_SAMPLE = JSON.stringify(
                   }
                 </select>
               </label>
+              <label
+                >Card pool
+                <select [(ngModel)]="saveCardPool">
+                  <option value="">— none —</option>
+                  @for (p of cardPools(); track p.name) {
+                    <option [value]="p.name">{{ p.name }}</option>
+                  }
+                </select>
+              </label>
               <p class="muted">
                 Promotes {{ promoteCount() }} entr{{
                   promoteCount() === 1 ? "y" : "ies"
                 }}
-                ({{ picked().size ? "selected" : "all" }}). Values are masked —
-                a template, replace card data before running for real.
+                ({{ picked().size ? "selected" : "all" }}). ISO 8583 entries
+                replay with card fields from the card pool and a new STAN, RRN
+                and times on every run; the recorded response becomes the step's
+                checks. Without a card pool the run fails until the scenario
+                names one.
               </p>
               <div class="savebox__actions">
                 <pp-button size="sm" icon="check" (click)="confirmSave()">
@@ -1009,6 +1022,7 @@ export class PlaygroundComponent implements OnInit {
   private readonly scenarioApi = inject(ScenarioApiService);
   private readonly ui = inject(UiService);
   private readonly router = inject(Router);
+  private readonly testData = inject(TestDataService);
 
   readonly targets = signal<PlaygroundTargets | null>(null);
   readonly formats = signal<MessageFormat[]>([]);
@@ -1023,6 +1037,9 @@ export class PlaygroundComponent implements OnInit {
   readonly saving = signal(false);
   saveName = "playground exploration";
   saveProject = "";
+  /** Card pool for the replayed card fields (ADR-0018). */
+  saveCardPool = "";
+  readonly cardPools = this.testData.cardPools;
 
   readonly selected = signal<TargetRow | null>(null);
   readonly environment = signal<string>("");
@@ -1579,6 +1596,7 @@ export class PlaygroundComponent implements OnInit {
   /** Open the promote dialog (name + project + which entries). */
   openSave(): void {
     if (!this.history().length) return;
+    this.testData.reloadCardPools();
     this.saving.set(true);
   }
 
@@ -1599,13 +1617,17 @@ export class PlaygroundComponent implements OnInit {
         name,
         seqs: picks.length ? picks : undefined,
         project_id: this.saveProject || undefined,
+        card_pool: this.saveCardPool || undefined,
       })
       .subscribe({
         next: (res) => {
           this.saving.set(false);
+          const warned = res.warnings?.length
+            ? ` · ${res.warnings.length} warning(s) in the scenario description`
+            : "";
           this.ui.toast(
             "success",
-            `Saved scenario "${res.name}" (${res.steps} steps)`,
+            `Saved scenario "${res.name}" (${res.steps} steps)${warned}`,
           );
           this.router.navigate(["/constructor", res.scenario_id]);
         },

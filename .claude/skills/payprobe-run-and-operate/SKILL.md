@@ -461,7 +461,44 @@ Notes (verified in `orchestrator/api/main.py` + `api/playground.py`):
 - Assistant/MCP: `playground_targets` + `playground_execute` (toolkit tier
   **execute** — never journalled; refused in plan mode, hidden from advisor).
 - `save-as-scenario` accepts `{"seqs": [...]}` to promote selected entries and
-  `project_id` to file the result; default promotes the whole history.
+  `project_id` to file the result; default promotes the whole history. ISO 8583
+  entries take the same replay options as a proxy capture (next section).
+
+## Captured traffic as a replay baseline (ADR-0018, 2026-12-12)
+
+```bash
+# capture through a proxy (kind: "proxy", mode: "tap"), then:
+curl -s -X POST localhost:8100/simulators/<sid>/capture/save-as-scenario \
+  -H 'Content-Type: application/json' \
+  -d '{"name": "auth-replay", "card_pool": "test-cards"}'
+# -> {scenario_id, steps, unanswered, unmatched_responses, undecoded,
+#     tokenized: ["2","7","11",...], dropped: ["52","64"], warnings: [...]}
+```
+
+- Options (also on `/playground/save-as-scenario` and the two MCP save tools):
+  `card_pool`, `tokenize` (default true), `baseline` (default true),
+  `ignore_fields` (default 7, 12, 13, 15, 37, 38, 54, 55, 64, 128).
+- Pairing is per client connection by DE 11 (+ DE 41) and response class;
+  a request without a response is counted in `unanswered` and not saved.
+- Tokenized request: DE 2 / 14 / 35 -> `${card.*}`, DE 11 -> `${seq.stan(6)}`,
+  DE 37 -> `${now.rrn}`, DE 7 / 12 / 13 -> `${now.fmt(...)}` (UTC). Dropped:
+  34, 36, 45, 52, 53, 64, 128. DE 55 is sent as captured minus the card tags.
+- Baseline: `mti`, `de_list`, an echo check `eq ${request.values.N}` for every
+  field the host echoed, the recorded value for the rest outside the ignore
+  set. A new build's run fails exactly the fields that changed.
+- Without a card pool the save succeeds and warns; the run then fails with
+  `card.*: card pool is empty`. Hosts that check DE 7/12/13 against a local
+  clock need `${now.fmt(%m%d%H%M%S,<hours>)}` by hand.
+- Cost: about 104 µs per step for a 30-field response (measured 2026-12-12,
+  arm64 Mac); save a load copy with `"baseline": false`.
+- The builder masks again whatever `capture.redact` says: DE 2 (BIN + last 4),
+  14, 34, 35, 36, 45, 52, 53 and the DE 55 card tags. Private-use DEs (48,
+  61 to 63, 120 to 127) are not masked; a dialect that carries card data there
+  is not covered.
+- A run binds one pool card for all steps: a capture with several cards warns,
+  and card-dependent answers can fail as false regressions.
+- Host-initiated requests (a host `0800`) and the client's answer are counted
+  in `host_initiated` and not replayed.
 
 ## Database probes and run fixtures (ADR-0012, 2026-09-25)
 

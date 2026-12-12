@@ -507,3 +507,132 @@ async def test_teardown_closes_both_legs():
     finally:
         await proxy.stop()
         await backend.stop()
+
+
+# -- ADR-0018: captured traffic replays as a regression baseline ----------------
+
+_HOST = {
+    "protocol": "iso8583",
+    "default": {
+        # a real host echoes the times and the RRN as well: the replay's echo
+        # checks must hold after the adapter stamps its time fields
+        "echo": ["2", "3", "4", "7", "11", "12", "13", "37", "41"],
+        "set": {"39": "00", "38": "AUTH99", "44": "R"},
+    },
+}
+
+
+async def _replay(scenario: dict, host_cfg: dict) -> dict:
+    """Run a saved scenario against a host the way a run does: the pool names
+    resolved to inline cards, the step target bound to a connection."""
+    from worker.engine import InMemorySink, WorkerEngine
+
+    host = TcpResponder({**host_cfg, "host": "127.0.0.1", "port": 0})
+    port = await host.start()
+    env = {
+        "mode": "real",
+        "adapters": {
+            "tcp_iso8583": {
+                "adapter": "tcp",
+                "protocol": "iso8583",
+                "host": "127.0.0.1",
+                "port": port,
+                "sign_on": {"enabled": False},
+                "reconnect": {"enabled": False},
+                "response_timeout_sec": 2,
+            }
+        },
+    }
+    try:
+        summary = await WorkerEngine(env, InMemorySink()).run_scenario_batch(
+            [scenario], run_id="replay"
+        )
+    finally:
+        await host.stop()
+    return summary["scenarios"][0]
+
+
+async def test_captured_traffic_replays_and_flags_exactly_the_changed_field():
+    """Traffic through a tap becomes a scenario that passes against the same
+    host, and fails only the field a changed host answers differently."""
+    import copy
+    import json
+
+    from worker.engine import FAILED, PASSED
+
+    backend = TcpResponder({**_HOST, "host": "127.0.0.1", "port": 0})
+    up_port = await backend.start()
+    proxy = TcpProxy(
+        {
+            "kind": "proxy",
+            "protocol": "iso8583",
+            "host": "127.0.0.1",
+            "port": 0,
+            "upstream": {"host": "127.0.0.1", "port": up_port},
+            "mode": "tap",
+        }
+    )
+    pport = await proxy.start()
+    client = TcpAdapter(
+        {
+            "host": "127.0.0.1",
+            "port": pport,
+            "sign_on": {"enabled": False},
+            "reconnect": {"enabled": False},
+            "response_timeout_sec": 2,
+        }
+    )
+    await client.connect()
+    try:
+        for amount in ("000000001000", "000000002500"):
+            res = await client.execute(
+                "send_message",
+                {
+                    "mti": "0200",
+                    "values": {
+                        "2": "5111111111111118",
+                        "3": "000000",
+                        "4": amount,
+                        "37": "000000000042",
+                        "41": "TERM0001",
+                    },
+                },
+            )
+            assert res.success
+        draft = proxy.capture_scenario_draft("replayed", card_pool="test-cards")
+    finally:
+        await client.disconnect()
+        await proxy.stop()
+        await backend.stop()
+
+    report = draft.pop("_report")
+    assert report["steps"] == 2 and report["unanswered"] == 0
+    assert "5111111111111118" not in json.dumps(draft)
+    scenario = {**draft, "id": "replayed", "cards": [{"pan": "4000000000000002", "expiry": "3012"}]}
+
+    # the same host: every recorded expectation holds on a fresh run
+    same = await _replay(copy.deepcopy(scenario), _HOST)
+    assert same["status"] == PASSED, json.dumps(same, default=str)[:2000]
+    step = same["steps"][0]
+    assert step["request"]["values"]["2"] == "4000000000000002"  # from the card pool
+    sent = step["request"]["values"]
+    # STAN, transmission time and local date/time generated, not the captured literals
+    assert len(sent["11"]) == 6 and sent["11"].isdigit()
+    assert len(sent["7"]) == 10 and len(sent["12"]) == 6 and len(sent["13"]) == 4
+    fields = {a["field"] for a in step["assertions"]}
+    assert {"mti", "de_list", "fields.2", "fields.4", "fields.39", "fields.44"} <= fields
+    # the times and the RRN the host echoed are checked against what this run sent
+    for de in ("7", "11", "12", "13", "37"):
+        echo = next(a for a in step["assertions"] if a["field"] == f"fields.{de}")
+        assert echo["expected"] == sent[de] == echo["actual"], de
+
+    # a "new build" that answers DE 44 differently fails that field and only it
+    changed = copy.deepcopy(_HOST)
+    changed["default"]["set"]["44"] = "S"
+    diff = await _replay(copy.deepcopy(scenario), changed)
+    assert diff["status"] == FAILED
+    for st in diff["steps"]:
+        failed = [a["field"] for a in st["assertions"] if not a["passed"]]
+        assert failed == ["fields.44"], failed
+        bad = next(a for a in st["assertions"] if a["field"] == "fields.44")
+        assert (bad["expected"], bad["actual"]) == ("R", "S")

@@ -19,7 +19,9 @@ import {
   SimulatorMetrics,
   SimulatorLogLine,
   CaptureSnapshot,
+  ReplaySaveResult,
 } from "../run-monitor/run-api.service";
+import { TestDataService } from "../test-data/test-data.service";
 import {
   isBrokerLine,
   brokerWhere,
@@ -935,6 +937,106 @@ interface Breakdown {
                         </pp-button>
                       </div>
                     </div>
+                    <details class="cap__replay">
+                      <summary>
+                        <pp-icon name="play" [size]="13" [strokeWidth]="2.5" />
+                        Replay options
+                        <span class="muted">
+                          · {{ replayCardPool || "no card pool" }} ·
+                          {{
+                            replayBaseline
+                              ? "compares every field"
+                              : "response code only"
+                          }}{{ replayTokenize ? "" : " · captured values" }}
+                        </span>
+                      </summary>
+                      <div class="cap__replay-grid">
+                        <label class="cap__field">
+                          <span>Card pool</span>
+                          <select [(ngModel)]="replayCardPool">
+                            <option value="">(none)</option>
+                            @for (p of cardPools(); track p.name) {
+                              <option [value]="p.name">{{ p.name }}</option>
+                            }
+                          </select>
+                        </label>
+                        <label class="cap__field">
+                          <span>Do not compare (DE)</span>
+                          <input
+                            [(ngModel)]="replayIgnore"
+                            placeholder="default: 7, 12, 13, 15, 37, 38, 54, 55, 64, 128"
+                          />
+                        </label>
+                        <label class="check">
+                          <input type="checkbox" [(ngModel)]="replayBaseline" />
+                          <span>Compare every response field</span>
+                        </label>
+                        <label class="check">
+                          <input
+                            type="checkbox"
+                            [ngModel]="!replayTokenize"
+                            (ngModelChange)="replayTokenize = !$event"
+                          />
+                          <span>Keep captured request values</span>
+                        </label>
+                      </div>
+                      <p class="cap__guide">
+                        Each request is paired with its own response (same
+                        connection, DE 11 and DE 41). The saved step sends the
+                        request again: card fields (DE 2, 14, 35) come from the
+                        card pool, the STAN, RRN and times are new on every run,
+                        the PIN block and the MAC are dropped. The recorded
+                        response becomes the step's checks: MTI, the field list,
+                        every field the host echoed, and the value of every
+                        other field except the ones above. Run the scenario
+                        after a change and the failed checks name the fields
+                        that differ. A captured EMV cryptogram is sent as it
+                        was, so a host that verifies it declines.
+                      </p>
+                    </details>
+                    @if (lastReplay(); as r) {
+                      <div class="cap__result">
+                        <strong>Saved “{{ r.name }}”</strong>
+                        <span
+                          >{{ r.steps }} step{{ r.steps === 1 ? "" : "s"
+                          }}{{
+                            r.unanswered
+                              ? " · " +
+                                r.unanswered +
+                                " request(s) without a response skipped"
+                              : ""
+                          }}{{
+                            r.undecoded
+                              ? " · " + r.undecoded + " undecoded frame(s)"
+                              : ""
+                          }}</span
+                        >
+                        @if (r.tokenized.length) {
+                          <span class="muted"
+                            >Generated per run: DE
+                            {{ r.tokenized.join(", ") }}</span
+                          >
+                        }
+                        @if (r.dropped.length) {
+                          <span class="muted"
+                            >Dropped: DE {{ r.dropped.join(", ") }}</span
+                          >
+                        }
+                        @for (w of r.warnings; track w) {
+                          <p class="hint">
+                            <pp-icon
+                              name="info"
+                              [size]="14"
+                              [strokeWidth]="2.5"
+                            />
+                            {{ w }}
+                          </p>
+                        }
+                        <a [routerLink]="['/constructor', r.scenario_id]"
+                          >Open the scenario</a
+                        >
+                      </div>
+                    }
                     @if (captureTags().length) {
                       <div class="cap__filters">
                         <button
@@ -1583,6 +1685,51 @@ interface Breakdown {
         gap: var(--space-2);
         margin-bottom: 2px;
       }
+      .cap__replay {
+        font-size: var(--text-xs);
+        color: var(--text-secondary);
+      }
+      .cap__replay > summary {
+        display: flex;
+        align-items: center;
+        gap: var(--space-2);
+        cursor: pointer;
+        font-weight: var(--weight-semibold);
+      }
+      .cap__replay-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        gap: var(--space-2) var(--space-3);
+        margin: var(--space-2) 0;
+      }
+      .cap__field {
+        display: flex;
+        flex-direction: column;
+        gap: 2px;
+      }
+      .cap__field select,
+      .cap__field input {
+        padding: 4px 8px;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-sm);
+        background: var(--bg-base);
+        color: var(--text-primary);
+        font-size: var(--text-xs);
+      }
+      .cap__guide {
+        margin: 0;
+        line-height: 1.45;
+        color: var(--text-muted);
+      }
+      .cap__result {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding: var(--space-2) var(--space-3);
+        border-radius: var(--radius-md);
+        background: color-mix(in srgb, var(--color-success) 10%, transparent);
+        font-size: var(--text-xs);
+      }
       .cap__chip {
         padding: 2px 9px;
         border: 1px solid var(--border);
@@ -1629,6 +1776,16 @@ interface Breakdown {
 export class SimulatorsComponent implements OnInit, OnDestroy {
   private readonly api = inject(RunApiService);
   private readonly ui = inject(UiService);
+  private readonly testData = inject(TestDataService);
+  /** Card pools for the replay options (ADR-0018). */
+  readonly cardPools = this.testData.cardPools;
+  /** Replay options for save-as-scenario; defaults match the server's. */
+  replayCardPool = "";
+  replayTokenize = true;
+  replayBaseline = true;
+  replayIgnore = "";
+  /** What the last save built, shown under the options. */
+  readonly lastReplay = signal<ReplaySaveResult | null>(null);
 
   readonly sims = signal<SavedSimulator[]>([]);
   readonly loading = signal(true);
@@ -2100,6 +2257,8 @@ export class SimulatorsComponent implements OnInit, OnDestroy {
     }
     this.openCapture.set(s.id);
     this.capture.set(null);
+    this.lastReplay.set(null);
+    this.testData.reloadCardPools();
     this.captureTagFilter.set(null);
     if (!this.captureName) this.captureName = `${s.label}-capture`;
     this.refreshCapture(s.id);
@@ -2118,18 +2277,32 @@ export class SimulatorsComponent implements OnInit, OnDestroy {
       this.ui.toast("error", "Enter a scenario name first");
       return;
     }
-    this.api.saveCaptureAsScenario(s.id, { name }).subscribe({
-      next: (r) =>
-        this.ui.toast(
-          "success",
-          `Saved scenario “${r.name}” (${r.steps} step${r.steps === 1 ? "" : "s"})`,
-        ),
-      error: (e) =>
-        this.ui.toast(
-          "error",
-          e?.error?.detail || "Could not save capture as scenario",
-        ),
-    });
+    const ignore = this.replayIgnore
+      .split(/[\s,;]+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+    this.api
+      .saveCaptureAsScenario(s.id, {
+        name,
+        card_pool: this.replayCardPool || null,
+        tokenize: this.replayTokenize,
+        baseline: this.replayBaseline,
+        ignore_fields: ignore.length ? ignore : null,
+      })
+      .subscribe({
+        next: (r) => {
+          this.lastReplay.set(r);
+          this.ui.toast(
+            "success",
+            `Saved scenario “${r.name}” (${r.steps} step${r.steps === 1 ? "" : "s"})`,
+          );
+        },
+        error: (e) =>
+          this.ui.toast(
+            "error",
+            e?.error?.detail || "Could not save capture as scenario",
+          ),
+      });
   }
 
   clearCapture(s: SavedSimulator) {
