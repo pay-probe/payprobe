@@ -30,8 +30,8 @@ RUN pip install --no-cache-dir \
     "nats-py>=2.6" \
     "aiokafka>=0.15,<1" \
     "fastavro>=1.9,<2"  # HttpResponder + NATS (ADR-0006) and Kafka (ADR-0015, Avro ADR-0016) responders/participants; worker runs in-process
-# cryptography powers SecretBox (sign-off snapshot encryption-at-rest) when
-# PAYPROBE_SECRET_KEY is set; harmless no-op import otherwise.
+# cryptography powers SecretBox (saved simulators and sign-offs encrypted at
+# rest); PAYPROBE_SECRET_KEY is required outside a dev PAYPROBE_ENV (ADR-0019).
 
 # Node.js + esbuild power the TypeScript path of `code` nodes. The engine runs
 # in-process inside the orchestrator, so the JS runtime must live here. Python
