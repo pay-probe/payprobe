@@ -274,6 +274,20 @@ after a restart is failed, never replayed, and the operator checks the run
 list); the trigger fences use an in-process lock, so a second agent-hub
 replica needs a database lock first.
 
+**The `mock` label stopped being a gate exemption for tool nodes
+(2026-12-25).** ADR-0010 D3 let a write or execute `tool` node skip the
+approval when it was labelled `environment: mock`. Nothing proved the label
+from the call: registry writes take no environment at all, so the label
+published an ungated `upsert_connection`. A write or execute `tool` node now
+always needs a gate, at publish and in the engine; the label only narrows the
+write scope. The write scope itself refuses an inline environment document
+and a `start_load_run` without an in-scope `environment_name` (the one key
+its handler sends) when the scope lists environments by name. Not closed, on the assessment list: `playground_execute`
+cannot be held to an environment (a `raw` target is a host and a port), and a
+`full` agent task labelled `mock` is still ungated for registry writes.
+Publishing also reads condition expressions now (`exprs.check`), so
+`node.field` without `${}` is refused when published, not when it runs.
+
 ## 8. The portal
 
 Angular 22 (upgraded from 20 on 2026-07-18), standalone components, signals, OnPush; the `pp-*` design system
@@ -507,10 +521,10 @@ agents' findings are not acted on within a few weeks of running, the schedule
 is a cost with no reader and should be turned off, not defended.
 
 Also (added 2026-12-24): **run nodes and workflow triggers (ADR-0020,
-assessment items 61 and 62)** are built on
-`feature/adr-0020-run-nodes-workflow-triggers`: 238 agent-hub tests, the real
-engine and REST backend run end to end against the orchestrator's code
-in-process (scenario-service stubbed), `ng build` clean.
+assessment items 61 and 62)** are merged to `main` (PR #24, 2026-12-25): 238
+agent-hub tests at the merge, the real engine and REST backend run end to end
+against the orchestrator's code in-process (scenario-service stubbed),
+`ng build` clean.
 Owed: a whole workflow with a `run` node against a running stack and the
 portal click-through (runs view, approvals inbox, the Workflows tab guide).
 Deliberately not built: resilience runs and network start/stop as `run` kinds

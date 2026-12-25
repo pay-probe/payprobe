@@ -150,7 +150,9 @@ class Node(BaseModel):
     # agent_task
     agent: str | None = None  # "name" (active version) or "name@N"
     mode: Mode | None = None  # may only narrow the agent's mode
-    environment: str | None = None  # static env for the full-mode rule
+    # agent_task: static env for the full-mode rule. tool: narrows the write
+    # scope only; since 2026-12-25 it never replaces the gate.
+    environment: str | None = None
     reviews: str | None = None  # node id this task reviews (executor ≠ reviewer)
     input: dict[str, Any] = Field(default_factory=dict)
     # tool

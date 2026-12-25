@@ -18,7 +18,8 @@ values); ``0`` switches a quota off.
 - ``AGENT_LOAD_APPROVAL_TPS`` (default 100): a ``start_load_run`` above this
   ``target_tps`` (or ``end_tps`` / ``spike_tps``) from inside a heartbeat is
   refused by the tool layer; only a workflow ``tool`` node, which must sit
-  behind an ``approval`` outside mock, may start heavier load. Enforced in
+  behind an ``approval`` (whatever its environment label, since 2026-12-25),
+  may start heavier load. Enforced in
   ``payprobe_common.agent_toolkit.scoped_dispatch`` (invariant #6), fed from
   here by the runner.
 """

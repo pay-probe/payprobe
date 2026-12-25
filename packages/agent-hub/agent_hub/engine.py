@@ -488,9 +488,9 @@ class Engine:
             if (await self.store.paused())["paused"]:
                 self._finish(st, "agents are paused", "failed")
                 return
-            if node.environment not in MOCK_ENVIRONMENTS and not self._approved_on_path(
-                node.id, spec, states, results
-            ):
+            # no mock exemption (2026-12-25): the label is a claim the call does
+            # not have to honour, so a write/execute tool node always needs a gate
+            if not self._approved_on_path(node.id, spec, states, results):
                 self._finish(
                     st,
                     f"tool '{node.tool}' is tier '{tool.tier}' and no approved gate is on "
@@ -498,8 +498,9 @@ class Engine:
                     "failed",
                 )
                 return
-        # a node labelled with an environment may only write to that one; the
-        # label is what exempted it from the gate when it says mock
+        # a node labelled with an environment may only act on that one (the
+        # toolkit's write scope refuses a call that names another, carries an
+        # inline environment, or starts a load run without naming one)
         envs = (node.environment,) if node.environment else ("*",)
         scope = tk.ToolScope(
             allow=frozenset({node.tool}), mode="full", projects=("*",), environments=envs

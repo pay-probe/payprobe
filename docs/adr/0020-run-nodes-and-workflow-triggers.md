@@ -1,6 +1,6 @@
 # ADR-0020: Run nodes in the workflow engine, and workflow triggers
 
-**Status:** Accepted (2026-12-24, on David's pick of "run nodes engine-only with workflow triggers", assessment items 61 and 62; phases 1 to 4 built 2026-12-24 on `feature/adr-0020-run-nodes-workflow-triggers`; host click-through owed)
+**Status:** Accepted (2026-12-24, on David's pick of "run nodes engine-only with workflow triggers", assessment items 61 and 62; phases 1 to 4 built 2026-12-24, merged to `main` 2026-12-25 as PR #24; a run against a live stack and the host click-through owed)
 **Date:** 2026-12-24
 **Deciders:** David (platform owner)
 
@@ -43,7 +43,8 @@ before this ADR:
    refuses args that name another environment
    (`test_write_tool_node_labelled_mock_is_scoped_to_mock`). Args that name
    *no* environment pass, and the orchestrator then uses its default
-   environment. Recorded as assessment item 68.
+   environment. Recorded as assessment item 68. *Fixed 2026-12-25:* the
+   `mock` label no longer exempts a `tool` node (dated note in ADR-0010).
 
 ## Decision
 
@@ -286,14 +287,15 @@ which point Decision 8 becomes an authorisation.
    `rerun.passed`. The expression subset has no attribute access, so the node
    would have failed when it ran; publishing does not check condition syntax.
    The examples use `${rerun.passed} == true`. The missing publish-time check
-   is assessment item 69, not changed here.
+   is assessment item 69. *Fixed 2026-12-25:* `validate_workflow_spec` reads
+   every condition with `exprs.check`.
    *Found while implementing:* `decide` now stores `roles`, `at` and `dev`
    beside `decision`, `by`, `note` in the gate's result; one assertion in
    `test_hub_engine.py` was widened for it.
    *Found while implementing:* a `tool` node labelled `environment: mock`
    whose arguments name no environment is exempt from the gate (ADR-0010 D3)
-   and runs against the orchestrator's default environment. Not changed here;
-   recorded as assessment item 68.
+   and runs against the orchestrator's default environment. Recorded as
+   assessment item 68 and fixed 2026-12-25 (dated note in ADR-0010).
 
 ### Phase 2: workflow triggers
 

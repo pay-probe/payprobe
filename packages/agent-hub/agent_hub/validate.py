@@ -7,11 +7,16 @@ where the registry refuses what the runner must never see:
 * a tool name that is not in the one toolkit registry;
 * an ``advisor`` agent that lists write/execute tools (advisor = read tier);
 * a workflow that escalates an agent beyond its registered mode;
-* a ``full``-mode task (or a write/execute ``tool`` node) on a non-mock
-  environment that is not *gated*: every path that can reach it must pass
-  through an ``approval`` node's ``approved`` edge (ADR-0010 D3; an approval
-  that a condition can skip, or one reached on its ``rejected`` edge, gates
-  nothing);
+* a ``full``-mode task on a non-mock environment that is not *gated*: every
+  path that can reach it must pass through an ``approval`` node's
+  ``approved`` edge (ADR-0010 D3; an approval that a condition can skip, or
+  one reached on its ``rejected`` edge, gates nothing);
+* a write/execute ``tool`` node that is not gated the same way. Since
+  2026-12-25 an ``environment: mock`` label no longer exempts a tool node:
+  the label was a claim the call did not have to honour (a registry write
+  names no environment), so it narrows the write scope and nothing else;
+* a ``condition`` whose expression is outside the subset of ``exprs``, or
+  that reads a node that does not exist;
 * a ``full``-mode agent with an unattended trigger (schedule, event, webhook):
   writes need a human wake or an approved workflow gate, never a timer;
 * a reviewer that is the same agent as the executor it reviews (execution
@@ -38,8 +43,8 @@ from collections.abc import Callable
 
 from payprobe_common import agent_toolkit as toolkit
 
-from . import runs
-from .models import END, MODE_RANK, AgentSpec, WorkflowSpec, parse_ref
+from . import exprs, runs
+from .models import END, MODE_RANK, AgentSpec, Node, WorkflowSpec, parse_ref
 
 #: mock-like environment names where full mode needs no approval ancestor
 MOCK_ENVIRONMENTS = {"mock"}
@@ -147,6 +152,9 @@ def validate_workflow_spec(spec: WorkflowSpec, resolve: Resolver) -> list[str]:
             if n.tool not in toolkit.REGISTRY:
                 problems.append(f"node '{n.id}': unknown tool '{n.tool}'")
             continue
+        if n.type == "condition":
+            problems.extend(_condition_problems(n, known))
+            continue
         if n.type == "run":
             # ADR-0020: registry content by reference, and only values the
             # approver can see at the gate (inputs and upstream results)
@@ -205,13 +213,22 @@ def validate_workflow_spec(spec: WorkflowSpec, resolve: Resolver) -> list[str]:
         for n in spec.nodes:
             if n.type == "tool":
                 # a direct write/execute call is a full-mode act by another name
+                # No mock exemption: an `environment` label on a tool node is
+                # a claim the call does not have to honour (registry writes
+                # name no environment at all). It narrows the write scope; it
+                # never replaces the gate.
                 t = toolkit.REGISTRY.get(n.tool or "")
-                if t is None or t.tier == "read" or n.environment in MOCK_ENVIRONMENTS:
+                if t is None or t.tier == "read":
                     continue
                 if not gated[n.id]:
                     problems.append(
                         f"node '{n.id}': tool '{n.tool}' is tier '{t.tier}' and needs an "
-                        "approval node on every path to it (ADR-0010 D3)"
+                        "approval node on every path to it (ADR-0010 D3"
+                        + (
+                            "; an environment label does not exempt a tool node)"
+                            if n.environment
+                            else ")"
+                        )
                     )
                 continue
             if n.type == "run":
@@ -237,6 +254,21 @@ def validate_workflow_spec(spec: WorkflowSpec, resolve: Resolver) -> list[str]:
                 )
     problems.extend(_trigger_problems(spec))
     return problems
+
+
+def _condition_problems(n: Node, known: set[str]) -> list[str]:
+    """A condition outside the expression subset, or one that reads a node
+    that does not exist, is refused at publish: at run time the first fails
+    the node and the second silently takes the false branch."""
+    expr = n.expr or ""
+    try:
+        exprs.check(expr)
+    except exprs.ExpressionError as exc:
+        return [f"node '{n.id}': {exc}"]
+    roots = sorted({p.split(".", 1)[0] for p in exprs.refs_in(expr)} - known - {"inputs"})
+    return [
+        f"node '{n.id}': condition reads '{r}', which is neither 'inputs' nor a node" for r in roots
+    ]
 
 
 def _ancestors(ids: list[str], spec: WorkflowSpec) -> dict[str, set[str]]:

@@ -11,6 +11,7 @@ load cap, and credentials reaching the model or a viewer.
 
 import time
 
+import pytest
 from agent_hub.llm import FakeLLMBackend
 from agent_hub.models import WorkflowSpec
 from agent_hub.validate import approval_gated, validate_agent_spec, validate_workflow_spec, widens
@@ -217,29 +218,98 @@ def test_agent_republished_as_full_after_validation_is_stopped_at_run_time(clien
     assert be.connections["switch"]["port"] == 9000 and not be.calls
 
 
+def _approve(client, run_id):
+    ap = client.get(f"/approvals?run={run_id}").json()[0]
+    r = client.post(f"/approvals/{ap['id']}/decide", json={"decision": "approved"})
+    assert r.status_code == 200, r.text
+
+
+_GATE = {"id": "gate", "type": "approval", "roles": ["admin"]}
+
+
+def test_the_mock_label_does_not_exempt_a_tool_node_from_the_gate():
+    """Assessment item 68: the label was a claim the call did not have to
+    honour. A registry write names no environment at all, and a load run
+    that names none runs on the orchestrator's default one. So a write or
+    execute tool node needs a gate whatever its label says."""
+    for node in (
+        {"type": "tool", "tool": "upsert_connection", "args": {"name": "switch", "config": {}}},
+        {"type": "tool", "tool": "start_load_run", "args": {"scenario_ids": ["s1"]}},
+        {
+            "type": "tool",
+            "tool": "start_load_run",
+            "args": {"scenario_ids": ["s1"], "environment_name": "mock"},
+        },
+        {"type": "tool", "tool": "train_insights", "args": {}},
+    ):
+        labelled = {"id": "w", "environment": "mock", **node}
+        wf = WorkflowSpec.model_validate(_wf([labelled], [{"from": "w", "to": "end"}]))
+        problems = validate_workflow_spec(wf, {}.get)
+        assert len(problems) == 1 and "needs an approval node on every path" in problems[0]
+        assert "an environment label does not exempt a tool node" in problems[0]
+        gated = WorkflowSpec.model_validate(
+            _wf([_GATE, labelled], [{"from": "gate", "to": "w", "when": "approved"}])
+        )
+        assert validate_workflow_spec(gated, {}.get) == []
+    # a read tool needs no gate, labelled or not
+    read = {"id": "w", "type": "tool", "tool": "list_runs", "environment": "mock"}
+    wf = WorkflowSpec.model_validate(_wf([read], [{"from": "w", "to": "end"}]))
+    assert validate_workflow_spec(wf, {}.get) == []
+
+
+def test_ungated_mock_tool_node_published_before_the_rule_fails_at_run_time(client):
+    """A workflow published while the label still exempted the node is in the
+    registry as it was. The engine checks the gate again: the node fails and
+    nothing is written."""
+    spec = _wf(
+        [
+            {
+                "id": "w",
+                "type": "tool",
+                "tool": "upsert_connection",
+                "environment": "mock",
+                "args": {"name": "switch", "config": {"port": 2}},
+            }
+        ],
+        [{"from": "w", "to": "end"}],
+    )
+    store = client.app.state.store
+    client.portal.call(lambda: store.create("workflow", "old", spec, by="before", owner="qa"))
+    client.portal.call(lambda: store.publish("workflow", "old", 1, by="before"))
+    be = FakeBackend()
+    wire_fakes(client.app, be, lambda spec: FakeLLMBackend())
+    run_id = client.post("/workflows/old/run", json={"inputs": {}}).json()["id"]
+    run = _wait_run(client, run_id, until=("done", "failed"))
+    assert run["status"] == "failed"
+    assert "no approved gate" in run["node_states"]["w"]["error"]
+    assert be.connections["switch"]["port"] == 9000 and not be.calls
+
+
 def test_write_tool_node_labelled_mock_is_scoped_to_mock(client):
-    """H2/F5: the mock label exempts the node from the gate, so the engine
-    holds it to that environment; args naming another one are refused."""
+    """H2/F5: below its gate, a node labelled with an environment is held to
+    that environment; args naming another one are refused."""
     _publish(
         client,
         "workflow",
         "wf",
         _wf(
             [
+                _GATE,
                 {
                     "id": "load",
                     "type": "tool",
                     "tool": "start_load_run",
                     "environment": "mock",
                     "args": {"scenario_ids": ["s1"], "environment_name": "uat", "target_tps": 5},
-                }
+                },
             ],
-            [{"from": "load", "to": "end"}],
+            [{"from": "gate", "to": "load", "when": "approved"}, {"from": "load", "to": "end"}],
         ),
     )
     be = FakeBackend()
     wire_fakes(client.app, be, lambda spec: FakeLLMBackend())
     run_id = client.post("/workflows/wf/run", json={"inputs": {}}).json()["id"]
+    _approve(client, run_id)
     run = _wait_run(client, run_id, until=("done", "failed"))
     assert run["status"] == "failed"
     assert "outside" in run["node_states"]["load"]["error"]
@@ -252,21 +322,22 @@ def test_pause_stops_tool_nodes_too(client):
         "wf",
         _wf(
             [
+                _GATE,
                 {
                     "id": "w",
                     "type": "tool",
                     "tool": "upsert_connection",
-                    "environment": "mock",
                     "args": {"name": "switch", "config": {"port": 2}},
-                }
+                },
             ],
-            [{"from": "w", "to": "end"}],
+            [{"from": "gate", "to": "w", "when": "approved"}, {"from": "w", "to": "end"}],
         ),
     )
     be = FakeBackend()
     wire_fakes(client.app, be, lambda spec: FakeLLMBackend())
-    assert client.put("/pause", json={"paused": True}).status_code == 200
     run_id = client.post("/workflows/wf/run", json={"inputs": {}}).json()["id"]
+    assert client.put("/pause", json={"paused": True}).status_code == 200
+    _approve(client, run_id)  # a human may still decide while agents are paused
     run = _wait_run(client, run_id, until=("done", "failed"))
     assert run["status"] == "failed" and "paused" in run["node_states"]["w"]["error"]
     assert be.connections["switch"]["port"] == 9000
@@ -392,6 +463,96 @@ def test_extra_cannot_smuggle_an_environment_past_the_write_scope():
     spec = tk.REGISTRY["start_load_run"]
     args = {"scenario_ids": ["s"], "environment_name": "mock", "extra": {"environment_name": "uat"}}
     assert "uat" in (tk.check_write_scope(scope, spec, args) or "")
+
+
+def test_an_inline_environment_cannot_ride_past_a_named_environment_scope():
+    """The orchestrator prefers an ``environment`` document over
+    ``environment_name``. Under a scope that lists names, a call carrying one
+    (at the top or merged in through ``extra``) is refused; a call naming no
+    environment would run on the default one, so that is refused too."""
+    spec = tk.REGISTRY["start_load_run"]
+    mock_only = tk.ToolScope(
+        allow=frozenset({"start_load_run"}), mode="full", projects=("*",), environments=("mock",)
+    )
+    inline = {"mode": "real", "adapters": {"switch": {"host": "10.0.0.9", "port": 8583}}}
+    named = {"scenario_ids": ["s"], "environment_name": "mock"}
+    assert tk.check_write_scope(mock_only, spec, named) is None
+    for args in (
+        {**named, "extra": {"environment": inline}},
+        {**named, "environment": inline},
+        {"scenario_ids": ["s"], "extra": {"environment": inline}},
+    ):
+        assert "inline environment" in (tk.check_write_scope(mock_only, spec, args) or ""), args
+    # only `environment_name` reaches the load body: a name under another key,
+    # or one that `extra` blanks out, still lands on the default environment
+    for args in (
+        {"scenario_ids": ["s"]},
+        {"scenario_ids": ["s"], "environment": "mock"},
+        {"scenario_ids": ["s"], "env": "mock"},
+        {"scenario_ids": ["s"], "extra": {"env": "mock"}},
+        {**named, "extra": {"environment_name": None}},
+        {**named, "extra": {"environment_name": ""}},
+    ):
+        assert "names no environment" in (tk.check_write_scope(mock_only, spec, args) or ""), args
+    # every name the call carries must be in scope, not just one of them
+    for args in (
+        {**named, "env": "prod"},
+        {**named, "extra": {"environment_name": "prod"}},
+        {"scenario_ids": ["s"], "environment_name": "prod", "env": "mock"},
+    ):
+        assert "'prod' is outside" in (tk.check_write_scope(mock_only, spec, args) or ""), args
+    assert (
+        tk.check_write_scope(
+            mock_only, spec, {"scenario_ids": ["s"], "extra": {"environment_name": "mock"}}
+        )
+        is None
+    )
+    # a scope open to any environment keeps today's behaviour
+    anywhere = tk.ToolScope(
+        allow=frozenset({"start_load_run"}), mode="full", projects=("*",), environments=("*",)
+    )
+    assert tk.check_write_scope(anywhere, spec, {"scenario_ids": ["s"]}) is None
+    assert tk.check_write_scope(anywhere, spec, {**named, "environment": inline}) is None
+    # a registry write names no environment and is not an environment act:
+    # an environment-limited agent with the project in scope still writes
+    writer = tk.ToolScope(
+        allow=frozenset({"create_scenario"}), mode="full", projects=("p1",), environments=("mock",)
+    )
+    assert (
+        tk.check_write_scope(writer, tk.REGISTRY["create_scenario"], {"project_id": "p1"}) is None
+    )
+
+
+def test_the_scope_check_reads_the_environment_the_load_handler_sends():
+    """`check_write_scope` decides on `_load_run_environment`; this pins that
+    function to the body `_start_load_run` really builds, so the two cannot
+    drift apart."""
+
+    class Capture:
+        def start_load_run(self, body):
+            self.body = body
+            return {"id": "load-1"}
+
+    for args in (
+        {"scenario_ids": ["s"]},
+        {"scenario_ids": ["s"], "environment_name": "mock"},
+        {"scenario_ids": ["s"], "environment": "mock", "env": "mock"},
+        {"scenario_ids": ["s"], "environment_name": "mock", "extra": {"environment_name": "uat"}},
+        {"scenario_ids": ["s"], "environment_name": "mock", "extra": {"environment_name": None}},
+        {"scenario_ids": ["s"], "extra": {"environment_name": "uat", "target_tps": 5}},
+    ):
+        backend = Capture()
+        tk._start_load_run(tk.ToolContext(backend=backend), args)
+        assert backend.body.get("environment_name") == tk._load_run_environment(args), args
+        assert "environment" not in backend.body and "env" not in backend.body, args
+    # `extra` as a list of pairs would be merged by dict.update unseen by any check
+    backend = Capture()
+    with pytest.raises(tk.ToolError, match="extra must be an object"):
+        tk._start_load_run(
+            tk.ToolContext(backend=backend),
+            {"scenario_ids": ["s"], "extra": [["environment", {"mode": "real"}]]},
+        )
+    assert not hasattr(backend, "body")
 
 
 def test_load_cap_sees_base_tps_and_non_finite_rates():
