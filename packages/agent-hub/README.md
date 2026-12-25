@@ -12,7 +12,10 @@ Published versions are immutable (provenance hash `spec_sha256`), one version
 is active per definition, pinned references (`name@N`) survive newer
 publishes, builtins cannot be retired. Validation happens at publish time and
 lives in machinery, not prompts: unknown tools, read-only `advisor` agents
-holding write tools, mode escalation in workflows, `full` mode outside `mock`
+holding write tools, mode escalation in workflows, a write or execute `tool`
+node without an `approval` ancestor (an `environment` label does not exempt
+it), a `condition` outside the expression subset or reading a node that does
+not exist, `full` mode outside `mock`
 without an `approval` ancestor, and reviewer == executor are all refused.
 
 State is **PostgreSQL only** (the platform database, tables prefixed

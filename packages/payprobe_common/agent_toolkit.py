@@ -1016,9 +1016,25 @@ def _start_load_run(ctx: ToolContext, args: dict) -> Any:
         body["environment_name"] = args["environment_name"]
     if args.get("label"):
         body["label"] = args["label"]
-    if args.get("extra"):
-        body.update(args["extra"])
+    extra = args.get("extra")
+    if extra is not None and not isinstance(extra, dict):
+        # dict.update also takes a list of pairs, which no scope check reads
+        raise ToolError("start_load_run: extra must be an object")
+    if extra:
+        body.update(extra)
     return ctx.backend.start_load_run(body)
+
+
+def _load_run_environment(args: dict) -> Any:
+    """The ``environment_name`` :func:`_start_load_run` puts in the load body:
+    the top-level arg, replaced by ``extra``'s when ``extra`` carries the key.
+    ``environment`` / ``env`` strings are not read by the handler, so they do
+    not name where the run lands (pinned by a test)."""
+    name = args.get("environment_name") or None
+    extra = args.get("extra")
+    if isinstance(extra, dict) and "environment_name" in extra:
+        name = extra["environment_name"]
+    return name
 
 
 # -- scoped toolkit (ADR-0010: agents get tools only through this) --------------
@@ -1062,6 +1078,12 @@ def mask_secrets(node: Any) -> Any:
 #: down inside ``spec`` / ``target``), used by the write-scope check.
 _SCOPE_PROJECT_KEYS = ("project_id", "project")
 _SCOPE_ENV_KEYS = ("environment", "environment_name", "env")
+#: execute tools that start traffic on an environment and fall back to the
+#: orchestrator's default one when the call names none, each with the function
+#: that says which environment name the call really sends
+_RUNS_ON_ENVIRONMENT: dict[str, Callable[[dict], Any]] = {
+    "start_load_run": _load_run_environment,
+}
 
 #: How much of a tool result the model may see (bytes of JSON).
 DEFAULT_RESULT_CAP = 64 * 1024
@@ -1118,6 +1140,21 @@ def _scope_values(args: dict, keys: tuple[str, ...]) -> list[str]:
     return found
 
 
+def _inline_environment(args: dict) -> bool:
+    """True when the call carries an environment *document* (anything that is
+    not a name) under an environment key, at the top or inside ``spec`` /
+    ``target`` / ``extra``. The orchestrator prefers such a document over
+    ``environment_name``, so it cannot be held to a scope that lists names."""
+    for holder in (args, *(args.get(n) for n in ("spec", "target", "extra"))):
+        if not isinstance(holder, dict):
+            continue
+        for k in _SCOPE_ENV_KEYS:
+            v = holder.get(k)
+            if v is not None and not isinstance(v, str):
+                return True
+    return False
+
+
 def _outside(values: list[str], allowed: tuple[str, ...]) -> str | None:
     if "*" in allowed:
         return None
@@ -1136,7 +1173,12 @@ def check_write_scope(scope: ToolScope, spec: ToolSpec, args: dict) -> str | Non
     * a call naming a project or environment must name one in scope
       (``"*"`` in the scope list allows any);
     * a write that names neither (connections, tables, starter flows,
-      variables: global registry objects) needs ``"*"`` in ``projects``.
+      variables: global registry objects) needs ``"*"`` in ``projects``;
+    * under a scope limited to named environments (no ``"*"``), a call may
+      not carry an inline environment document, and a tool that starts
+      traffic on an environment (``_RUNS_ON_ENVIRONMENT``) must name one in
+      scope under the key its handler sends: without a name the orchestrator
+      runs it on its default environment.
     """
     if spec.tier == "read":
         return None
@@ -1146,6 +1188,17 @@ def check_write_scope(scope: ToolScope, spec: ToolSpec, args: dict) -> str | Non
         return f"project '{bad}' is outside this agent's write scope"
     if bad := _outside(envs, scope.environments):
         return f"environment '{bad}' is outside this agent's write scope"
+    if "*" not in scope.environments:
+        if _inline_environment(args):
+            return ("an inline environment cannot be held to this agent's write scope; "
+                    "name a saved environment")
+        if lands_on := _RUNS_ON_ENVIRONMENT.get(spec.name):
+            name = lands_on(args)
+            if not isinstance(name, str) or not name:
+                return (f"{spec.name} names no environment in environment_name and this "
+                        "agent's write scope is limited to named environments")
+            if name not in scope.environments:
+                return f"environment '{name}' is outside this agent's write scope"
     if not projects and not envs and "*" not in scope.projects:
         return "global registry writes need '*' in the agent's project scope"
     return None

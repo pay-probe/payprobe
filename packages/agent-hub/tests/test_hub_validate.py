@@ -245,3 +245,40 @@ def test_executor_and_reviewer_must_differ():
     assert any(
         "reviews unknown" in x for x in validate_workflow_spec(wf, _registry(reviewer="advisor"))
     )
+
+
+def test_a_condition_outside_the_subset_is_refused_at_publish():
+    """Assessment item 69: `rerun.passed` reads like it should work and failed
+    the node only when it ran. Publishing now reads the expression."""
+
+    def problems(expr, inputs=None):
+        wf = WorkflowSpec.model_validate(
+            {
+                "inputs": inputs or {},
+                "nodes": [
+                    {"id": "look", "type": "tool", "tool": "list_runs"},
+                    {"id": "c", "type": "condition", "expr": expr},
+                ],
+                "edges": [
+                    {"from": "look", "to": "c"},
+                    {"from": "c", "to": "end", "when": "true"},
+                    {"from": "c", "to": "end", "when": "false"},
+                ],
+            }
+        )
+        return validate_workflow_spec(wf, {}.get)
+
+    assert problems("${look.count} > 0") == []
+    assert problems("${inputs.tps} > 100 and true", {"tps": "rate"}) == []
+    # a field nothing produces is None at run time, by design: not refused
+    assert problems("${look.no_such_field} == null") == []
+    bare = problems("look.count > 0")
+    assert len(bare) == 1 and "node 'c'" in bare[0] and "Attribute" in bare[0]
+    assert (
+        "len" in problems("len(${look.items}) > 0")[0]
+        or "Call" in problems("len(${look.items}) > 0")[0]
+    )
+    assert "bad condition" in problems("${look.count} >")[0]
+    # a reference to a node that does not exist would always be None
+    typo = problems("${lokk.count} > 0")
+    assert typo == ["node 'c': condition reads 'lokk', which is neither 'inputs' nor a node"]

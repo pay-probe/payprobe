@@ -1,7 +1,7 @@
 """${...} templating and the condition evaluator: pure, no database."""
 
 import pytest
-from agent_hub.exprs import ExpressionError, evaluate, lookup, render
+from agent_hub.exprs import ExpressionError, check, evaluate, lookup, refs_in, render
 
 CTX = {
     "inputs": {"network": "main-topology", "tps": 120, "tags": ["smoke", "nats"]},
@@ -78,3 +78,60 @@ def test_evaluate_refuses_everything_outside_the_subset(expr):
 def test_evaluate_ordering_a_non_number_is_an_error_not_a_guess():
     with pytest.raises(ExpressionError):
         evaluate("${review.json.verdict} > 3", CTX)
+
+
+# -- check(): the publish-time twin of evaluate() (assessment item 69) ------------------
+
+GOOD = [
+    '${review.json.verdict} == "approve"',
+    "${inputs.tps} >= 120 and ${inputs.tps} < 200",
+    '"smoke" in ${inputs.tags}',
+    "not ${planner.json}",
+    "${missing.path} == null",
+    "(${inputs.tps} > 500) or (${review.json.verdict} == 'approve')",
+    "${inputs.tps} in [100, 120]",
+    "${rerun.passed} == true",
+    "true",
+    "1 == 1",
+]
+BAD = [
+    "rerun.passed",  # the mistake that prompted the check: no bare node.field
+    "__import__('os').system('id')",
+    "${inputs.tps}.bit_length()",
+    "inputs['tps'] > 1",
+    "len(${inputs.tags}) > 0",
+    "x == 1",
+    "${inputs.tps} + 1 > 100",
+    "lambda: 1",
+    "${inputs.tps} >",
+    "${inputs.tps} is 1",
+    "",
+]
+
+
+@pytest.mark.parametrize("expr", GOOD)
+def test_check_accepts_what_evaluate_runs(expr):
+    check(expr)
+    evaluate(expr, CTX)  # and it does run
+
+
+@pytest.mark.parametrize("expr", BAD)
+def test_check_refuses_what_evaluate_refuses(expr):
+    with pytest.raises(ExpressionError):
+        check(expr)
+    with pytest.raises(ExpressionError):
+        evaluate(expr, CTX)
+
+
+def test_check_looks_at_structure_not_values():
+    # ordering a non-number depends on the data: check accepts, evaluate decides
+    check("${review.json.verdict} > 3")
+    # evaluate stops a comparison chain at the first false link and never
+    # reaches the call; check reads the whole expression
+    assert evaluate("1 > 2 > len(${inputs.tags})", CTX) is False
+    with pytest.raises(ExpressionError):
+        check("1 > 2 > len(${inputs.tags})")
+
+
+def test_refs_in_lists_every_reference():
+    assert refs_in("${a.b} == 1 and ${ inputs.x } in ${c}") == ["a.b", "inputs.x", "c"]

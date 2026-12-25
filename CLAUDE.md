@@ -148,7 +148,10 @@ in `docs/adr/`.
     `approval` node on **every path** to it, checked when a workflow is
     published and again by the engine over the edges that actually fired
     (a gate a condition skipped, or one crossed on its `rejected` edge, gates
-    nothing). A `full` heartbeat needs a human behind it: a user with an
+    nothing). A write or execute `tool` node needs that gate **whatever its
+    `environment` label says** (since 2026-12-25: the label narrows the write
+    scope, it is not proof of where the call lands; do not bring the `mock`
+    exemption back for tool nodes). A `full` heartbeat needs a human behind it: a user with an
     invoke role, or an approved gate; service tokens and event / schedule /
     webhook wakes are refused, and a `full` agent cannot carry an unattended
     trigger. Agents are autonomous only inside one bounded heartbeat (per-wake

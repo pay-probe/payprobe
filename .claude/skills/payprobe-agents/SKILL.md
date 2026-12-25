@@ -50,7 +50,7 @@ write calls a human applies, `full` executes journalled writes inside its write 
 | MCP | group "Agents & workflows (ADR-0010)" on the MCP server (:8200) |
 | Folded-in assistant | `/api/assistant/*` is served by agent-hub's `/assistant` mount; the `assistant` container is a deprecated alias until phase 5 ends |
 | Tables | `agent_hub_definitions`, `agent_hub_versions`, `agent_hub_heartbeats`, `agent_hub_runs`, `agent_hub_approvals`, `agent_hub_plans`, `agent_hub_meta` (pause flag), `agent_hub_platform_runs` (platform runs a workflow `run` node started, ADR-0020), `agent_hub_migrations` (schema 5) |
-| Tests | `packages/agent-hub/tests/test_hub_*.py` (238 on 2026-12-25); CI steps "Test agent-hub" and "agent-golden" (engine, injection pack, run nodes, workflow triggers) |
+| Tests | `packages/agent-hub/tests/test_hub_*.py` (266 on 2026-12-25); CI steps "Test agent-hub" and "agent-golden" (engine, injection pack, run nodes, workflow triggers) |
 
 Health: `curl -s localhost:8600/health` → `schema_version`, `paused`, `alerts` stats,
 `egress` allowlist, `wakes` (`evented`, `scheduled`, `workflows_started`,
@@ -142,9 +142,13 @@ the node's roles or admin and is recorded with the decider. Deciding is a portal
 there is deliberately no MCP tool for it.
 
 Guardrails at publish time (`validate.py`): unknown tools, advisor with write tools, a
-node escalating an agent's mode, a `full` task (or a write/execute `tool` node) outside
-`mock` without an approval ancestor (D3), executor = reviewer, bad edge labels, and the
-`run` node and trigger rules of §4a.
+node escalating an agent's mode, a `full` task outside `mock` without an approval
+ancestor (D3), a write/execute `tool` node without one (since 2026-12-25 an
+`environment: mock` label does not exempt a tool node; it only narrows its write
+scope), a `condition` outside the expression subset (`${node.field} == value`,
+`and` / `or` / `not`, `in`, literals; a bare `node.field` is refused) or reading a node
+that does not exist, executor = reviewer, bad edge labels, and the `run` node and
+trigger rules of §4a.
 
 ## 4a. Run nodes and workflow triggers (ADR-0020)
 
@@ -285,7 +289,11 @@ sent / failed / recent. Without a URL, findings wait in the heartbeat log.
 1. **Allowlist** per agent, validated against the one toolkit registry at publish; a
    tool the model names outside it is refused (`guardrail: true`) and recorded.
 2. **Mode tiers**: advisor = read; plan = writes become `proposed`; full = writes execute
-   inside `write_scope` (projects, environments; `*` = any), else refused. A `full`
+   inside `write_scope` (projects, environments; `*` = any), else refused. Under a scope
+   that lists environments by name, a call carrying an inline environment document is
+   refused, and so is a `start_load_run` without an in-scope `environment_name` (the only
+   key its handler sends; `environment` or `env` as a string does not count, and without
+   a name the run lands on the orchestrator's default environment). A `full`
    heartbeat also needs a human behind it: a user with an invoke role, or an approved
    workflow gate on the executed path. Service tokens (static, `svc`), event, schedule
    and webhook wakes get a recorded `failed` refusal; a `full` agent cannot even be
@@ -300,7 +308,8 @@ sent / failed / recent. Without a URL, findings wait in the heartbeat log.
    `PAYPROBE_SECRET_KEY` is set.
 5. **Journal + revert** for every executed write (invariant #2).
 6. **Human gates**: D3 at publish (an approval's `approved` edge on *every* path to a
-   full task or write tool node) and again in the engine over the edges that fired; a
+   full task or write tool node; a tool node's `mock` label exempts nothing) and again
+   in the engine over the edges that fired; a
    forged upstream `{"decision": "approved"}` changes nothing, a gate a condition
    skipped gates nothing, and an agent republished as `full` after the workflow was
    validated fails its node instead of writing. Deciding, reverting and pausing are a
@@ -355,6 +364,10 @@ and full modes, size, wake input, forged approvals), `tests/test_hub_egress.py`,
 | Publish 403 "publishing a wider grant needs an admin" | an `rbac.edit` holder tried to grow mode, tools, write scope, rbac, triggers, budget or limits; an admin publishes that version |
 | Event never woke anyone | orchestrator lacks `AGENT_HUB_API_URL`, or no active agent declares that `event` trigger (`GET /agents/{name}` → spec.triggers) |
 | Event did not start the workflow | read the `/events` answer or `/health.wakes.workflows_skipped`: `paused`, `duplicate` (same trigger and inputs already in flight), `max_active` (decide or cancel the runs parked at a gate), `own_run` (the event is about a run a workflow started) |
+| Publish refused "tool '...' is tier 'write' and needs an approval node on every path to it (... an environment label does not exempt a tool node)" | since 2026-12-25 a write/execute `tool` node needs a gate whatever its label; put an `approval` above it and reach it over `when: approved` |
+| A workflow that ran before 2026-12-25 now fails a tool node with "no approved gate is on the executed path" | it was published with an ungated `mock`-labelled write/execute tool node; publish a new version with an `approval` above the node |
+| Publish refused "node 'c': Attribute is not allowed in a condition" (or "unknown name", "bad condition", "condition reads 'x', which is neither 'inputs' nor a node") | the condition is outside the expression subset or names a node that does not exist; write references as `${node.field}`, e.g. `${rerun.passed} == true` |
+| Tool call refused "an inline environment cannot be held to this agent's write scope" or "start_load_run names no environment ..." | the agent's (or the labelled tool node's) write scope lists environments by name; pass `environment_name` with one of them and no inline `environment` |
 | Publish refused "a run node needs an approval node on every path to it (ADR-0020)" | put an `approval` above the `run` node and reach it only over `when: approved`; `environment: mock` does not exempt a `run` node |
 | `run` node `failed` "request refused: ..." or the inbox shows "will not start" | the frozen request is invalid: an input was empty, or it referenced a node that had not finished when the gate was requested. Fix the inputs or move the gate below that node, then start again |
 | `run` node `failed` "start outcome unknown after a restart; not replayed" | agent-hub died between saving `starting` and the orchestrator's answer. Look at Run history for a run with the node's label, then start the workflow again |
@@ -374,7 +387,8 @@ and full modes, size, wake input, forged approvals), `tests/test_hub_egress.py`,
 
 ## Provenance and maintenance
 
-§1 counts, §4a, §5, §7 and §8 re-verified 2026-12-24 for ADR-0020 (238 tests; `run`
+§4, §7.2, §7.6 and §8 changed 2026-12-25 with the tool-node gate rule and the condition
+check (266 tests). §1 counts, §4a, §5, §7 and §8 re-verified 2026-12-24 for ADR-0020 (238 tests; `run`
 nodes run end to end with the real engine and REST backend against the orchestrator's
 code in-process, scenario-service stubbed; not yet against a running stack). The rest verified 2026-09-23 against `packages/agent-hub/agent_hub/{main,runner,engine,triggers,
 alerts,egress,seed,validate,store}.py`, the three compose files and nginx confs, and a

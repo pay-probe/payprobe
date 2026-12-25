@@ -102,11 +102,34 @@ def evaluate(expr: str, ctx: dict[str, Any]) -> bool:
     """Evaluate a condition to a bool. Raises :class:`ExpressionError` for
     anything outside the subset, so a bad expression fails the run loudly
     instead of silently taking a branch."""
+    body, refs = _parse(expr, lambda path: lookup(ctx, path))
+    return bool(_walk(body, refs))
+
+
+def check(expr: str) -> None:
+    """Raise :class:`ExpressionError` when ``expr`` is outside the subset,
+    without evaluating it: the publish-time twin of :func:`evaluate`. It looks
+    at structure only, so it also refuses a construct that evaluation would
+    never reach (the right side of a comparison chain that is already false).
+    Values are not judged: a reference to a field nothing produces is ``None``
+    at run time, by design."""
+    body, refs = _parse(expr, lambda path: None)
+    _check(body, refs)
+
+
+def refs_in(expr: str) -> list[str]:
+    """Every ``${path}`` referenced by ``expr``, in order."""
+    return [m.group(1) for m in _REF.finditer(expr)]
+
+
+def _parse(expr: str, resolve: Any) -> tuple[ast.AST, dict[str, Any]]:
+    """Replace each ``${path}`` with a placeholder name bound to
+    ``resolve(path)`` and parse what is left as one expression."""
     refs: dict[str, Any] = {}
 
     def bind(m: re.Match) -> str:
         name = f"__ref{len(refs)}"
-        refs[name] = lookup(ctx, m.group(1))
+        refs[name] = resolve(m.group(1))
         return name
 
     source = _REF.sub(bind, expr)
@@ -114,7 +137,36 @@ def evaluate(expr: str, ctx: dict[str, Any]) -> bool:
         tree = ast.parse(source, mode="eval")
     except SyntaxError as exc:
         raise ExpressionError(f"bad condition {expr!r}: {exc.msg}") from exc
-    return bool(_walk(tree.body, refs))
+    return tree.body, refs
+
+
+def _check(node: ast.AST, refs: dict[str, Any]) -> None:
+    """The structure :func:`_walk` accepts, checked on every branch."""
+    if isinstance(node, ast.Constant):
+        return
+    if isinstance(node, ast.Name):
+        if node.id in refs or node.id.lower() in _LITERALS:
+            return
+        raise ExpressionError(f"unknown name {node.id!r} (use ${{path}} references)")
+    if isinstance(node, ast.BoolOp):
+        for v in node.values:
+            _check(v, refs)
+        return
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        _check(node.operand, refs)
+        return
+    if isinstance(node, ast.Compare):
+        _check(node.left, refs)
+        for op, comp in zip(node.ops, node.comparators, strict=True):
+            if type(op) not in _CMP:
+                raise ExpressionError(f"operator {type(op).__name__} is not supported")
+            _check(comp, refs)
+        return
+    if isinstance(node, (ast.List, ast.Tuple)):
+        for e in node.elts:
+            _check(e, refs)
+        return
+    raise ExpressionError(f"{type(node).__name__} is not allowed in a condition")
 
 
 def _walk(node: ast.AST, refs: dict[str, Any]) -> Any:
@@ -147,4 +199,4 @@ def _walk(node: ast.AST, refs: dict[str, Any]) -> Any:
     raise ExpressionError(f"{type(node).__name__} is not allowed in a condition")
 
 
-__all__ = ["ExpressionError", "evaluate", "lookup", "render"]
+__all__ = ["ExpressionError", "check", "evaluate", "lookup", "refs_in", "render"]

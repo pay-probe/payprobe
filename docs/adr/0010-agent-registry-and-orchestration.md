@@ -1,6 +1,6 @@
 # ADR-0010: Agent registry and orchestration (agent-hub)
 
-**Status:** Accepted (2026-09-24). Phases 1 to 5 implemented 2026-09-23; security review 2026-09-24 (17 fixes, write-through journalling); Go/No-Go by David on the review: Go, 2026-09-24
+**Status:** Accepted (2026-09-24). Phases 1 to 5 implemented 2026-09-23; security review 2026-09-24 (17 fixes, write-through journalling); Go/No-Go by David on the review: Go, 2026-09-24; the `mock` exemption of D3 was withdrawn for `tool` nodes on 2026-12-25 (dated note in the Design section)
 **Date:** 2026-09-22
 **Deciders:** PayProbe maintainers (David + reviewers)
 
@@ -484,7 +484,33 @@ the run ends `rejected`). `agent_task` narrows the agent's mode, never
 escalates (validator and engine both enforce); a plan-mode task that proposed
 writes leaves an `agent_hub_plans` row the approval carries as context. A
 write- or execute-tier `tool` node outside `mock` needs an approval ancestor,
-the same D3 rule as a `full` task. Concurrency is a per-run asyncio lock in
+the same D3 rule as a `full` task.
+
+> **2026-12-25 (assessment item 68; David asked for the gap to be closed,
+> dropping the exemption outright was the implementer's choice and is his to
+> overrule):** a write- or execute-tier `tool` node needs an approval
+> ancestor whatever its `environment` label says. The label was a claim the call did not have to
+> honour: none of the 11 write tools takes an environment, so labelling an
+> `upsert_connection` node `mock` published an ungated registry write, and a
+> `start_load_run` that named no environment ran on the orchestrator's
+> default one. The validator and the engine both dropped the exemption; the
+> label still narrows the node's write scope. The tool layer's write scope
+> was tightened with it: under a scope that lists environments by name, a
+> call carrying an inline environment document is refused (the orchestrator
+> prefers the document over `environment_name`), and so is a
+> `start_load_run` whose `environment_name` is missing or outside the scope
+> (it is the only key the handler sends; a name under `environment` or `env`
+> does not count). A `full` agent task labelled `mock`
+> keeps its exemption; whether it should is open, see the assessment list.
+> Upgrade: a workflow published earlier with an ungated `mock`-labelled write
+> or execute `tool` node stays in the registry and now fails that node at run
+> time with "no approved gate is on the executed path". Publish a new version
+> with an `approval` above it.
+
+The same day (item 69): publishing reads every `condition` expression with
+`exprs.check`, the structural twin of `evaluate`, and refuses one outside the
+subset or one that reads a node that does not exist. A reference to a field
+nothing produces stays legal: it is `None` at run time, by design. Concurrency is a per-run asyncio lock in
 the single agent-hub process (D5: one container); a cross-replica lock is a
 phase-5 item if replicas ever arrive, and it would be a Postgres advisory
 lock, not Redis (D6: the platform Postgres is the only durable tier here).
