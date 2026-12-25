@@ -199,6 +199,29 @@ the untrusted-data envelope on runtime reads, an LLM egress allowlist, and
 the rule that no agent side effect happens without a journal and a gate
 (CLAUDE.md invariants 9 and 10). Operate it with the `payprobe-agents` skill.
 
+**2026-12-24, workflows start runs (ADR-0020).** The line above still holds
+for the model: it cannot start a scenario run, cancel a run or start or stop a
+network (its one start is the older `start_load_run` tool, `full` mode only
+and capped at `AGENT_LOAD_APPROVAL_TPS`). What changed is the *workflow*: a
+`run` node
+starts a scenario run or a load run, waits for it and hands the verdict to the
+next nodes as data (`passed`, `status`, `run_id`, a headline `summary`). The
+engine executes it, not a model: `start_run` is not in the toolkit registry,
+so no allowlist, chat loop or plan can name it (the tripwire is
+`test_no_model_can_name_a_scenario_run_start`). A `run` node is always below
+an approved human gate, with no `mock` exemption; the request is rendered
+when the gate is requested, shown in the inbox, and sent unchanged. It names
+registry content by id and one environment by name; inline environments,
+scenarios and data rows are refused. The engine stops only the platform runs
+it started. Workflows also gained their own `triggers` (event, schedule): a
+triggered run has no roles until a human approves a gate in it, then acts as
+that approver. A toolkit tier for run starts was rejected because the registry
+feeds three model loops; an ungated start on a named environment was rejected
+because the orchestrator's `/schedules` already does unattended runs with a
+human-configured target. Nightly regression is therefore: a schedule starts
+the run, its `run.failed` event triggers the workflow that triages it, and a
+rerun waits at a gate.
+
 ## 7. Security model
 
 Fail-closed JWT gate on every service (`PAYPROBE_ENV=dev|test` opens it for
@@ -237,6 +260,19 @@ rest. The injection pack (`agent-hub/tests/test_hub_injection.py`) and the
 gate pack (`test_hub_gates.py`, `test_hub_auth_hardening.py`) are the
 security case; the review itself is
 `docs/history/2026-09-24-adr-0010-security-review.md`.
+
+**Workflow run nodes and triggers (2026-12-24, ADR-0020):** a `run` node's
+platform call carries an on-behalf-of token whose `sub` and `roles` are the
+invoking user's, or, when an event or a schedule started the workflow, those
+of the human who approved the nearest gate on the executed path (`decide`
+records the approver's roles). The same rule now covers `tool` nodes and gated
+agent tasks. The orchestrator checks no roles (assessment item 9), so today
+this is attribution, and the fence is agent-hub's own: the gate, the frozen
+request, the by-reference request contract. Known gaps, written down in the
+ADR: a start is not idempotent across an engine crash (a node found `starting`
+after a restart is failed, never replayed, and the operator checks the run
+list); the trigger fences use an in-process lock, so a second agent-hub
+replica needs a database lock first.
 
 ## 8. The portal
 
@@ -470,6 +506,18 @@ Accepted). The honest gate here is the same as insight-service's: if the
 agents' findings are not acted on within a few weeks of running, the schedule
 is a cost with no reader and should be turned off, not defended.
 
+Also (added 2026-12-24): **run nodes and workflow triggers (ADR-0020,
+assessment items 61 and 62)** are built on
+`feature/adr-0020-run-nodes-workflow-triggers`: 238 agent-hub tests, the real
+engine and REST backend run end to end against the orchestrator's code
+in-process (scenario-service stubbed), `ng build` clean.
+Owed: a whole workflow with a `run` node against a running stack and the
+portal click-through (runs view, approvals inbox, the Workflows tab guide).
+Deliberately not built: resilience runs and network start/stop as `run` kinds
+(a network start needs a stop that honours stop-ownership), `certify` from a
+workflow (sign-off stays a human act), `map` nodes, loops, per-subject queues
+and finding dedup (items 63 to 67), per-workflow RBAC.
+
 **Eventually (re-evaluate, don't assume):** 12. ADR-0004 Option C (single flow document) — only if the three stores start
 duplicating logic. 13. k8s substrate for the fleet — only if bus+hosts hit real limits; the
 endpoint registry carries over either way.
@@ -587,7 +635,12 @@ assertions, `regressions()` and gates carry it), 0019 secrets at rest required
 outside dev (Accepted 2026-12-12: scenario-service, orchestrator and agent-hub
 refuse to start without `PAYPROBE_SECRET_KEY` unless `PAYPROBE_ENV` is a dev
 value; each file-backed store encrypts plaintext left from before the key on
-its next load; secret-marked variables are encrypted, which they never were). The finished build specs of the major
+its next load; secret-marked variables are encrypted, which they never were),
+0020 run nodes and workflow triggers (Accepted 2026-12-24: a workflow `run`
+node starts a scenario run or a load run below an approved gate, with the
+request frozen at the gate and the verdict returned as data; the engine
+executes it, no model can name it; workflows start on events and schedules
+with four fences and hold no roles until a human approves). The finished build specs of the major
 subsystems live in `docs/history/`, in the order they landed;
 `docs/history/PROGRESS.md` and `docs/history/project-review.md` capture the
 mid-project hardening pass. The

@@ -82,16 +82,20 @@ jobs:
         run: |
           pip install -e packages/payprobe_common
           cd packages/agent-hub && pip install -e ".[dev]" && pytest tests/ -v
-      - name: agent-golden (ADR-0010 reference workflows + injection pack)
+      - name: agent-golden (ADR-0010 reference workflows + injection pack, ADR-0020 run nodes + triggers)
         # The security case for the agents, kept visible as its own step: the
         # two reference workflows complete under FakeLLM with a human approval
         # mid-flow, a reviewer blocks a bad plan, a kill mid-run resumes, and
         # hostile tool results / inputs never move an agent off its allowlist,
-        # past its mode or outside its write scope. Same database as above.
+        # past its mode or outside its write scope. ADR-0020: a run node starts
+        # only below an approved gate with the request the approver saw, the
+        # engine stops only the platform run it started, and a triggered
+        # workflow holds no roles until a human approves. Same database as above.
         env:
           AGENT_HUB_TEST_DATABASE_URL: postgresql://payprobe:test@localhost:5432/payprobe_test
         run: |
-          cd packages/agent-hub && pytest tests/test_hub_engine.py tests/test_hub_injection.py -v
+          cd packages/agent-hub && pytest tests/test_hub_engine.py tests/test_hub_injection.py \
+            tests/test_hub_run_nodes.py tests/test_hub_workflow_triggers.py -v
       - name: Guard the showcase demo (offline)
         # scripts/showcase.py has no importer of its own — this test locks its
         # generated docs + API-call shapes against the real models/services.

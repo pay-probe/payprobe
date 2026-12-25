@@ -6,12 +6,15 @@ description: >
   where its output lands, the approvals inbox, every way an agent gets woken (portal, MCP,
   schedule, orchestrator events, signed inbound webhooks), the alert webhook, and the safety
   model (modes, allowlist, write scope, journal + revert, approval gates, egress allowlist,
-  pause). Load this when the task mentions: agent-hub, :8600, "wake an agent", heartbeat,
+  pause); plus workflow `run` nodes (a workflow starts a scenario run or a load run below a
+  gate and branches on the verdict) and workflow triggers (ADR-0020). Load this when the
+  task mentions: agent-hub, :8600, "wake an agent", heartbeat,
   observer / failure-triage / certification-planner / plan-executor / reviewer / config /
   scenario-author, workflow run, approvals inbox, "agent did nothing", "agents paused",
   "budget_exceeded", "orphaned by restart", "egress refused", AGENT_HUB_*, /api/agents,
-  "how do I get the agent's output", "agents are spending tokens", or adding a new builtin
-  agent or workflow.
+  "how do I get the agent's output", "agents are spending tokens", "run node", "workflow
+  trigger", "rerun after a failure", "workflow did not start", "start outcome unknown", or
+  adding a new builtin agent or workflow.
 ---
 
 # PayProbe — Agents (agent-hub, ADR-0010)
@@ -34,7 +37,7 @@ Jargon: an **agent** is a versioned definition (role, instructions, tool allowli
 write scope, limits, budget, triggers, RBAC), not a process. A **heartbeat** is one
 bounded wake of an agent: a short LLM tool-calling loop that ends in a durable record. A
 **workflow** is a JSON DAG of nodes (agent tasks, tool calls, conditions, human
-approvals). **Mode** is what an agent may do: `advisor` reads only, `plan` proposes exact
+approvals, and platform runs since ADR-0020). **Mode** is what an agent may do: `advisor` reads only, `plan` proposes exact
 write calls a human applies, `full` executes journalled writes inside its write scope.
 
 ## 1. Where things are
@@ -46,11 +49,12 @@ write calls a human applies, `full` executes journalled writes inside its write 
 | API through the portal | `http://localhost:8080/api/agents/...` (nginx → agent-hub) with your user JWT |
 | MCP | group "Agents & workflows (ADR-0010)" on the MCP server (:8200) |
 | Folded-in assistant | `/api/assistant/*` is served by agent-hub's `/assistant` mount; the `assistant` container is a deprecated alias until phase 5 ends |
-| Tables | `agent_hub_definitions`, `agent_hub_versions`, `agent_hub_heartbeats`, `agent_hub_runs`, `agent_hub_approvals`, `agent_hub_plans`, `agent_hub_meta` (pause flag), `agent_hub_migrations` (schema 3) |
-| Tests | `packages/agent-hub/tests/test_hub_*.py` (154 on 2026-09-23); CI steps "Test agent-hub" and "agent-golden" |
+| Tables | `agent_hub_definitions`, `agent_hub_versions`, `agent_hub_heartbeats`, `agent_hub_runs`, `agent_hub_approvals`, `agent_hub_plans`, `agent_hub_meta` (pause flag), `agent_hub_platform_runs` (platform runs a workflow `run` node started, ADR-0020), `agent_hub_migrations` (schema 5) |
+| Tests | `packages/agent-hub/tests/test_hub_*.py` (238 on 2026-12-25); CI steps "Test agent-hub" and "agent-golden" (engine, injection pack, run nodes, workflow triggers) |
 
 Health: `curl -s localhost:8600/health` → `schema_version`, `paused`, `alerts` stats,
-`egress` allowlist. `/api/agents/health` through the portal is the same, public.
+`egress` allowlist, `wakes` (`evented`, `scheduled`, `workflows_started`,
+`workflows_skipped` by reason). `/api/agents/health` through the portal is the same, public.
 
 ## 2. The builtins (seeded on first start; missing ones added on later starts)
 
@@ -139,7 +143,105 @@ there is deliberately no MCP tool for it.
 
 Guardrails at publish time (`validate.py`): unknown tools, advisor with write tools, a
 node escalating an agent's mode, a `full` task (or a write/execute `tool` node) outside
-`mock` without an approval ancestor (D3), executor = reviewer, bad edge labels.
+`mock` without an approval ancestor (D3), executor = reviewer, bad edge labels, and the
+`run` node and trigger rules of §4a.
+
+## 4a. Run nodes and workflow triggers (ADR-0020)
+
+A **`run` node** makes a workflow start a platform run and use its verdict. The engine
+executes it. It is not a toolkit tool: no agent allowlist, chat or plan can name it.
+
+| Field | Meaning |
+|---|---|
+| `kind` | `scenario_run` (`POST /runs`) or `load_run` (`POST /load-runs`) |
+| `request` | what to run, by id. `environment_name` is required. `scenario_run` needs one of `scenario_ids`, `project_id`, `set_id` and may set `label`, `data_table`, `requires_topology`, `fixtures`. `load_run` needs `scenario_ids` or `mix` (`[{scenario_id, weight}]`) and may set `provision_scenario_id`, `label`, `type`, `duration_s`, `workers`, the `*_tps` and `spike_*` fields, `ramp_s`, `connections`. Any other key (inline `environment`, `scenarios`, `dataset`, `debug`) is refused |
+| `timeout_s` | how long the node waits, default 3600 s. On timeout the node fails and the engine stops the platform run |
+
+Rules, all in machinery:
+
+1. **Always gated.** Every path to a `run` node crosses an approval's `approved` edge.
+   Checked at publish and again over the edges that fired. No `mock` exemption.
+2. **Frozen request.** When the gate is requested, the engine renders the request of
+   every `run` node below it. The inbox shows it under "approving starts N platform
+   run(s)" (`context.runs`), and that object is what is sent. A reference
+   (`${node.field}`) may name `inputs` or an upstream node only; a node that had not
+   finished when the gate was requested fails the `run` node with a message.
+3. **Verdict is data.** The node ends `done` with `{kind, run_id, status, passed,
+   environment, label, summary}`. `passed` is `status == passed` for a scenario run and
+   `status == completed` for a load run (a load run that ran to its end is `passed`
+   whatever its errors, and so is one stopped by hand from its page: judge
+   `summary.errors`, `summary.p95_ms`, `summary.sent`). `summary` is a
+   headline: scenario run `total`, `passed`, `not_passed`, `not_passed_scenarios` (up to
+   20); load run `sent`, `received`, `errors`, `tps`, `target_tps`, `elapsed_s`,
+   `p50_ms`, `p95_ms`, `p99_ms`, `max_ms`. Route with a `condition` whose `expr` is `${rerun.passed} == true` (a bare `rerun.passed` is not in the expression subset and fails the node).
+4. **Stop-ownership.** Cancel, timeout or a failed sibling stops the platform runs this
+   workflow run started (`platform_run` on the node state), never another run.
+5. **Who it runs as.** The user who started the workflow; for a triggered run, the
+   human who approved the nearest gate on the executed path. The orchestrator checks
+   no roles today, so this is attribution.
+6. **Restart.** A `running` node is re-attached from the row. A node found `starting`
+   is failed with "start outcome unknown after a restart; not replayed": check the
+   orchestrator's run list before starting the workflow again.
+
+**Triggers** start a workflow without a person: `spec.triggers`, up to 8 entries.
+
+| Field | Meaning |
+|---|---|
+| `kind` | `event` (with `event`, e.g. `run.failed`) or `schedule` (with `interval_sec` ≥ 30 or `daily_at` HH:MM UTC) |
+| `inputs` | a value for every declared workflow input. An event trigger may use `${event.<field>}` (`run_id`, `status`, `environment`, `scenario_ids`, `error`, `summary`); a schedule trigger takes literals |
+| `max_active` | triggered runs of this workflow in flight at once, 1 to 20, default 5 |
+
+A triggered run starts as `event:<name>` or `scheduler` with no roles. It reads; a
+`run` node, a write tool or a `full` task waits at its gate. A start is skipped, with
+the reason in the `/events` answer (`workflows`) and in `/health.wakes`:
+
+| Skip | When |
+|---|---|
+| `paused` | agents are paused |
+| `duplicate` | a run of the same workflow from the same trigger with identical inputs is in flight |
+| `max_active` | `max_active` triggered runs of the workflow are in flight (a run parked at a gate counts) |
+| `own_run` | the event's `run_id` is a platform run a workflow started (no loop on its own reruns) |
+
+Nightly regression: Execution → Schedules starts the run (the orchestrator's
+`/schedules`); a workflow with an `event` trigger on `run.failed` triages it; the
+rerun waits at a gate. An example that publishes against the builtins:
+
+```json
+{
+  "description": "After a failed run: triage it, ask a human, rerun the same scenarios.",
+  "inputs": {
+    "run_id": "The failed run.",
+    "scenario_ids": "Scenario ids to run again.",
+    "environment": "Environment name."
+  },
+  "nodes": [
+    {"id": "triage", "type": "agent_task", "agent": "failure-triage",
+     "input": {"run_id": "${inputs.run_id}"}},
+    {"id": "gate", "type": "approval", "roles": ["admin", "operator"], "timeout_s": 86400},
+    {"id": "rerun", "type": "run", "kind": "scenario_run", "timeout_s": 1800,
+     "request": {"scenario_ids": "${inputs.scenario_ids}",
+                 "environment_name": "${inputs.environment}",
+                 "label": "rerun after triage"}},
+    {"id": "green", "type": "condition", "expr": "${rerun.passed} == true"},
+    {"id": "second-look", "type": "agent_task", "agent": "failure-triage",
+     "input": {"run_id": "${rerun.run_id}"}}
+  ],
+  "edges": [
+    {"from": "triage", "to": "gate"},
+    {"from": "gate", "to": "rerun", "when": "approved"},
+    {"from": "rerun", "to": "green"},
+    {"from": "green", "to": "end", "when": "true"},
+    {"from": "green", "to": "second-look", "when": "false"},
+    {"from": "second-look", "to": "end"}
+  ],
+  "triggers": [
+    {"kind": "event", "event": "run.failed", "max_active": 3,
+     "inputs": {"run_id": "${event.run_id}",
+                "scenario_ids": "${event.scenario_ids}",
+                "environment": "${event.environment}"}}
+  ]
+}
+```
 
 ## 5. Every way an agent wakes
 
@@ -154,6 +256,10 @@ node escalating an agent's mode, a `full` task (or a write/execute `tool` node) 
 Event- and webhook-woken agents act under a principal with no roles: an advisor reads
 fine; any write is refused downstream by ordinary RBAC until a workflow with an approval
 carries a human's authority. Wakes on a busy agent coalesce onto its running heartbeat.
+
+The same events and the same 30 s tick also start **workflows** that declare `triggers`
+(§4a). `POST /events` answers `{"event", "woken": [...], "workflows": [...]}`: one row
+per workflow trigger, started or skipped with a reason.
 
 Signing a webhook from a shell:
 
@@ -203,7 +309,9 @@ sent / failed / recent. Without a URL, findings wait in the heartbeat log.
    the host of `ASSIST_LLM_BASE_URL`, or `AGENT_HUB_EGRESS_ALLOW` entries (https unless
    listed); otherwise the heartbeat fails with `egress refused` and nothing is sent.
 8. **Pause** (`PUT /pause`, Agents page button): checked before every LLM and tool call,
-   including workflow `tool` nodes.
+   including workflow `tool` nodes, before a `run` node starts, and before any trigger
+   starts a workflow. A platform run already started keeps running: stop it by
+   cancelling the workflow run.
 9. **Limits and budget** per heartbeat and per day; **coalescing** (one running
    heartbeat per agent); **restart watchdog** (`orphaned by restart`). **Hub-wide
    quotas** on top (`/health.quotas`; `0` = off): `AGENT_HUB_DAILY_TOKENS` (default 5M,
@@ -218,9 +326,15 @@ sent / failed / recent. Without a URL, findings wait in the heartbeat log.
 10. **Deterministic post-checks** (`agent_hub/postcheck.py`): where the platform holds
     the evidence it overrides the answer (today: `regression` vs run history), keeping
     the model's claim beside it. Advice stays advice; facts come from the registry.
+11. **Run starts are the engine's, behind a gate** (ADR-0020, §4a): no tool starts a
+    scenario run, cancels a run or starts or stops a network. A model's one start is
+    `start_load_run` (`full` mode, capped by `AGENT_LOAD_APPROVAL_TPS`). Never add a
+    start or stop to `agent_toolkit.REGISTRY`; the tripwire is
+    `test_no_model_can_name_a_scenario_run_start`.
 
 The proof is `tests/test_hub_injection.py` (hostile results, an obedient model, plan
-and full modes, size, wake input, forged approvals) and `tests/test_hub_egress.py`.
+and full modes, size, wake input, forged approvals), `tests/test_hub_egress.py`,
+`tests/test_hub_run_nodes.py` and `tests/test_hub_workflow_triggers.py`.
 
 ## 8. Symptom → cause
 
@@ -240,6 +354,12 @@ and full modes, size, wake input, forged approvals) and `tests/test_hub_egress.p
 | Node `failed` "no approved gate is on the executed path" | the run reached a `full` task or write tool node on a path with no `approved` decision (a skipped or rejected gate, or an agent republished as `full`); fix the workflow so every path crosses a gate |
 | Publish 403 "publishing a wider grant needs an admin" | an `rbac.edit` holder tried to grow mode, tools, write scope, rbac, triggers, budget or limits; an admin publishes that version |
 | Event never woke anyone | orchestrator lacks `AGENT_HUB_API_URL`, or no active agent declares that `event` trigger (`GET /agents/{name}` → spec.triggers) |
+| Event did not start the workflow | read the `/events` answer or `/health.wakes.workflows_skipped`: `paused`, `duplicate` (same trigger and inputs already in flight), `max_active` (decide or cancel the runs parked at a gate), `own_run` (the event is about a run a workflow started) |
+| Publish refused "a run node needs an approval node on every path to it (ADR-0020)" | put an `approval` above the `run` node and reach it only over `when: approved`; `environment: mock` does not exempt a `run` node |
+| `run` node `failed` "request refused: ..." or the inbox shows "will not start" | the frozen request is invalid: an input was empty, or it referenced a node that had not finished when the gate was requested. Fix the inputs or move the gate below that node, then start again |
+| `run` node `failed` "start outcome unknown after a restart; not replayed" | agent-hub died between saving `starting` and the orchestrator's answer. Look at Run history for a run with the node's label, then start the workflow again |
+| `run` node `failed` "timed out waiting for the platform run" | `timeout_s` (default 3600 s) elapsed; the engine asked the orchestrator to stop the run (`platform_run_stopped`, or `platform_run_stop_error` when that failed: stop it from its own page) |
+| Workflow looks stuck `running` on a `run` node | it is waiting for the platform run: open the link in the runs view (`/run-monitor/<id>` or `/load/<id>`); cancel the workflow run to stop it |
 
 ## 9. Adding a builtin agent or workflow
 
@@ -254,7 +374,9 @@ and full modes, size, wake input, forged approvals) and `tests/test_hub_egress.p
 
 ## Provenance and maintenance
 
-Verified 2026-09-23 against `packages/agent-hub/agent_hub/{main,runner,engine,triggers,
+§1 counts, §4a, §5, §7 and §8 re-verified 2026-12-24 for ADR-0020 (238 tests; `run`
+nodes run end to end with the real engine and REST backend against the orchestrator's
+code in-process, scenario-service stubbed; not yet against a running stack). The rest verified 2026-09-23 against `packages/agent-hub/agent_hub/{main,runner,engine,triggers,
 alerts,egress,seed,validate,store}.py`, the three compose files and nginx confs, and a
 live stack (first real scheduled `observer` wake on Anthropic Haiku, MCP tools driven
 from inside the mcp-server container). Re-verify before trusting:

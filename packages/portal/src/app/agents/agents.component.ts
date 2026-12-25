@@ -74,7 +74,8 @@ const POLL_MS = 15_000;
  * Agent principals and JSON-DAG workflows, each versioned: drafts are editable
  * JSON, published versions are immutable, one version is active. Validation
  * (unknown tools, read-only advisor rule, approval-before-full, executor ≠
- * reviewer) is the server's; this page surfaces the problems list verbatim.
+ * reviewer, and the ADR-0020 rules for `run` nodes and triggers) is the
+ * server's; this page surfaces the problems list verbatim.
  * The list polls through PollHealth so a dead agent-hub is never mistaken for
  * an empty registry.
  */
@@ -388,6 +389,63 @@ const POLL_MS = 15_000;
             <p class="muted">Select a {{ kind() }} to see its versions.</p>
           }
 
+          @if (kind() === "workflow") {
+            <details class="catalog guide">
+              <summary>
+                Guide: starting platform runs and triggers (ADR-0020)
+              </summary>
+              <ol>
+                <li>
+                  A <span class="mono">run</span> node starts a scenario run or
+                  a load run, waits for it and hands the verdict to the next
+                  nodes (<span class="mono">passed</span>,
+                  <span class="mono">status</span>,
+                  <span class="mono">run_id</span>). A red run is a result to
+                  branch on, not a failed node. For a load run
+                  <span class="mono">passed</span> only means it ran to its end,
+                  also when someone stopped it by hand: judge
+                  <span class="mono">summary.errors</span> and
+                  <span class="mono">summary.p95_ms</span> in a condition.
+                </li>
+                <li>
+                  Every path to a run node must cross an
+                  <span class="mono">approval</span> node on its
+                  <span class="mono">approved</span> edge. There is no
+                  exemption. The approver sees the exact request in the inbox,
+                  and that request is what is sent.
+                </li>
+                <li>
+                  The request names registry content by id: scenario ids, a
+                  project or a set, and one
+                  <span class="mono">environment_name</span>. Inline
+                  environments, scenarios and data rows are refused.
+                </li>
+                <li>
+                  A <span class="mono">triggers</span> entry starts the workflow
+                  on an event or a schedule. A triggered run has no roles until
+                  a human approves a gate. A start is skipped while agents are
+                  paused, while a run with the same inputs is in flight, at
+                  <span class="mono">max_active</span> runs in flight, and when
+                  the event is about a run a workflow started itself.
+                </li>
+                <li>
+                  Cancelling the workflow run, or its timeout, stops the
+                  platform run this node started and nothing else.
+                </li>
+              </ol>
+              <div class="tsub">a run node</div>
+              <pre class="pre">{{ guideRunNode }}</pre>
+              <div class="tsub">a trigger</div>
+              <pre class="pre">{{ guideTrigger }}</pre>
+              <div class="muted">
+                A nightly regression: create the schedule under Execution →
+                Schedules (it starts the run), then give a workflow an event
+                trigger on <span class="mono">run.failed</span> or
+                <span class="mono">run.completed</span>.
+              </div>
+            </details>
+          }
+
           @if (catalog(); as c) {
             <details class="catalog">
               <summary>Tool catalog ({{ c.tools.length }} tools)</summary>
@@ -662,6 +720,27 @@ const POLL_MS = 15_000;
         margin-top: 8px;
         font-size: 13px;
       }
+      .guide ol {
+        margin: 8px 0;
+        padding-left: 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .guide .pre {
+        margin: 2px 0 8px;
+        padding: 6px 8px;
+        border-radius: 6px;
+        background: var(--pp-surface-soft, rgba(127, 127, 127, 0.08));
+        font-size: 12px;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .guide .tsub {
+        font-size: 11.5px;
+        color: var(--pp-text-muted, #6b7280);
+        text-transform: uppercase;
+      }
       .catalog__grid {
         display: grid;
         grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
@@ -724,6 +803,37 @@ export class AgentsComponent implements OnInit, OnDestroy {
     const v = this.version();
     return v && this.kind() === "agent" ? (v.spec as AgentSpec) : null;
   });
+
+  /** Guide examples (ADR-0020), kept as text so braces need no escaping. */
+  readonly guideRunNode = JSON.stringify(
+    {
+      id: "rerun",
+      type: "run",
+      kind: "scenario_run",
+      timeout_s: 1800,
+      request: {
+        scenario_ids: "${inputs.scenario_ids}",
+        environment_name: "${inputs.environment}",
+        label: "rerun after triage",
+      },
+    },
+    null,
+    2,
+  );
+  readonly guideTrigger = JSON.stringify(
+    {
+      kind: "event",
+      event: "run.failed",
+      max_active: 3,
+      inputs: {
+        run_id: "${event.run_id}",
+        scenario_ids: "${event.scenario_ids}",
+        environment: "${event.environment}",
+      },
+    },
+    null,
+    2,
+  );
 
   editorText = "";
   newName = "";

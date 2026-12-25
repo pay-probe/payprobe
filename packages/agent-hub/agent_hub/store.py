@@ -176,6 +176,22 @@ CREATE INDEX IF NOT EXISTS agent_hub_heartbeats_subject
   ON agent_hub_heartbeats (subject, started_at DESC) WHERE subject IS NOT NULL;
 """,
     ),
+    (
+        # ADR-0020: the platform runs a workflow's `run` nodes started. One row
+        # per start. Read when a platform event arrives (is this run ours? then
+        # it triggers no workflow) and as the record of what the engine owns.
+        5,
+        """
+CREATE TABLE IF NOT EXISTS agent_hub_platform_runs (
+  platform_run_id TEXT NOT NULL,
+  kind            TEXT NOT NULL,
+  run_id          TEXT NOT NULL REFERENCES agent_hub_runs (id) ON DELETE CASCADE,
+  node_id         TEXT NOT NULL,
+  started_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (platform_run_id, kind)
+);
+""",
+    ),
 ]
 
 
@@ -262,7 +278,7 @@ class RegistryStore:
     async def reset(self) -> None:
         """Test helper: wipe registry data (schema stays)."""
         await self._pool.execute(
-            "TRUNCATE agent_hub_approvals, agent_hub_plans, agent_hub_runs, "
+            "TRUNCATE agent_hub_platform_runs, agent_hub_approvals, agent_hub_plans, agent_hub_runs, "
             "agent_hub_heartbeats, agent_hub_versions, agent_hub_definitions, agent_hub_meta"
         )
 
@@ -901,6 +917,51 @@ class RegistryStore:
             run = await self.get_run(run_id)  # raises NotFound
             raise Conflict(f"run '{run_id}' is {run['status']}, not active")
         return await self.get_run(run_id)
+
+    # -- platform runs and triggers (ADR-0020) -------------------------------------------
+
+    async def add_platform_run(
+        self, platform_run_id: str, kind: str, run_id: str, node_id: str
+    ) -> None:
+        """Record a platform run a workflow's ``run`` node started."""
+        await self._pool.execute(
+            "INSERT INTO agent_hub_platform_runs (platform_run_id, kind, run_id, node_id) "
+            "VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+            platform_run_id,
+            kind,
+            run_id,
+            node_id,
+        )
+
+    async def is_platform_run(self, platform_run_id: str) -> bool:
+        """Did a workflow start this platform run? (the trigger loop guard)"""
+        return bool(
+            await self._pool.fetchval(
+                "SELECT 1 FROM agent_hub_platform_runs WHERE platform_run_id=$1 LIMIT 1",
+                platform_run_id,
+            )
+        )
+
+    async def last_triggered_at(self, workflow: str, trigger: str) -> Any:
+        """Newest ``started_at`` of a run that trigger started (tz-aware), or None."""
+        return await self._pool.fetchval(
+            "SELECT MAX(started_at) FROM agent_hub_runs "
+            "WHERE workflow=$1 AND principal->>'trigger'=$2",
+            workflow,
+            trigger,
+        )
+
+    async def active_triggered_runs(self, workflow: str) -> list[dict]:
+        """Active runs of ``workflow`` that a trigger started: id, trigger, inputs."""
+        rows = await self._pool.fetch(
+            "SELECT id, principal->>'trigger' AS trigger, inputs FROM agent_hub_runs "
+            "WHERE workflow=$1 AND status IN ('running', 'waiting') AND principal ? 'trigger' "
+            "ORDER BY started_at",
+            workflow,
+        )
+        return [
+            {"id": r["id"], "trigger": r["trigger"], "inputs": _loads(r["inputs"])} for r in rows
+        ]
 
     # -- approvals ---------------------------------------------------------------------
 

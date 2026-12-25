@@ -34,7 +34,14 @@ export interface AgentSpec {
 
 export interface WorkflowNode {
   id: string;
-  type: "agent_task" | "tool" | "condition" | "approval" | "parallel" | "join";
+  type:
+    | "agent_task"
+    | "tool"
+    | "condition"
+    | "approval"
+    | "parallel"
+    | "join"
+    | "run";
   agent?: string;
   mode?: AgentMode;
   environment?: string;
@@ -42,7 +49,23 @@ export interface WorkflowNode {
   tool?: string;
   expr?: string;
   roles?: string[];
+  /** run (ADR-0020): which platform run the engine starts, and its request */
+  kind?: PlatformRunKind;
+  request?: Record<string, unknown>;
   [k: string]: unknown;
+}
+
+/** ADR-0020: the platform runs a workflow `run` node can start. */
+export type PlatformRunKind = "scenario_run" | "load_run";
+
+/** ADR-0020: what starts a workflow without a human pressing Start. */
+export interface WorkflowTrigger {
+  kind: "schedule" | "event";
+  interval_sec?: number | null;
+  daily_at?: string | null;
+  event?: string | null;
+  inputs?: Record<string, unknown>;
+  max_active?: number;
 }
 
 export interface WorkflowSpec {
@@ -50,6 +73,7 @@ export interface WorkflowSpec {
   inputs?: Record<string, string>;
   nodes: WorkflowNode[];
   edges: { from: string; to: string; when?: string | null }[];
+  triggers?: WorkflowTrigger[];
 }
 
 export type VersionStatus = "draft" | "active" | "superseded" | "retired";
@@ -260,6 +284,7 @@ export type RunStatus =
 export type NodeStatus =
   | "pending"
   | "deferred"
+  | "starting"
   | "running"
   | "waiting"
   | "done"
@@ -283,6 +308,32 @@ export interface NodeState {
   /** tool: journalled writes (revertable) */
   journal?: unknown[];
   retry_at?: number;
+  /** run (ADR-0020): the platform run this node started, and who it acts as */
+  platform_run?: { kind: PlatformRunKind; id: string };
+  acting?: { sub?: string | null; roles?: string[]; dev?: boolean };
+  approved_gate?: string;
+  approved_request?: Record<string, unknown>;
+  platform_run_stopped?: boolean;
+  platform_run_stop_error?: string;
+}
+
+/** A finished `run` node's result (ADR-0020): the platform's verdict as data. */
+export interface PlatformRunVerdict {
+  kind: PlatformRunKind;
+  run_id: string;
+  status: string;
+  passed: boolean;
+  environment?: string | null;
+  label?: string | null;
+  summary?: unknown;
+}
+
+/** One entry of an approval's `context.runs`: what approving lets start. */
+export interface ApprovalWillRun {
+  node: string;
+  kind: PlatformRunKind;
+  request: Record<string, unknown>;
+  error?: string;
 }
 
 export interface RunSummary {
@@ -305,7 +356,7 @@ export interface RunDetail extends Omit<RunSummary, "n_done" | "n_nodes"> {
   inputs: Record<string, unknown>;
   node_states: Record<string, NodeState>;
   results: Record<string, unknown>;
-  principal: { sub?: string; roles?: string[] };
+  principal: { sub?: string; roles?: string[]; trigger?: string };
 }
 
 export type ApprovalStatus =
@@ -325,6 +376,8 @@ export interface Approval {
     inputs?: Record<string, unknown>;
     results?: Record<string, unknown>;
     plans?: string[];
+    /** ADR-0020: run requests frozen when this gate was requested */
+    runs?: ApprovalWillRun[];
   };
   status: ApprovalStatus;
   decided_by: string | null;

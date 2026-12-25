@@ -29,6 +29,20 @@ Node semantics:
                    ``rejected``.
 * ``parallel`` / ``join``  pass-through markers: any node with several
                    predecessors already waits for all of them.
+* ``run``          (ADR-0020) starts a scenario run or a load run on the
+                   platform and waits for its verdict. Always below an
+                   approved gate; the request is rendered when that gate is
+                   requested and sent unchanged afterwards. The node is
+                   ``starting`` (saved before the POST), then ``running`` with
+                   the platform run id on the row while a watcher polls. A red
+                   verdict is data (``passed: false``); the node fails only
+                   when the start is refused, the run vanishes or the wait
+                   times out. The engine stops the platform runs it started
+                   when the workflow run is cancelled or fails, and no others.
+
+Who a node acts as: the user who started the run, or, when a trigger started
+it, the human who approved the nearest gate on the executed path. A triggered
+run therefore reads under a role-less principal until a human decides a gate.
 
 A node becomes ready when every incoming edge is resolved and at least one
 fired; if none fired it is ``skipped`` (and its successors resolve through
@@ -51,6 +65,7 @@ from typing import Any
 from payprobe_common import agent_toolkit as tk
 from payprobe_common.crypto import default_box
 
+from . import runs
 from .alerts import Alerter, extract_json
 from .exprs import ExpressionError, evaluate, render
 from .models import END, MODE_RANK, AgentSpec, Edge, Node, WorkflowSpec
@@ -65,8 +80,11 @@ TERMINAL = ("done", "failed", "cancelled", "rejected")
 #: launch one heartbeat (the wake code path); returns the row, which may be a
 #: refusal (``paused`` / ``budget_exceeded``) or ``coalesced``
 HeartbeatLauncher = Callable[..., Awaitable[dict]]
-#: a toolkit backend acting for the run's invoking user
-ToolBackend = Callable[[dict], Any]
+#: a platform backend for a run, acting as ``principal`` (default: the run's)
+ToolBackend = Callable[..., Any]
+
+#: node states that are neither finished nor startable
+_IN_FLIGHT = ("starting", "running", "waiting", "deferred")
 
 
 def _now() -> str:
@@ -142,6 +160,16 @@ class Engine:
                 for nid, st in states.items():
                     if st.get("status") == "running" and st.get("heartbeat_id"):
                         self._spawn(self._watch_heartbeat(run["id"], nid, st["heartbeat_id"]))
+                    elif st.get("status") == "running" and st.get("platform_run"):
+                        self._spawn(self._watch_platform_run(run["id"], nid))
+                    elif st.get("status") == "starting":
+                        # the POST may or may not have landed: never start twice
+                        self._finish(
+                            st,
+                            "start outcome unknown after a restart; not replayed "
+                            "(check the orchestrator's run list)",
+                            "failed",
+                        )
                     elif st.get("status") == "deferred":
                         st["status"] = "pending"
                 await self.store.save_run(
@@ -162,7 +190,10 @@ class Engine:
         *,
         inputs: dict,
         caller: dict,
+        trigger: str | None = None,
     ) -> dict:
+        """Create a run and advance it. ``trigger`` names the unattended
+        source (``schedule:<i>`` / ``event:<name>``) when no human started it."""
         run = await self.store.create_run(
             {
                 "id": uuid.uuid4().hex,
@@ -179,6 +210,7 @@ class Engine:
                     "sub": caller.get("sub"),
                     "roles": caller.get("roles") or [],
                     **({"dev": True} if caller.get("dev") else {}),
+                    **({"trigger": trigger} if trigger else {}),
                 },
             }
         )
@@ -193,8 +225,19 @@ class Engine:
                 return run
             return await self._cancel_locked(run)
 
-    async def decide(self, ap_id: str, decision: str, by: str, note: str = "") -> dict:
-        """Record a human decision on a pending approval and move the run on."""
+    async def decide(
+        self,
+        ap_id: str,
+        decision: str,
+        by: str,
+        note: str = "",
+        *,
+        roles: list[str] | None = None,
+        dev: bool = False,
+    ) -> dict:
+        """Record a human decision on a pending approval and move the run on.
+        ``roles`` (and the dev marker) are the decider's: a node below this
+        gate in a triggered run acts on their behalf (ADR-0020)."""
         ap = await self.store.decide_approval(ap_id, decision, by, note)
         async with self._lock(ap["run_id"]):
             run = await self.store.get_run(ap["run_id"])
@@ -205,7 +248,14 @@ class Engine:
             if st.get("approval_id") not in (None, ap["id"]):
                 return ap  # a stale approval for a node that has moved on
             self._finish(st, None, "done")
-            results[ap["node_id"]] = {"decision": decision, "by": by, "note": note or None}
+            results[ap["node_id"]] = {
+                "decision": decision,
+                "by": by,
+                "note": note or None,
+                "roles": list(roles or []),
+                "at": _now(),
+                **({"dev": True} if dev else {}),
+            }
             status = run["status"]
             error = None
             if decision == "rejected":
@@ -250,7 +300,7 @@ class Engine:
                     fired, resolved = False, True
                     for e in incoming[node.id]:
                         ps = states.get(e.from_, {}).get("status", "pending")
-                        if ps in ("pending", "deferred", "running", "waiting"):
+                        if ps == "pending" or ps in _IN_FLIGHT:
                             resolved = False
                             break
                         if ps == "done" and self._edge_fires(e, by_id[e.from_], results):
@@ -290,7 +340,9 @@ class Engine:
                     await self.store.request_cancel(st["heartbeat_id"])
                 except (Conflict, NotFound):
                     pass
-            if st.get("status") in ("running", "waiting", "deferred"):
+            if st.get("status") == "running" and st.get("platform_run"):
+                await self._stop_platform_run(run, st)
+            if st.get("status") in _IN_FLIGHT:
                 self._finish(st, None, "cancelled")
         await self.store.close_pending_approvals(run["id"], "cancelled")
 
@@ -366,9 +418,11 @@ class Engine:
                 results[node.id] = {"value": value}
                 self._finish(st, None, "done")
             elif node.type == "approval":
-                await self._request_approval(run, spec, node, st, results)
+                await self._request_approval(run, spec, node, st, states, results)
             elif node.type == "tool":
                 await self._run_tool(run, spec, node, st, states, results, ctx)
+            elif node.type == "run":
+                await self._start_run_node(run, spec, node, st, states, results)
             elif node.type == "agent_task":
                 await self._launch_task(run, spec, node, st, states, results, ctx)
         except ExpressionError as exc:
@@ -378,8 +432,9 @@ class Engine:
             self._finish(st, f"{type(exc).__name__}: {exc}", "failed")
 
     async def _request_approval(
-        self, run: dict, spec: WorkflowSpec, node: Node, st: dict, results: dict
+        self, run: dict, spec: WorkflowSpec, node: Node, st: dict, states: dict, results: dict
     ) -> None:
+        will_run = self._freeze_run_requests(run, spec, node, states, results)
         ap = await self.store.create_approval(
             {
                 "id": uuid.uuid4().hex,
@@ -396,6 +451,8 @@ class Engine:
                         for r in results.values()
                         if isinstance(r, dict) and r.get("plan_id")
                     ],
+                    # ADR-0020: exactly what approving this gate lets run
+                    "runs": will_run,
                 },
             }
         )
@@ -447,7 +504,8 @@ class Engine:
         scope = tk.ToolScope(
             allow=frozenset({node.tool}), mode="full", projects=("*",), environments=envs
         )
-        tctx = tk.ToolContext(backend=self.tool_backend(run))
+        acting = self._acting_principal(run, node.id, spec, states, results)
+        tctx = tk.ToolContext(backend=self.tool_backend(run, acting))
         args = render(node.args, ctx)
         if not isinstance(args, dict):
             raise ExpressionError(f"node '{node.id}': args must render to an object")
@@ -535,7 +593,7 @@ class Engine:
             version=version,
             spec=spec,
             spec_sha256=ver["spec_sha256"],
-            caller=run["principal"],
+            caller=self._acting_principal(run, node.id, wspec, states, results),
             input_text=input_text,
             wake="event",
             on_done=lambda hb: self._heartbeat_done(run_id, node_id, hb),
@@ -657,7 +715,9 @@ class Engine:
                     await self.store.request_cancel(st["heartbeat_id"])
                 except (Conflict, NotFound):
                     pass
-            if st.get("status") in ("running", "waiting", "deferred", "pending"):
+            if st.get("status") == "running" and st.get("platform_run"):
+                await self._stop_platform_run(run, st)
+            if st.get("status") == "pending" or st.get("status") in _IN_FLIGHT:
                 self._finish(st, None, "cancelled")
         await self.store.close_pending_approvals(run["id"], "cancelled")
         return await self.store.save_run(
@@ -667,6 +727,252 @@ class Engine:
             results=run["results"],
             error="cancelled by request",
         )
+
+    # -- run nodes (ADR-0020) ------------------------------------------------------------
+
+    def _freeze_run_requests(
+        self, run: dict, spec: WorkflowSpec, gate: Node, states: dict, results: dict
+    ) -> list[dict]:
+        """Render the request of every pending ``run`` node downstream of
+        ``gate``, now, and pin it on the node: what the human sees in the
+        inbox is what will be sent, whatever later nodes produce. A reference
+        to a node that has not finished cannot be shown, so it is an error the
+        node fails with instead of a blank the platform would fill in. The
+        walk stops at the next approval node: what lies below that one is
+        shown, and frozen, when that gate is requested."""
+        out_edges: dict[str, list[str]] = {}
+        for e in spec.edges:
+            if e.to != END:
+                out_edges.setdefault(e.from_, []).append(e.to)
+        approvals = {n.id for n in spec.nodes if n.type == "approval"}
+        below: set[str] = set()
+        queue = [gate.id]
+        while queue:
+            for nxt in out_edges.get(queue.pop(), []):
+                if nxt not in below:
+                    below.add(nxt)
+                    if nxt not in approvals:
+                        queue.append(nxt)
+        ctx = {"inputs": run["inputs"], **results}
+        frozen: list[dict] = []
+        for n in spec.nodes:
+            if n.type != "run" or n.id not in below:
+                continue
+            st = states.setdefault(n.id, {"status": "pending"})
+            if st.get("status") != "pending":
+                continue
+            rendered = render(n.request, ctx)
+            late = sorted(
+                r
+                for r in runs.ref_roots(n.request)
+                if r != "inputs" and states.get(r, {}).get("status") != "done"
+            )
+            problems = [
+                f"'{r}' had not finished when gate '{gate.id}' was requested" for r in late
+            ] or runs.value_problems(n.kind, rendered)
+            st["approved_request"] = rendered
+            st["approved_gate"] = gate.id
+            entry: dict[str, Any] = {"node": n.id, "kind": n.kind, "request": rendered}
+            if problems:
+                st["request_error"] = "; ".join(problems)
+                entry["error"] = st["request_error"]
+            else:
+                st.pop("request_error", None)
+            frozen.append(entry)
+        return frozen
+
+    async def _start_run_node(
+        self, run: dict, spec: WorkflowSpec, node: Node, st: dict, states: dict, results: dict
+    ) -> None:
+        assert node.kind is not None
+        if (await self.store.paused())["paused"]:
+            self._finish(st, "agents are paused", "failed")
+            return
+        if not self._approved_on_path(node.id, spec, states, results):
+            self._finish(
+                st,
+                "a run node starts only below an approved gate, and none is on the "
+                "executed path to it (ADR-0020)",
+                "failed",
+            )
+            return
+        gate = st.get("approved_gate")
+        if not gate or (results.get(gate) or {}).get("decision") != "approved":
+            self._finish(
+                st,
+                f"the gate that last showed this request ('{gate or 'none'}') was not approved",
+                "failed",
+            )
+            return
+        request = st.get("approved_request")
+        problems = (
+            [st["request_error"]]
+            if st.get("request_error")
+            else runs.value_problems(node.kind, request)
+        )
+        if problems:
+            self._finish(st, "request refused: " + "; ".join(problems), "failed")
+            return
+        acting = self._acting_principal(run, node.id, spec, states, results)
+        st["acting"] = {
+            "sub": acting.get("sub"),
+            "roles": list(acting.get("roles") or []),
+            **({"dev": True} if acting.get("dev") else {}),
+        }
+        # durable before the POST: a crash from here on is "outcome unknown",
+        # which reconcile fails instead of starting the run a second time
+        st["status"] = "starting"
+        await self.store.save_run(
+            run["id"], status=self._run_status(states)[0], node_states=states, results=results
+        )
+        backend = self.tool_backend(run, st["acting"])
+        start = backend.start_run if node.kind == "scenario_run" else backend.start_load_run
+        body = dict(request)
+        res = await asyncio.get_running_loop().run_in_executor(None, lambda: start(body))
+        platform_id = res.get("run_id") if isinstance(res, dict) else None
+        if not platform_id:
+            self._finish(st, f"the platform returned no run id: {str(res)[:200]}", "failed")
+            return
+        platform_id = str(platform_id)
+        st["platform_run"] = {"kind": node.kind, "id": platform_id}
+        st["deadline"] = time.time() + (node.timeout_s or runs.DEFAULT_TIMEOUT_S)
+        st["status"] = "running"
+        try:
+            await self.store.add_platform_run(platform_id, node.kind, run["id"], node.id)
+        except Exception:  # noqa: BLE001 - the node state already names the run
+            log.exception("run %s node %s: platform run not recorded", run["id"], node.id)
+        # the watcher reads the row: the run id must be on it before it looks
+        await self.store.save_run(
+            run["id"], status=self._run_status(states)[0], node_states=states, results=results
+        )
+        self._spawn(self._watch_platform_run(run["id"], node.id))
+
+    async def _watch_platform_run(self, run_id: str, node_id: str) -> None:
+        """Poll the platform until the run a ``run`` node started is over, or
+        its deadline passes. Reads everything from the row, so the same loop
+        serves a fresh start and a re-attach after a restart. An unreachable
+        orchestrator is waited out (it restarts); a 404 is final."""
+        while True:
+            try:
+                run = await self.store.get_run(run_id)
+            except NotFound:
+                return
+            st = run["node_states"].get(node_id) or {}
+            pr = st.get("platform_run") or {}
+            if run["status"] not in ACTIVE or st.get("status") != "running" or not pr.get("id"):
+                return
+            if time.time() >= float(st.get("deadline") or 0):
+                await self._platform_run_over(
+                    run_id, node_id, pr["id"], None, "timed out waiting for the platform run"
+                )
+                return
+            try:
+                backend = self.tool_backend(run, st.get("acting"))
+                get = backend.get_run if pr.get("kind") == "scenario_run" else backend.get_load_run
+                rid = pr["id"]
+                detail = await asyncio.get_running_loop().run_in_executor(None, lambda: get(rid))
+            except Exception as exc:  # noqa: BLE001 - waited out until the deadline
+                log.warning("run %s node %s: poll failed: %s", run_id, node_id, exc)
+            else:
+                if detail is None:
+                    await self._platform_run_over(
+                        run_id, node_id, pr["id"], None, "the platform run no longer exists (404)"
+                    )
+                    return
+                if runs.finished(detail):
+                    await self._platform_run_over(run_id, node_id, pr["id"], detail, None)
+                    return
+            await asyncio.sleep(self.retry_s)
+
+    async def _platform_run_over(
+        self, run_id: str, node_id: str, platform_id: str, detail: dict | None, error: str | None
+    ) -> None:
+        async with self._lock(run_id):
+            run = await self.store.get_run(run_id)
+            if run["status"] not in ACTIVE:
+                return
+            st = run["node_states"].get(node_id) or {}
+            pr = st.get("platform_run") or {}
+            if st.get("status") != "running" or pr.get("id") != platform_id:
+                return  # cancelled, or already finished by another watcher
+            if error is None and detail is not None:
+                res = runs.verdict(pr["kind"], platform_id, detail)
+                # a live load run's answer names neither: the approved request does
+                asked = st.get("approved_request") or {}
+                res["environment"] = res["environment"] or asked.get("environment_name")
+                res["label"] = res["label"] or asked.get("label")
+                run["results"][node_id] = res
+                self._finish(st, None, "done")
+            else:
+                if "timed out" in (error or ""):
+                    await self._stop_platform_run(run, st)
+                self._finish(st, error or "platform run failed", "failed")
+            await self.store.save_run(
+                run_id, status=run["status"], node_states=run["node_states"], results=run["results"]
+            )
+        await self.advance(run_id)
+
+    async def _stop_platform_run(self, run: dict, st: dict) -> None:
+        """Stop the platform run this node started (stop-ownership: the engine
+        never touches a run it did not start). Best effort, recorded."""
+        pr = st.get("platform_run") or {}
+        if not pr.get("id"):
+            return
+        try:
+            backend = self.tool_backend(run, st.get("acting"))
+            stop = backend.cancel_run if pr.get("kind") == "scenario_run" else backend.stop_load_run
+            rid = pr["id"]
+            await asyncio.get_running_loop().run_in_executor(None, lambda: stop(rid))
+            st["platform_run_stopped"] = True
+        except Exception as exc:  # noqa: BLE001 - a stop that fails is data on the row
+            log.warning("run %s: stopping platform run %s failed: %s", run["id"], pr["id"], exc)
+            st["platform_run_stop_error"] = f"{type(exc).__name__}: {exc}"[:300]
+
+    def _acting_principal(
+        self, run: dict, node_id: str, spec: WorkflowSpec, states: dict, results: dict
+    ) -> dict:
+        """Who a node acts as downstream: the user who started the run, or,
+        when no human did (a trigger, a service token), the human who approved
+        the nearest gate on the executed path. With neither, the run's own
+        role-less principal: it reads, and ordinary RBAC refuses the rest."""
+        p = run.get("principal") or {}
+        if not p.get("trigger") and (p.get("dev") or p.get("roles")):
+            return p
+        return self._approver_on_path(node_id, spec, states, results) or p
+
+    def _approver_on_path(
+        self, node_id: str, spec: WorkflowSpec, states: dict, results: dict
+    ) -> dict | None:
+        by_id = {n.id: n for n in spec.nodes}
+        preds: dict[str, list[Edge]] = {n.id: [] for n in spec.nodes}
+        for e in spec.edges:
+            if e.to != END and e.from_ in preds and e.to in preds:
+                preds[e.to].append(e)
+        best: dict | None = None
+        seen: set[str] = set()
+        stack = [node_id]
+        while stack:
+            for e in preds.get(stack.pop(), []):
+                if states.get(e.from_, {}).get("status") != "done" or not self._edge_fires(
+                    e, by_id[e.from_], results
+                ):
+                    continue
+                res = results.get(e.from_) or {}
+                if by_id[e.from_].type == "approval" and res.get("decision") == "approved":
+                    # the nearest gate on this path; the newest decision wins
+                    if best is None or str(res.get("at") or "") > str(best.get("at") or ""):
+                        best = res
+                    continue
+                if e.from_ not in seen:
+                    seen.add(e.from_)
+                    stack.append(e.from_)
+        if best is None or not best.get("by"):
+            return None
+        return {
+            "sub": best["by"],
+            "roles": list(best.get("roles") or []),
+            **({"dev": True} if best.get("dev") else {}),
+        }
 
     # -- helpers -----------------------------------------------------------------------
 

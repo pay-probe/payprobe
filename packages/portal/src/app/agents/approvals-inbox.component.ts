@@ -76,6 +76,31 @@ const POLL_MS = 10_000;
             </button>
           </div>
 
+          @if (a.context.runs?.length) {
+            <div class="will">
+              <div class="tsub">
+                approving starts {{ a.context.runs!.length }} platform run(s),
+                exactly as shown
+              </div>
+              @for (r of a.context.runs!; track r.node) {
+                <div class="will__row">
+                  <span class="mono strong">{{ r.node }}</span>
+                  <span class="pill">{{
+                    r.kind === "load_run" ? "load run" : "scenario run"
+                  }}</span>
+                  @if (r.error) {
+                    <span class="will__err">will not start: {{ r.error }}</span>
+                  }
+                </div>
+                <pre class="pre">{{ json(r.request) }}</pre>
+              }
+              <div class="muted small">
+                The request is frozen now: later nodes cannot change it. A
+                workflow a person started runs it as that person; one started by
+                an event or a schedule runs it as whoever approves here.
+              </div>
+            </div>
+          }
           @if (open() === a.id) {
             <div class="ap__ctx">
               @if (a.context.plans?.length) {
@@ -217,6 +242,28 @@ const POLL_MS = 10_000;
         border-radius: 6px;
         background: var(--pp-input-bg, transparent);
         color: inherit;
+      }
+      .will {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding: 8px 10px;
+        border: 1px solid #d97706;
+        border-radius: 8px;
+      }
+      .will .tsub {
+        cursor: default;
+        color: #b45309;
+      }
+      .will__row {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .will__err {
+        color: #b91c1c;
+        font-size: 12px;
       }
       .pre {
         margin: 2px 0;

@@ -133,7 +133,10 @@ def test_run_pauses_at_the_human_gate_and_finishes_on_approval(client):
     r = client.post(f"/approvals/{ap['id']}/decide", json={"decision": "approved", "note": "ok"})
     assert r.status_code == 200 and r.json()["status"] == "approved"
     run = _wait_run(client, run["id"], until=("done",))
-    assert run["results"]["gate"] == {"decision": "approved", "by": "dev", "note": "ok"}
+    gate = run["results"]["gate"]
+    assert (gate["decision"], gate["by"], gate["note"]) == ("approved", "dev", "ok")
+    # ADR-0020: the approver's roles and the time are recorded with the decision
+    assert gate["roles"] == [] and gate["at"]
     assert run["finished_at"] and run["error"] is None
     assert client.get("/approvals").json() == []  # inbox drained
     assert client.get("/approvals?status=all").json()[0]["decided_by"] == "dev"

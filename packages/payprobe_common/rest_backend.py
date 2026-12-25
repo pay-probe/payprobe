@@ -207,6 +207,22 @@ class RestBackend:
     def start_load_run(self, spec: dict) -> dict:
         return self.request("POST", self.r("/load-runs"), spec)
 
+    # -- platform runs for the workflow engine (ADR-0020) ------------------------
+    # NOT toolkit operations: no tool in agent_toolkit.REGISTRY reaches them,
+    # so no model can. Only agent-hub's engine calls them, for a `run` node
+    # below a human approval. Do not wrap them in a tool.
+    def start_run(self, spec: dict) -> dict:
+        return self.request("POST", self.r("/runs"), spec)
+
+    def get_run(self, run_id: str) -> dict | None:
+        return self._get_or_none(self.r(f"/runs/{self.seg(run_id)}"))
+
+    def cancel_run(self, run_id: str) -> dict:
+        return self.request("POST", self.r(f"/runs/{self.seg(run_id)}/cancel"), {})
+
+    def stop_load_run(self, run_id: str) -> dict:
+        return self.request("POST", self.r(f"/load-runs/{self.seg(run_id)}/stop"), {})
+
     # -- model insights (insight-service, ADR-0005; read-only + advisory) --------
     def get_run_insights(self, run_id: str) -> dict | None:
         return self._get_or_none(
