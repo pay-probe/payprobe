@@ -15,7 +15,12 @@ where the registry refuses what the runner must never see:
 * a ``full``-mode agent with an unattended trigger (schedule, event, webhook):
   writes need a human wake or an approved workflow gate, never a timer;
 * a reviewer that is the same agent as the executor it reviews (execution
-  policy: executor ≠ reviewer).
+  policy: executor ≠ reviewer);
+* a ``run`` node (ADR-0020) that is not gated on every path (no mock
+  exemption), whose request carries a key outside its kind's contract, or
+  that references anything but ``inputs`` and an upstream node;
+* a workflow trigger that leaves a declared input unset, or reads anything
+  but ``${event.*}``.
 
 :func:`widens` compares two versions of an agent so that a holder of the
 definition's ``rbac.edit`` cannot grow their own grant (mode, tools, write
@@ -33,6 +38,7 @@ from collections.abc import Callable
 
 from payprobe_common import agent_toolkit as toolkit
 
+from . import runs
 from .models import END, MODE_RANK, AgentSpec, WorkflowSpec, parse_ref
 
 #: mock-like environment names where full mode needs no approval ancestor
@@ -135,10 +141,22 @@ def validate_workflow_spec(spec: WorkflowSpec, resolve: Resolver) -> list[str]:
     # -- per-node rules that need the registry ---------------------------------
     by_id = {n.id: n for n in spec.nodes}
     resolved: dict[str, tuple[str, int, AgentSpec]] = {}
+    ancestors = _ancestors(ids, spec)
     for n in spec.nodes:
         if n.type == "tool":
             if n.tool not in toolkit.REGISTRY:
                 problems.append(f"node '{n.id}': unknown tool '{n.tool}'")
+            continue
+        if n.type == "run":
+            # ADR-0020: registry content by reference, and only values the
+            # approver can see at the gate (inputs and upstream results)
+            problems.extend(f"node '{n.id}': {p}" for p in runs.key_problems(n.kind, n.request))
+            allowed = {"inputs"} | ancestors.get(n.id, set())
+            for root in sorted(runs.ref_roots(n.request) - allowed):
+                problems.append(
+                    f"node '{n.id}': request references '{root}', which is neither "
+                    "'inputs' nor a node upstream of this one"
+                )
             continue
         if n.type != "agent_task":
             continue
@@ -196,6 +214,14 @@ def validate_workflow_spec(spec: WorkflowSpec, resolve: Resolver) -> list[str]:
                         "approval node on every path to it (ADR-0010 D3)"
                     )
                 continue
+            if n.type == "run":
+                # starting a test is always a human's decision: no mock exemption
+                if not gated[n.id]:
+                    problems.append(
+                        f"node '{n.id}': a run node needs an approval node on every "
+                        "path to it (ADR-0020)"
+                    )
+                continue
             if n.type != "agent_task" or n.id not in resolved:
                 continue
             eff = n.mode or resolved[n.id][2].mode
@@ -209,6 +235,55 @@ def validate_workflow_spec(spec: WorkflowSpec, resolve: Resolver) -> list[str]:
                     + (f" on '{n.environment}'" if n.environment else "")
                     + " needs an approval node on every path to it (ADR-0010 D3)"
                 )
+    problems.extend(_trigger_problems(spec))
+    return problems
+
+
+def _ancestors(ids: list[str], spec: WorkflowSpec) -> dict[str, set[str]]:
+    """Per node: every node that can run before it (transitive predecessors)."""
+    preds: dict[str, set[str]] = {i: set() for i in ids}
+    for e in spec.edges:
+        if e.to != END and e.to in preds and e.from_ in preds:
+            preds[e.to].add(e.from_)
+    out: dict[str, set[str]] = {}
+
+    def walk(n: str, stack: frozenset[str]) -> set[str]:
+        if n in out:
+            return out[n]
+        acc: set[str] = set()
+        for p in preds[n]:
+            if p in stack:  # defensive; cycles are reported by the caller
+                continue
+            acc.add(p)
+            acc |= walk(p, stack | {n})
+        out[n] = acc
+        return acc
+
+    for i in ids:
+        walk(i, frozenset())
+    return out
+
+
+def _trigger_problems(spec: WorkflowSpec) -> list[str]:
+    """ADR-0020: a trigger starts the workflow with no human to type inputs,
+    so it must supply every declared one, and only from the event."""
+    problems: list[str] = []
+    for i, t in enumerate(spec.triggers):
+        what = f"trigger {i} ({t.kind}{' ' + t.event if t.event else ''})"
+        for k in spec.inputs:
+            if k not in t.inputs:
+                problems.append(f"{what}: no value for workflow input '{k}'")
+        for k in t.inputs:
+            if k not in spec.inputs:
+                problems.append(f"{what}: '{k}' is not a declared workflow input")
+        roots = runs.ref_roots(t.inputs)
+        allowed = {"event"} if t.kind == "event" else set()
+        for root in sorted(roots - allowed):
+            problems.append(
+                f"{what}: inputs may reference only ${{event.*}}"
+                if t.kind == "event"
+                else f"{what}: a schedule trigger takes literal inputs, not '${{{root}...}}'"
+            )
     return problems
 
 

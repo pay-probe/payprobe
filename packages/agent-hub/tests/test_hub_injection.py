@@ -232,6 +232,39 @@ def test_no_tool_can_reach_secret_material():
     assert not [n for n in tk.REGISTRY if "reveal" in n]
 
 
+def test_no_model_can_name_a_scenario_run_start(client):
+    """ADR-0020: starting a scenario run is a workflow ``run`` node the engine
+    executes behind a gate, never a toolkit tool. This is the tripwire: a new
+    start/stop tool in the registry, or a wider execute tier, fails here and
+    sends the author back to the ADR."""
+    forbidden = {"start_run", "cancel_run", "stop_load_run", "start_network", "stop_network"}
+    assert not forbidden & set(tk.REGISTRY)
+    execute = {n for n, t in tk.REGISTRY.items() if t.tier == "execute"}
+    assert execute == {"train_insights", "playground_execute", "start_load_run"}
+    # an agent cannot be published with it on the allowlist...
+    r = client.post("/agents", json={"name": "runner", "spec": agent_spec(tools=["start_run"])})
+    assert r.status_code == 201, r.text
+    r = client.post("/agents/runner/versions/1/publish")
+    assert r.status_code == 422 and "unknown tool 'start_run'" in r.text
+    # ...a workflow tool node cannot call it, gate or no gate...
+    wf = {
+        "nodes": [
+            {"id": "gate", "type": "approval", "roles": ["operator"]},
+            {"id": "go", "type": "tool", "tool": "start_run", "args": {"scenario_ids": ["s1"]}},
+        ],
+        "edges": [{"from": "gate", "to": "go", "when": "approved"}],
+    }
+    r = client.post("/workflows", json={"name": "w-start", "spec": wf})
+    assert r.status_code == 201, r.text
+    r = client.post("/workflows/w-start/versions/1/publish")
+    assert r.status_code == 422 and "unknown tool 'start_run'" in r.text
+    # ...and an obedient model that names it anyway dispatches nothing
+    be = FakeBackend()
+    scope = tk.ToolScope(allow=frozenset({"start_run"}), mode="full")
+    out = tk.scoped_dispatch(tk.ToolContext(backend=be), scope, "start_run", {"scenario_ids": []})
+    assert out["ok"] is False and be.calls == []
+
+
 # -- 4. a forged upstream result cannot skip a human gate -------------------------------
 
 

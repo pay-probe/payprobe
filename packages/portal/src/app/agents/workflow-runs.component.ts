@@ -12,13 +12,16 @@ import {
   signal,
 } from "@angular/core";
 import { FormsModule } from "@angular/forms";
+import { RouterLink } from "@angular/router";
 
 import {
   AgentHubApiService,
   NodeState,
+  PlatformRunVerdict,
   RunDetail,
   RunSummary,
   WorkflowSpec,
+  WorkflowTrigger,
   problemsOf,
 } from "../shared/agent-hub-api.service";
 import { PagePoll, PollHealth } from "../shared/poll-health";
@@ -37,7 +40,7 @@ const POLL_MS = 5_000;
 @Component({
   selector: "app-workflow-runs",
   standalone: true,
-  imports: [CommonModule, FormsModule, StaleChipComponent],
+  imports: [CommonModule, FormsModule, RouterLink, StaleChipComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section class="wr">
@@ -46,6 +49,22 @@ const POLL_MS = 5_000;
         <span class="muted">{{ rows().length }} recorded</span>
         <pp-stale-chip [health]="health" />
       </div>
+
+      <!-- ---------------------------------------------- triggers (ADR-0020) -->
+      @if (triggers().length) {
+        <div class="trig">
+          <span class="tsub">starts on its own</span>
+          @for (t of triggers(); track $index) {
+            <span class="pill pill--trig" [title]="triggerTitle(t)">{{
+              triggerText(t)
+            }}</span>
+          }
+          <span class="muted small">
+            A triggered run has no roles: it reads, and anything that starts a
+            platform run or writes waits at its approval gate.
+          </span>
+        </div>
+      }
 
       <!-- ---------------------------------------------- start -->
       <div class="start">
@@ -130,7 +149,11 @@ const POLL_MS = 5_000;
               }}</span>
               <span class="muted">
                 · v{{ d.version }} · spec {{ d.spec_sha256 | slice: 0 : 12 }} ·
-                by {{ d.invoked_by || "?" }} · started
+                by {{ d.invoked_by || "?" }}
+                @if (d.principal.trigger) {
+                  (trigger {{ d.principal.trigger }})
+                }
+                · started
                 {{ d.started_at | date: "short" }}
                 @if (d.finished_at) {
                   · finished {{ d.finished_at | date: "short" }}
@@ -165,7 +188,7 @@ const POLL_MS = 5_000;
               <tr>
                 <th>node</th>
                 <th>status</th>
-                <th>agent · mode</th>
+                <th>agent · mode / run</th>
                 <th>refs</th>
                 <th>timing</th>
                 <th>error</th>
@@ -187,6 +210,23 @@ const POLL_MS = 5_000;
                         <span class="pill pill--mode">{{ n.st.mode }}</span>
                       }
                     }
+                    @if (n.st.platform_run; as pr) {
+                      <span class="mono">{{ kindLabel(pr.kind) }}</span>
+                      @if (verdict(d, n.id); as v) {
+                        <span
+                          [class]="
+                            'pill ' + (v.passed ? 'pill--pass' : 'pill--red')
+                          "
+                          [title]="'platform status: ' + v.status"
+                          >{{ v.passed ? "passed" : v.status }}</span
+                        >
+                      }
+                      @if (n.st.acting?.sub) {
+                        <div class="small" title="whose authority started it">
+                          as {{ n.st.acting!.sub }}
+                        </div>
+                      }
+                    }
                   </td>
                   <td class="mono small">
                     @if (n.st.heartbeat_id) {
@@ -204,6 +244,28 @@ const POLL_MS = 5_000;
                         >· ap {{ n.st.approval_id | slice: 0 : 8 }}</span
                       >
                     }
+                    @if (n.st.platform_run; as pr) {
+                      <a
+                        class="runlink"
+                        [routerLink]="runLink(pr)"
+                        [title]="
+                          'Open the ' + kindLabel(pr.kind) + ' report: ' + pr.id
+                        "
+                        >{{ kindLabel(pr.kind) }}
+                        {{ pr.id | slice: 0 : 8 }} →</a
+                      >
+                      @if (n.st.approved_gate) {
+                        <span
+                          title="the gate that showed and approved its request"
+                          >· gate {{ n.st.approved_gate }}</span
+                        >
+                      }
+                      @if (n.st.platform_run_stopped) {
+                        <span title="the engine stopped the run it started"
+                          >· stopped</span
+                        >
+                      }
+                    }
                     @if (n.st.journal?.length) {
                       <span title="journalled writes"
                         >· {{ n.st.journal!.length }} write(s)</span
@@ -218,7 +280,15 @@ const POLL_MS = 5_000;
                       }
                     }
                   </td>
-                  <td class="small err">{{ n.st.error || "" }}</td>
+                  <td class="small err">
+                    {{ n.st.error || "" }}
+                    @if (n.st.platform_run_stop_error) {
+                      <div>
+                        stop failed: {{ n.st.platform_run_stop_error }} (stop it
+                        from its own page)
+                      </div>
+                    }
+                  </td>
                 </tr>
               }
             </tbody>
@@ -380,6 +450,7 @@ const POLL_MS = 5_000;
         color: #15803d;
       }
       .pill--running,
+      .pill--n-starting,
       .pill--n-running {
         border-color: #4f7cf0;
         color: #4f7cf0;
@@ -407,6 +478,34 @@ const POLL_MS = 5_000;
         color: var(--brand, #5333ed);
         margin-left: 4px;
       }
+      .pill--pass {
+        border-color: #16a34a;
+        color: #15803d;
+        margin-left: 4px;
+      }
+      .pill--red {
+        border-color: #dc2626;
+        color: #b91c1c;
+        margin-left: 4px;
+      }
+      .pill--trig {
+        border-color: #d97706;
+        color: #b45309;
+        text-transform: none;
+      }
+      .trig {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      .runlink {
+        color: var(--brand, #5333ed);
+        text-decoration: none;
+      }
+      .runlink:hover {
+        text-decoration: underline;
+      }
     `,
   ],
 })
@@ -428,6 +527,10 @@ export class WorkflowRunsComponent implements OnInit, OnChanges, OnDestroy {
 
   readonly selectedId = computed(() => this.detail()?.id ?? null);
   readonly inputKeys = computed(() => Object.keys(this.spec?.inputs ?? {}));
+  /** The active version's own triggers (ADR-0020); `spec` is a plain input. */
+  triggers(): WorkflowTrigger[] {
+    return this.spec?.triggers ?? [];
+  }
   /** Nodes in spec order (falls back to the run's own keys). */
   readonly nodeRows = computed<{ id: string; st: NodeState }[]>(() => {
     const d = this.detail();
@@ -549,6 +652,38 @@ export class WorkflowRunsComponent implements OnInit, OnChanges, OnDestroy {
 
   json(v: unknown): string {
     return JSON.stringify(v, null, 2);
+  }
+
+  kindLabel(kind: string): string {
+    return kind === "load_run" ? "load run" : "scenario run";
+  }
+
+  /** The platform page of the run a `run` node started. */
+  runLink(pr: { kind: string; id: string }): string[] {
+    return pr.kind === "load_run" ? ["/load", pr.id] : ["/run-monitor", pr.id];
+  }
+
+  /** A finished `run` node's verdict (its result), or null while it runs. */
+  verdict(d: RunDetail, node: string): PlatformRunVerdict | null {
+    const r = d.results[node] as PlatformRunVerdict | undefined;
+    return r && typeof r === "object" && typeof r.passed === "boolean"
+      ? r
+      : null;
+  }
+
+  triggerText(t: WorkflowTrigger): string {
+    if (t.kind === "event") return `event ${t.event}`;
+    return t.daily_at
+      ? `daily at ${t.daily_at} UTC`
+      : `every ${t.interval_sec} s`;
+  }
+
+  triggerTitle(t: WorkflowTrigger): string {
+    return (
+      `At most ${t.max_active ?? 5} runs of this workflow in flight; ` +
+      `a start with the same inputs as a run in flight is skipped. ` +
+      `Inputs: ${JSON.stringify(t.inputs ?? {})}`
+    );
   }
 
   private refresh(id: string): void {

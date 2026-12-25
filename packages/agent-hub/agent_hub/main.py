@@ -109,7 +109,9 @@ async def lifespan(app: FastAPI):
         app.state.store,
         app.state.alerts,
         launch_heartbeat=lambda **kw: launch_heartbeat(app, **kw),
-        tool_backend=lambda run: app.state.backend_factory(_run_token(run)),
+        tool_backend=lambda run, principal=None: app.state.backend_factory(
+            _run_token(run, principal)
+        ),
     )
     await app.state.engine.reconcile()
     tick_s = float(os.environ.get("AGENT_HUB_ENGINE_TICK_S") or 30)
@@ -117,7 +119,12 @@ async def lifespan(app: FastAPI):
     # Phase 4: platform events (POST /events) and schedule triggers wake agents
     # through the same heartbeat code path. AGENT_HUB_SCHEDULER=0 keeps the
     # schedule ticker off (events still work).
-    app.state.wakes = WakeSources(app.state.store, launch=lambda **kw: launch_heartbeat(app, **kw))
+    # ADR-0020: the same two sources start workflow runs through the engine.
+    app.state.wakes = WakeSources(
+        app.state.store,
+        launch=lambda **kw: launch_heartbeat(app, **kw),
+        start_workflow=lambda *a, **kw: app.state.engine.start(*a, **kw),
+    )
     if (os.environ.get("AGENT_HUB_SCHEDULER") or "1").lower() not in ("0", "false", "no"):
         app.state.wakes.start_ticker(tick_s)
     try:
@@ -137,11 +144,18 @@ async def lifespan(app: FastAPI):
         await app.state.store.close()
 
 
-def _run_token(run: dict) -> str:
-    """OBO token for a workflow's ``tool`` node: the invoking user, acting
-    through the run (``act`` names the workflow and run, never ``svc``)."""
+def _run_token(run: dict, principal: dict | None = None) -> str:
+    """OBO token for a workflow's ``tool`` or ``run`` node: the invoking user,
+    or the human who approved the gate above the node when a trigger started
+    the run (ADR-0020), acting through the run (``act`` names the workflow and
+    run, never ``svc``). Minted per call: a waiting ``run`` node polls longer
+    than one token lives."""
     return mint_obo(
-        run.get("principal") or {}, f"workflow:{run['workflow']}", run["version"], run["id"], 600
+        principal or run.get("principal") or {},
+        f"workflow:{run['workflow']}",
+        run["version"],
+        run["id"],
+        600,
     )
 
 
@@ -351,12 +365,16 @@ async def health(request: Request) -> dict:
     if store is None:
         return {"status": "ok", "service": "agent-hub", "paused": None}
     alerts: Alerter | None = getattr(request.app.state, "alerts", None)
+    wakes: WakeSources | None = getattr(request.app.state, "wakes", None)
     return {
         "status": "ok",
         "service": "agent-hub",
         "paused": (await store.paused())["paused"],
         "schema_version": await store.schema_version(),
         "alerts": alerts.stats() if alerts else None,
+        # event / schedule wakes, and workflow runs started or skipped by a
+        # trigger with the reason (ADR-0020); counters since this process started
+        "wakes": wakes.stats() if wakes else None,
         "egress": sorted(egress.allowed_hosts()),
         "quotas": {
             **_quotas(request.app).as_dict(),
@@ -817,8 +835,18 @@ async def decide_approval(request: Request, ap_id: str, body: DecideBody) -> dic
     store = _store(request)
     ap = await _wrap(store.get_approval(ap_id))
     require_roles(request, set(ap["roles"]) | _admin_roles(), human=True)
+    claims = _caller(request)
     return await _wrap(
-        _engine(request).decide(ap_id, body.decision, caller_sub(request), body.note)
+        _engine(request).decide(
+            ap_id,
+            body.decision,
+            caller_sub(request),
+            body.note,
+            # the approver's authority: a node below this gate in a triggered
+            # run acts on their behalf (ADR-0020)
+            roles=list(claims.get("roles") or []),
+            dev=bool(claims.get("dev")),
+        )
     )
 
 
@@ -848,7 +876,10 @@ async def post_event(request: Request, body: EventBody) -> dict:
     """A run-lifecycle event from the platform (the orchestrator's service
     token, or an admin). Every active agent with a matching ``event`` trigger
     gets one heartbeat with the event as input; coalescing and refusals apply
-    as for any wake. Unknown events wake nobody and are still 202."""
+    as for any wake. Every active workflow with a matching ``event`` trigger
+    gets one run (ADR-0020), or a ``skipped`` row with the reason (``paused``,
+    ``duplicate``, ``max_active``, ``own_run``). Unknown events wake nobody and
+    are still 202."""
     require_roles(request, _admin_roles())
     payload = {
         "event": body.event,
@@ -856,7 +887,8 @@ async def post_event(request: Request, body: EventBody) -> dict:
         **body.subject,
     }
     woken = await request.app.state.wakes.on_event(body.event, payload)
-    return {"event": body.event, "woken": woken}
+    workflows = await request.app.state.wakes.on_event_workflows(body.event, payload)
+    return {"event": body.event, "woken": woken, "workflows": workflows}
 
 
 # -- inbound webhooks (phase 4) --------------------------------------------------------------
@@ -908,7 +940,8 @@ async def webhook_event(request: Request, event: str) -> dict:
             raise HTTPException(422, "webhook body must be a JSON object")
     payload = {"event": event, "at": datetime.now(UTC).isoformat(), "source": "webhook", **subject}
     woken = await request.app.state.wakes.on_event(event, payload)
-    return {"event": event, "woken": woken}
+    workflows = await request.app.state.wakes.on_event_workflows(event, payload)
+    return {"event": event, "woken": woken, "workflows": workflows}
 
 
 @app.post("/webhooks/agents/{name}", status_code=202, response_model=None)

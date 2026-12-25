@@ -7,10 +7,15 @@ triggers and RBAC. It is *not* a runtime: which LLM executes it is a platform
 setting (ADR-0010 D4), and the loop that runs it arrives in phase 2.
 
 A **workflow** is a JSON DAG (D1) of ``agent_task`` / ``tool`` / ``condition`` /
-``approval`` / ``parallel`` / ``join`` nodes. Validation rules that need the
-registry (does ``triage@2`` exist, is that tool real, does a ``full``-mode task
-have an approval ancestor) live in :mod:`agent_hub.validate`; this module only
-holds shapes and field-level constraints.
+``approval`` / ``parallel`` / ``join`` / ``run`` nodes. Validation rules that
+need the registry (does ``triage@2`` exist, is that tool real, does a
+``full``-mode task have an approval ancestor) live in :mod:`agent_hub.validate`;
+this module only holds shapes and field-level constraints.
+
+A ``run`` node (ADR-0020) asks the platform to run a test and waits for the
+verdict. The engine executes it; it is not a toolkit tool, so no agent can
+name it. A workflow may also carry ``triggers`` (schedule, event) that start
+it without a human; such a run stays read-only until a human approves a gate.
 
 Modes (from the assistant, unchanged): ``advisor`` = read tier only;
 ``plan`` = proposes exact tool calls, a human (or an approved workflow step)
@@ -131,7 +136,10 @@ class AgentSpec(BaseModel):
 
 # -- workflows -----------------------------------------------------------------
 
-NodeType = Literal["agent_task", "tool", "condition", "approval", "parallel", "join"]
+NodeType = Literal["agent_task", "tool", "condition", "approval", "parallel", "join", "run"]
+
+#: what a ``run`` node starts on the platform (ADR-0020)
+RunKind = Literal["scenario_run", "load_run"]
 
 END = "end"
 
@@ -150,9 +158,14 @@ class Node(BaseModel):
     args: dict[str, Any] = Field(default_factory=dict)
     # condition
     expr: str | None = Field(default=None, max_length=512)
-    # approval
+    # approval (how long a human has to decide) and run (how long to wait
+    # for the platform run; default 3600 s)
     roles: list[str] = Field(default_factory=list)
     timeout_s: int | None = Field(default=None, ge=60, le=30 * 86_400)
+    # run (ADR-0020): what to start, and the request by reference; values may
+    # be ``${inputs.x}`` / ``${node.field}`` templates, frozen at the gate
+    kind: RunKind | None = None
+    request: dict[str, Any] = Field(default_factory=dict)
 
     @field_validator("id")
     @classmethod
@@ -183,6 +196,15 @@ class Node(BaseModel):
             raise ValueError(f"node '{self.id}': approval needs 'roles'")
         if t != "agent_task" and (self.agent or self.reviews or self.mode):
             raise ValueError(f"node '{self.id}': agent/mode/reviews only on agent_task")
+        if t == "run" and not self.kind:
+            raise ValueError(f"node '{self.id}': run node needs 'kind'")
+        if t == "run" and self.environment:
+            raise ValueError(
+                f"node '{self.id}': a run node takes no 'environment' label; "
+                "name it in request.environment_name"
+            )
+        if t != "run" and (self.kind or self.request):
+            raise ValueError(f"node '{self.id}': kind/request only on run nodes")
         return self
 
 
@@ -194,11 +216,54 @@ class Edge(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class WorkflowTrigger(BaseModel):
+    """Starts a workflow without a human (ADR-0020). The run acts under a
+    role-less principal: it reads, and anything that writes or starts traffic
+    waits for a human at an approval node."""
+
+    kind: Literal["schedule", "event"]
+    #: schedule: one of interval_sec / daily_at (HH:MM UTC), as for agents
+    interval_sec: int | None = Field(default=None, ge=30)
+    daily_at: str | None = None
+    #: event: a platform event name, e.g. run.completed / run.failed / gate.failed
+    event: str | None = Field(default=None, max_length=64, pattern=r"^[a-z][a-z0-9_.-]*$")
+    #: a value for every declared workflow input; an event trigger may use
+    #: ``${event.<field>}``, a schedule trigger takes literals
+    inputs: dict[str, Any] = Field(default_factory=dict)
+    #: triggered runs of this workflow that may be active at once
+    max_active: int = Field(default=5, ge=1, le=20)
+
+    @field_validator("daily_at")
+    @classmethod
+    def _hhmm(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", v):
+            raise ValueError("daily_at must be HH:MM (UTC)")
+        return v
+
+    @model_validator(mode="after")
+    def _shape(self) -> WorkflowTrigger:
+        if self.kind == "schedule":
+            if not (self.interval_sec or self.daily_at):
+                raise ValueError("schedule trigger needs interval_sec or daily_at")
+            if self.event:
+                raise ValueError("schedule trigger takes no event")
+        if self.kind == "event":
+            if not self.event:
+                raise ValueError("event trigger needs an event name")
+            if self.interval_sec or self.daily_at:
+                raise ValueError("event trigger takes no schedule fields")
+        return self
+
+
 class WorkflowSpec(BaseModel):
     description: str = Field(default="", max_length=2_000)
     inputs: dict[str, str] = Field(default_factory=dict)
     nodes: list[Node] = Field(min_length=1, max_length=64)
     edges: list[Edge] = Field(default_factory=list, max_length=256)
+    #: unattended starts (ADR-0020); a workflow without any starts by hand or MCP
+    triggers: list[WorkflowTrigger] = Field(default_factory=list, max_length=8)
 
 
 def parse_ref(ref: str) -> tuple[str, int | None]:

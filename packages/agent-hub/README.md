@@ -5,7 +5,8 @@ An agent definition is an identity: role, instructions, a tool allowlist drawn
 from the one toolkit registry (`payprobe_common.agent_toolkit`), a mode
 (`advisor` | `plan` | `full`, default `plan`), a write scope, per-heartbeat
 limits, a schedulability budget, triggers and RBAC. A workflow is a JSON DAG of
-`agent_task` / `tool` / `condition` / `approval` / `parallel` / `join` nodes.
+`agent_task` / `tool` / `condition` / `approval` / `parallel` / `join` / `run`
+nodes, with optional `triggers` (event, schedule) of its own (ADR-0020).
 
 Published versions are immutable (provenance hash `spec_sha256`), one version
 is active per definition, pinned references (`name@N`) survive newer
@@ -53,6 +54,24 @@ Workflow runs (phase 3): `POST /workflows/{name}/run` (inputs, optional
 `POST /approvals/{id}/decide` (`approved` / `rejected` + note, needs one of
 the node's roles or admin), `GET /plans[?run=]`. A run's `node_states` and
 `results` are the whole state; a restart resumes every active run from them.
+
+Run nodes and workflow triggers (ADR-0020): a `run` node (`kind`
+`scenario_run` or `load_run`, a `request` of registry ids and one
+`environment_name`, `timeout_s` default 3600) is executed by the engine, never
+by a model, and only below an approval's `approved` edge on every path (no
+`mock` exemption). The request is rendered when the gate is requested, shown
+in the approval's `context.runs`, and sent unchanged. The node is `starting`,
+then `running` with `platform_run: {kind, id}`, polled every 5 s; it ends
+`done` with `{kind, run_id, status, passed, environment, label, summary}`
+(a red run is a result), or `failed` on a refused start, a 404, or the
+timeout, which also stops the platform run. Cancelling the workflow run stops
+only the platform runs it started (`agent_hub_platform_runs`, migration 5). A
+node found `starting` after a restart is failed and never replayed. A
+workflow's `triggers` start it from `POST /events`, the signed
+`/webhooks/events/{event}` and the 30 s tick, under a role-less principal;
+below an approved gate its nodes act as the approver. A start is skipped
+(`paused`, `duplicate`, `max_active`, `own_run`) and the skip is returned
+under `workflows` by `/events` and counted in `/health.wakes`.
 
 Folded-in assistant (ADR-0010 D2): the former :8400 service is mounted under
 `/assistant` (`/assistant/agent/chat`, `/assistant/agent/chats`, ...), with

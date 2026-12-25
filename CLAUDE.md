@@ -30,7 +30,7 @@ product.
 | `packages/auth-service` | JWT auth + users/roles | 8300 |
 | `packages/payprobe-assistant` | LLM-gateway assistant (REST-backed), a library mounted inside agent-hub at `/assistant` (ADR-0010 D2); the standalone :8400 container was removed 2026-09-23, nginx `/api/assistant/` → agent-hub | (8600) |
 | `packages/insight-service` | Advisory ML insights: failure categorization + explanation + outcome prediction (ADR-0005; read-only, advise-only) | 8500 |
-| `packages/agent-hub` | Agents (ADR-0010): registry of versioned agent principals and JSON-DAG workflows, heartbeat runner with journal/revert, workflow engine with human approvals, wake sources (portal, MCP, schedule, orchestrator events, signed inbound webhooks), alert webhook, LLM egress allowlist, hub-wide quotas, deterministic post-checks (regression vs run history), insight/run-history tools; also serves the folded-in assistant at `/assistant`; PostgreSQL only (phases 1 to 5 built 2026-09-23; security review 2026-09-24 with 17 fixes on the branch, see `docs/history/2026-09-24-adr-0010-security-review.md`; ADR Accepted 2026-09-24 on David's Go/No-Go) | 8600 |
+| `packages/agent-hub` | Agents (ADR-0010): registry of versioned agent principals and JSON-DAG workflows, heartbeat runner with journal/revert, workflow engine with human approvals, wake sources (portal, MCP, schedule, orchestrator events, signed inbound webhooks), alert webhook, LLM egress allowlist, hub-wide quotas, deterministic post-checks (regression vs run history), insight/run-history tools, workflow `run` nodes (scenario run / load run below an approved gate, executed by the engine, never a toolkit tool) and workflow triggers (event, schedule; ADR-0020, built 2026-12-24); also serves the folded-in assistant at `/assistant`; PostgreSQL only (phases 1 to 5 built 2026-09-23; security review 2026-09-24 with 17 fixes on the branch, see `docs/history/2026-09-24-adr-0010-security-review.md`; ADR Accepted 2026-09-24 on David's Go/No-Go) | 8600 |
 | `packages/payprobe_common` | Shared: `agent_toolkit` (tool layer + scoped dispatch), `rest_backend`, `llm_provider`, `crypto` (SecretBox) | — |
 | `packages/report_service` | Shared report/gates/provenance library (orchestrator imports it) | — |
 | `packages/portal` | Angular 22 UI (standalone components, signals, `pp-*` design system) | 4200 |
@@ -153,7 +153,16 @@ in `docs/adr/`.
     webhook wakes are refused, and a `full` agent cannot carry an unattended
     trigger. Agents are autonomous only inside one bounded heartbeat (per-wake
     limits, daily budget = schedulability, global pause, which stops tool
-    nodes too). Secret-named values are masked before any model or API viewer
+    nodes too). **A workflow `run` node (ADR-0020) is the only way a workflow
+    starts a platform run, and it is not a tool:** never add `start_run`,
+    a cancel or a network start/stop to `agent_toolkit.REGISTRY`. It is
+    always below an approved gate (no `mock` exemption), its request is
+    frozen when the gate is requested and names registry content by id (no
+    inline environment, scenarios or data rows), and the engine stops only
+    the platform runs it started (invariant #5's rule, for workflows). A
+    workflow started by its own trigger (event, schedule) holds no roles
+    until a human approves a gate in that run; below it the run acts as that
+    approver. Secret-named values are masked before any model or API viewer
     sees them (invariant #8 applies to heartbeat records).
 
 ## Operational gotchas
@@ -190,7 +199,7 @@ in `docs/adr/`.
 
 - `docs/ATLAS.md` — architecture with reasoning + roadmap (the companion to
   this file).
-- `docs/adr/` — nineteen ADRs; 0001 (fleet), 0004 (networks) and 0006 (NATS)
+- `docs/adr/` — twenty ADRs; 0001 (fleet), 0004 (networks) and 0006 (NATS)
   are fully implemented, 0002 (proxy tap/intercept/stub) through stage 2 with
   only TLS deferred (now specced as 0008, proposed), 0005 (insight service)
   built as advise-only, 0007 (playground) backend built, portal page written
@@ -239,7 +248,14 @@ in `docs/adr/`.
   2026-12-12, phases 0 to 6 built the same day, host click-through owed,
   0019 (`PAYPROBE_SECRET_KEY` required outside a dev `PAYPROBE_ENV`,
   file-backed stores encrypt old plaintext on load, secret variables
-  encrypted) **Accepted** 2026-12-12; statuses in the files are kept truthful.
+  encrypted) **Accepted** 2026-12-12, 0020 (workflow `run` nodes: a scenario
+  run or a load run started by the engine below an approved gate, request
+  frozen at the gate and by reference only, verdict as data, engine stops only
+  what it started; workflow triggers on events and schedules with the fences
+  `paused` / `duplicate` / `max_active` / `own_run`, role-less until a gate)
+  **Accepted** 2026-12-24, phases 1 to 4 built the same day, a run against a
+  live stack and the host click-through owed; statuses in the files are kept
+  truthful.
 - `.claude/skills/payprobe-run-and-operate`, `payprobe-config-and-flags` and
   `payprobe-agents` — operator-grade API/env-flag/agent reference, kept current.
 - `docs/history/` — finished build specs, plans and working notes (accurate at

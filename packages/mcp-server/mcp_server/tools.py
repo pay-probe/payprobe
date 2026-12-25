@@ -2191,9 +2191,11 @@ def run_workflow(name: str, inputs: dict | None = None,
                  version: int | None = None) -> dict:
     """Start a run of a workflow (active version, or ``version``) with the
     inputs its spec declares. Returns the run after its first advance:
-    ``running`` while agent tasks are in flight, ``waiting`` once it reaches
-    an approval node (a human decides in the portal inbox), ``done`` /
-    ``failed`` / ``rejected`` / ``cancelled`` when terminal."""
+    ``running`` while agent tasks are in flight or a ``run`` node waits for
+    the scenario run / load run it started (ADR-0020: only below a gate a
+    human approved; the verdict lands in the run's ``results``), ``waiting``
+    once it reaches an approval node (a human decides in the portal inbox),
+    ``done`` / ``failed`` / ``rejected`` / ``cancelled`` when terminal."""
     body: dict[str, Any] = {"inputs": inputs or {}}
     if version is not None:
         body["version"] = version
