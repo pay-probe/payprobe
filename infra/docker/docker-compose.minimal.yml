@@ -66,6 +66,11 @@ services:
       RUN_DB: /data/runs.db
       SIMULATORS_FILE: /data/simulators.json
       ORCH_RUNTIME_FILE: /data/runtime.json
+      # sign-offs (Go/No-Go snapshots, approvals, baselines) and schedules are
+      # file-backed too. Unset, both live in memory and are lost when the
+      # container is created again (ADR-0021 phase 0).
+      SIGNOFFS_FILE: /data/signoffs.json
+      SCHEDULES_FILE: /data/schedules.json
       SCENARIO_API_URL: http://scenario-service:8000
       AUTH_API_URL: http://auth-service:8300
       PAYPROBE_CODE_SANDBOX: ${PAYPROBE_CODE_SANDBOX:-auto}

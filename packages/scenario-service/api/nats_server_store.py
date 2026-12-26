@@ -91,6 +91,12 @@ class NatsServerStore:
 
     # -- read ----------------------------------------------------------------
 
+    def docs(self) -> dict[str, dict]:
+        """Every stored document as held in memory, secrets in clear. For the
+        code that resolves masks on a save (``unmask_doc``); never returned by
+        a route."""
+        return dict(self._servers)
+
     def names(self) -> list[str]:
         return sorted(self._servers)
 

@@ -1,6 +1,6 @@
 import { HttpClient } from "@angular/common/http";
 import { Injectable, computed, inject, signal } from "@angular/core";
-import { Observable, switchMap, tap } from "rxjs";
+import { Observable, map, switchMap, tap } from "rxjs";
 
 import { RuntimeConfigService } from "../shared/runtime-config.service";
 import {
@@ -133,13 +133,22 @@ export class ConnectionsService {
         `${this.base}/connections/${encodeURIComponent(conn.name)}`,
         body,
       );
+    // A rename writes the new name first and deletes the old one last. The
+    // form holds masks, not secrets (ADR-0021): the registry resolves a mask
+    // against the secrets it stores, so the old record has to be there when
+    // the new one is written. A refused write then leaves the old record
+    // as it was.
     const op =
       originalName && originalName !== conn.name
-        ? this.http
-            .delete<void>(
-              `${this.base}/connections/${encodeURIComponent(originalName)}`,
-            )
-            .pipe(switchMap(() => put()))
+        ? put().pipe(
+            switchMap((saved) =>
+              this.http
+                .delete<void>(
+                  `${this.base}/connections/${encodeURIComponent(originalName)}`,
+                )
+                .pipe(map(() => saved)),
+            ),
+          )
         : put();
     return op.pipe(tap(() => this.reload()));
   }

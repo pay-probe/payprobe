@@ -71,6 +71,23 @@ class RestBackend:
     def get_connection(self, name: str) -> dict | None:
         return self._get_or_none(self.s(f"/connections/{self.seg(name)}"))
 
+    def get_connection_material(self, name: str) -> dict | None:
+        """The connection with its secrets in clear, for a journal `before`
+        only (ADR-0021). The route is service-to-service: it accepts the
+        caller's on-behalf-of token or the assistant's service JWT."""
+        try:
+            return self._request("GET", self.s(f"/material/connections/{self.seg(name)}"))
+        except RuntimeError as exc:
+            text = str(exc)
+            if "HTTP 404" not in text:
+                raise
+            if '"Not Found"' in text:
+                # a scenario-service from before ADR-0021: no material routes,
+                # and its ordinary route still answers in clear. Reading None
+                # here would journal "did not exist" for a connection that does.
+                return self.get_connection(name)
+            return None
+
     def put_connection(self, name: str, config: dict) -> dict:
         return self.request("PUT", self.s(f"/connections/{self.seg(name)}"), config or {})
 

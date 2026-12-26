@@ -186,7 +186,7 @@ Without Redis the backbone is in-memory (single process only).
 | Failure triage (taxonomy + fixes; adds a live doctor pass for connectivity-class failures) | `GET /runs/{id}/diagnose` |
 | Diff vs previous like-for-like run (regressed/fixed steps) | `GET /runs/{id}/compare[?to=<base_id>]` |
 | Trend / flaky scenarios | `GET /runs/trend`, `GET /runs/flakiness` |
-| Certification / sign-off | `GET /runs/{id}/certification[/html]`, `POST /runs/{id}/certify`, `GET /signoffs` |
+| Certification / sign-off | `GET /runs/{id}/certification[/html]`, `POST /runs/{id}/certify`, `GET /signoffs`; certify needs `admin` or `operator` from a user (a service token still certifies); `POST /signoffs/{id}/approve` needs a user token with `admin` or `operator` (service, static and on-behalf-of tokens get 403; no MCP tool approves, since 2026-12-26) |
 
 ### Stop / cancel — cross-replica semantics
 
@@ -329,8 +329,8 @@ of "my X vanished after restart" reports:
 | Run registry (runs + summaries, functional AND load) | orchestrator | `RUN_DB`; unset → `:memory:` when `PAYPROBE_ENV` ∈ {dev,development,test,local}, else `RUN_DB_PATH` (`/data/runs.db`) | `RUN_DB=/data/runs.db` (SQLite, WAL) | `orchestrator_data` |
 | Saved simulators | orchestrator | `SIMULATORS_FILE` → `:memory:` | `/data/simulators.json` | `orchestrator_data` |
 | Participant/topology desired state (re-launched on boot) | orchestrator | `ORCH_RUNTIME_FILE` → `:memory:` | `/data/runtime.json` | `orchestrator_data` |
-| Schedules | orchestrator | `SCHEDULES_FILE` → `:memory:` | **not set → in-memory** (gotcha #1) | — |
-| Sign-offs (immutable Go/No-Go snapshots) | orchestrator | `SIGNOFFS_FILE` → `:memory:` | **not set → in-memory** (gotcha #1) | — |
+| Schedules | orchestrator | `SCHEDULES_FILE` → `:memory:` | `/data/schedules.json` (since 2026-12-26, gotcha #1) | `orchestrator_data` |
+| Sign-offs (immutable Go/No-Go snapshots) | orchestrator | `SIGNOFFS_FILE` → `:memory:` | `/data/signoffs.json` (since 2026-12-26, gotcha #1) | `orchestrator_data` |
 | Scenarios/projects/sets | scenario-service | `DATABASE_URL` → `scenarios.db` (SQLite) | `/data/scenarios.db` | `scenario_data` |
 | Config registries: catalog, formats, variables, tables, connections, flows, participant_flows, participant_groups, topologies (legacy migration input), network_flows, assist, test_data, environments | scenario-service | one JSON file each, sibling of the SQLite db (e.g. `/data/connections.json`); `:memory:` when db is `:memory:` | siblings in `/data` | `scenario_data` |
 | Users/roles | auth-service | `AUTH_DB` | `/data/auth.db` (SQLite) | `auth_data` |
@@ -388,10 +388,10 @@ orphan. Three ways it gets fixed — all end in status `interrupted` with a
 
 ## 8. Ops gotchas (each verified in code/compose)
 
-1. **Schedules and sign-offs are in-memory in the stock compose file.** `SCHEDULES_FILE`
-   and `SIGNOFFS_FILE` are not set in `infra/docker/docker-compose.yml`, so both default
-   to `:memory:` and vanish on container restart — even though runs, simulators and
-   runtime state persist. Set them to files on the `/data` volume for durability.
+1. **Schedules and sign-offs were in-memory in the compose files until 2026-12-26.**
+   `SCHEDULES_FILE` and `SIGNOFFS_FILE` are now set to files on the `/data` volume in all
+   four compose files (ADR-0021 phase 0). A stack deployed before that date keeps both in
+   memory until it is redeployed, and what it held is lost on that restart.
 2. **`PAYPROBE_ENV=dev` flips two behaviors at once**: it opens the auth gate AND makes
    an unset `RUN_DB` mean `:memory:`. Compose pins `RUN_DB=/data/runs.db` explicitly, so
    dev-mode compose still persists runs; a bare `uvicorn` dev process does not.
@@ -666,5 +666,5 @@ grep -n 'location\|proxy_pass' infra/nginx/nginx.dev.conf
 ```
 
 Volatile facts most likely to drift: compose env defaults (worker provisioner backend,
-port vars), the in-proc caps (2000 TPS / 5000 conns), whether `SCHEDULES_FILE`/
-`SIGNOFFS_FILE` get added to compose, and Postgres-store readiness in scenario-service.
+port vars), the in-proc caps (2000 TPS / 5000 conns), and Postgres-store readiness
+in scenario-service.

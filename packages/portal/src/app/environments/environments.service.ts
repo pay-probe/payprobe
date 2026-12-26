@@ -1,6 +1,6 @@
 import { HttpClient } from "@angular/common/http";
 import { Injectable, inject, signal } from "@angular/core";
-import { Observable, switchMap, tap } from "rxjs";
+import { Observable, map, switchMap, tap } from "rxjs";
 
 import { RuntimeConfigService } from "../shared/runtime-config.service";
 
@@ -75,7 +75,9 @@ export class EnvironmentsService {
     );
   }
 
-  /** Upsert into the editable registry. A rename deletes the old key first. */
+  /** Upsert into the editable registry. A rename writes the new key first and
+   *  deletes the old key last: the document holds masks, not secrets
+   *  (ADR-0021), and the registry resolves a mask against what it stores. */
   save(
     name: string,
     doc: Record<string, unknown>,
@@ -90,9 +92,15 @@ export class EnvironmentsService {
         (e) => e.name === originalName && e.source === "registry",
       );
     const op = isRegistryRename
-      ? this.http
-          .delete<void>(`${this.registry}/${encodeURIComponent(originalName!)}`)
-          .pipe(switchMap(() => put()))
+      ? put().pipe(
+          switchMap((saved) =>
+            this.http
+              .delete<void>(
+                `${this.registry}/${encodeURIComponent(originalName!)}`,
+              )
+              .pipe(map(() => saved)),
+          ),
+        )
       : put();
     return op.pipe(tap(() => this.reload()));
   }

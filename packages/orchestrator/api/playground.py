@@ -28,42 +28,30 @@ import time
 from collections import deque
 from typing import Any
 
-from worker.adapters.tcp.capture import draft_description, mask_pan, redact_values
+from payprobe_common.redact import redact_payload
+from worker.adapters.tcp.capture import draft_description
 from worker.adapters.tcp.replay import DraftReport, build_step, normalize_ignore
 
-#: dict keys inside a payload that hold an ISO 8583 DE map (masked as DEs).
-_DE_MAP_KEYS = {"values", "fields", "de"}
-#: flat payload keys masked entirely (JSON/HTTP payload equivalents of the
-#: fully-masked DEs: tracks, expiry, PIN material, CVV).
-_FULL_MASK_KEYS = {"track1", "track2", "pin", "pin_block", "cvv", "cvv2",
-                   "expiry", "expiration_date"}
-#: flat payload keys that get PAN-style masking (BIN + last 4).
-_PAN_KEYS = {"pan", "card_number", "cardnumber", "account_number"}
-
-
-def mask_payload(payload: Any, _depth: int = 0) -> Any:
+def mask_payload(payload: Any) -> Any:
     """A deep copy of ``payload`` with sensitive material masked.
 
-    ISO 8583 DE maps (under ``values``/``fields``/``de``) go through the
-    proxy-tap redaction rules; flat keys that *name* card data are masked by
-    key. Everything else passes through untouched. Never raises — masking is a
-    display concern and must not fail an execute."""
-    if _depth > 8 or not isinstance(payload, (dict, list)):
-        return payload
-    if isinstance(payload, list):
-        return [mask_payload(v, _depth + 1) for v in payload]
-    out: dict[str, Any] = {}
-    for k, v in payload.items():
-        lk = str(k).lower()
-        if lk in _DE_MAP_KEYS and isinstance(v, dict):
-            out[k] = redact_values(v)
-        elif lk in _PAN_KEYS and isinstance(v, (str, int)):
-            out[k] = mask_pan(str(v))
-        elif lk in _FULL_MASK_KEYS and isinstance(v, (str, int)):
-            out[k] = "*" * len(str(v))
-        else:
-            out[k] = mask_payload(v, _depth + 1)
-    return out
+    The rules live once, in ``payprobe_common/redact.py`` (ADR-0021 Decision
+    12): ISO 8583 DE maps by field number, card numbers by key and by value,
+    PIN / CVV / track keys, secret-named keys and credential headers. Never
+    raises: masking is a display concern and must not fail an execute."""
+    return redact_payload(payload)
+
+
+def _masked_whole(node: Any, path: str = "") -> list[str]:
+    """Dotted paths of the values the redactor masked whole (only ``*``)."""
+    if isinstance(node, dict):
+        return [p for k, v in node.items()
+                for p in _masked_whole(v, f"{path}.{k}" if path else str(k))]
+    if isinstance(node, list):
+        return [p for i, v in enumerate(node) for p in _masked_whole(v, f"{path}[{i}]")]
+    if isinstance(node, str) and node and set(node) == {"*"}:
+        return [path or "(value)"]
+    return []
 
 
 class PlaygroundHistory:
@@ -151,6 +139,9 @@ def build_playground_scenario(
     report = DraftReport()
     ignore = normalize_ignore(ignore_fields)
     steps: list[dict] = []
+    #: step id -> fields the history view masked whole. An ISO 8583 step turns
+    #: its masked fields into card-pool tokens; any other step would send them.
+    masked: dict[str, list[str]] = {}
     for e in sorted(entries, key=lambda x: x["seq"]):
         sid = f"step_{len(steps) + 1:03d}"
         target = e.get("target") or {}
@@ -161,6 +152,8 @@ def build_playground_scenario(
                 "config": {"operation": e.get("action"),
                            **(e.get("request") or {})},
             })
+            if _masked_whole(e.get("request")):
+                masked[sid] = _masked_whole(e.get("request"))
             continue
         request = e.get("request")
         response = e.get("response")
@@ -199,6 +192,8 @@ def build_playground_scenario(
                 "payload": payload,
                 "assertions": assertions,
             }
+            if _masked_whole(payload):
+                masked[sid] = _masked_whole(payload)
         if kind in ("connection", "group") and target.get("id"):
             # the editor's connection binding — the run path re-points the step
             # exactly like _attach_connections does for authored scenarios.
@@ -208,6 +203,14 @@ def build_playground_scenario(
         steps.append(step)
     summary = {"steps": len(steps), "unanswered": 0, "unmatched_responses": 0,
                "undecoded": 0, "host_initiated": 0, **report.as_dict(card_pool)}
+    if masked:
+        where = "; ".join(f"{sid}: {', '.join(paths)}" for sid, paths in masked.items())
+        summary["warnings"] = [
+            *summary["warnings"],
+            "History keeps keys, PIN blocks, CVV and HSM command data masked, so these "
+            f"values were saved as stars and the step sends them as they are ({where}). "
+            "Type the values again in the scenario.",
+        ]
     return {
         "name": name,
         "description": draft_description("Playground interactions", summary,

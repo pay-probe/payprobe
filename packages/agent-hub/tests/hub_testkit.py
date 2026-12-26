@@ -119,6 +119,9 @@ class FakeBackend:
         c = self.connections.get(name)
         return {"name": name, **c} if c else None
 
+    def get_connection_material(self, name: str) -> dict | None:
+        return self.get_connection(name)
+
     # writes
     def put_connection(self, name: str, config: dict) -> dict:
         self.calls.append(("put_connection", name))

@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import pytest
 
 from assistant_service import rest
+from payprobe_common.crypto import mask_doc
 
 
 def _path(url: str) -> str:
@@ -57,16 +58,23 @@ class FakeBackend:
         p = _path(url)
 
         if p == "/connections" and method == "GET":
-            return [{"name": k, **v} for k, v in self.connections.items()]
+            # like the real service since ADR-0021: secrets masked
+            return [mask_doc({"name": k, **v}) for k, v in self.connections.items()]
+        if p.startswith("/material/connections/") and method == "GET":
+            # the service-only route a journal `before` is read from (ADR-0021)
+            name = p.split("/", 3)[3]
+            if name not in self.connections:
+                raise RuntimeError(f"HTTP 404 {url}: no connection '{name}'")
+            return {"name": name, **self.connections[name]}
         if p.startswith("/connections/"):
             name = p.split("/", 2)[2]
             if method == "GET":
                 if name not in self.connections:
                     raise RuntimeError(f"HTTP 404 {url}: not found")
-                return {"name": name, **self.connections[name]}
+                return mask_doc({"name": name, **self.connections[name]})
             if method == "PUT":
                 self.connections[name] = dict(body or {})
-                return {"name": name, **self.connections[name]}
+                return mask_doc({"name": name, **self.connections[name]})
             if method == "DELETE":
                 self.connections.pop(name, None)
                 return None

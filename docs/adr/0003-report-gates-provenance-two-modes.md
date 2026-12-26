@@ -223,7 +223,9 @@ Built (with tests):
 - Portal: `reports/:id/signoff` view (verdict banner, gates, provenance,
   approval trail, certify form, PDF/print) + link from the run report.
 - MCP: `certify_run`, `list_signoffs`, `get_signoff`, `approve_signoff`
-  (registry + regenerated catalog).
+  (registry + regenerated catalog). *2026-12-26: the `approve_signoff` tool
+  was removed and the approve route now needs a user with `admin` or
+  `operator` (ADR-0021 phase 0).*
 
 ## Remaining work (deployment-level, not code gaps)
 

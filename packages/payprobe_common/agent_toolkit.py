@@ -34,7 +34,7 @@ import math as _math
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
-from .crypto import fingerprint, is_secret_key
+from .crypto import fingerprint, is_secret_key, mask_fingerprint, secret_index, unmask_doc
 
 
 class GuardrailError(Exception):
@@ -64,11 +64,16 @@ class Backend(Protocol):
     * ``validate_*`` returns ``{"valid": bool, "issues": [...]}`` where an
       issue is a dict with ``severity``/``message`` (or a bare string).
     * All values are JSON-able dicts/lists — never model instances.
+    * Connections and environments come back with their secrets **masked**
+      (ADR-0021). ``get_connection_material`` is the one exception: it returns
+      the clear document and is called only to capture a journal `before`,
+      which restore must be able to write back.
     """
 
     # connections
     def list_connections(self) -> list[dict]: ...
     def get_connection(self, name: str) -> dict | None: ...
+    def get_connection_material(self, name: str) -> dict | None: ...
     def put_connection(self, name: str, config: dict) -> dict: ...
     def delete_connection(self, name: str) -> None: ...
     # environments (read-only surface)
@@ -381,7 +386,10 @@ def dispatch(ctx: ToolContext, name: str, args: dict | None = None,
         result = spec.handler(ctx, args)
         if spec.tier == "write":
             _capture_after(ctx, n_records)
-        return {"tool": name, "ok": True, "tier": spec.tier, "result": result}
+        # every caller of dispatch hands the result to a model or an API
+        # viewer (both assistants do so without a scope), so secret-named
+        # values are masked here, for every path (ADR-0021, invariant 8)
+        return {"tool": name, "ok": True, "tier": spec.tier, "result": mask_secrets(result)}
     except GuardrailError as exc:
         return {"tool": name, "ok": False, "error": str(exc), "guardrail": True}
     except (ToolError, ValueError, KeyError, RuntimeError) as exc:
@@ -761,11 +769,21 @@ def _run_flakiness(ctx: ToolContext, args: dict) -> Any:
        _obj({"name": _STR, "config": {"type": "object"}}, ["name", "config"]))
 def _upsert_connection(ctx: ToolContext, args: dict) -> Any:
     name = args["name"]
-    before = ctx.backend.get_connection(name)
+    before = ctx.backend.get_connection_material(name)
+    # A model only ever sees masks. One it sends back stands for the secret
+    # this connection already holds; one with nothing behind it (made up, or
+    # copied from another record) is refused before anything is journalled,
+    # or the mask itself would be saved as the credential.
+    config, unresolved = unmask_doc(args.get("config") or {}, secret_index(before or {}))
+    if unresolved:
+        raise GuardrailError(
+            f"masked value with no stored secret behind it at: {', '.join(unresolved)}. "
+            "Leave a field out of the masked document unchanged to keep its secret, "
+            "or ask the user to set the real value in the portal")
     verb = "updated" if before else "created"
     ctx.journal.record("upsert_connection", "connection", name,
                        f"{verb} connection '{name}'", before)
-    saved = ctx.backend.put_connection(name, args.get("config") or {})
+    saved = ctx.backend.put_connection(name, config)
     return {"saved": saved, "action": verb}
 
 
@@ -778,7 +796,7 @@ def _delete_connection(ctx: ToolContext, args: dict) -> Any:
         raise GuardrailError(
             f"connection '{name}' is still referenced by a scenario — "
             "repoint or remove those steps first")
-    before = ctx.backend.get_connection(name)
+    before = ctx.backend.get_connection_material(name)
     if before is None:
         raise ToolError(f"no connection '{name}'")
     ctx.journal.record("delete_connection", "connection", name,
@@ -1066,7 +1084,10 @@ def mask_secrets(node: Any) -> Any:
         out: dict = {}
         for k, v in node.items():
             if is_secret_key(str(k)) and isinstance(v, str) and v:
-                out[k] = f"<secret:{fingerprint(v)}>"
+                # a value that is already a mask (the registry routes return
+                # connections masked) is kept: masking it again would replace
+                # the fingerprint a save resolves by a fingerprint of the mask
+                out[k] = v if mask_fingerprint(v) else f"<secret:{fingerprint(v)}>"
             else:
                 out[k] = mask_secrets(v)
         return out

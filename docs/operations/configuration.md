@@ -53,6 +53,8 @@ filesystem reads — run under nsjail/gVisor for fully untrusted multi-tenant co
 |---|---|---|
 | `RUN_DB` | dev: `:memory:`; prod: **/data/runs.db** | Run-registry SQLite path. Persist on a volume so restarts/replicas keep history. WAL mode is enabled for file DBs. |
 | `RUN_DB_PATH` | **/data/runs.db** | Default file used in prod when `RUN_DB` is unset. |
+| `SIGNOFFS_FILE` | `:memory:`; compose: **/data/signoffs.json** | Go/No-Go sign-off snapshots and baselines (ADR-0003). The compose files set it since 2026-12-26; before that a sign-off was lost when the container was recreated. |
+| `SCHEDULES_FILE` | `:memory:`; compose: **/data/schedules.json** | Scheduled runs. Set by the compose files since 2026-12-26, for the same reason. |
 | `REDIS_URL` | — | Enables the Redis event backbone, load bus, and cross-replica run control (observe/cancel/stop any run from any replica). Without it the orchestrator is single-node. |
 | `SCENARIO_API_URL` | **http://scenario-service:8000** | Where the orchestrator fetches scenarios. |
 | `AUTH_API_URL` | **http://auth-service:8300** | Used by the `/status` aggregator. |
@@ -88,3 +90,41 @@ the test-data registry: the orchestrator resolves them through the service-gated
 material endpoint when a simulator starts (ADR-0013), so the value never sits in
 a config. Inline values still work but are treated as secrets: encrypted at rest
 by `PAYPROBE_SECRET_KEY` and masked (`••••` + fingerprint) in every API read.
+
+**Connections, environments and NATS servers are read masked** (since
+2026-12-26, ADR-0021 phase 0). There is no setting for it.
+
+- A mask is a reference to a secret the registry already holds. Save a
+  document with its masks and every secret is kept, also under a new name or
+  in a reordered list. To change a secret, type the new value over the mask.
+- A mask that points at nothing stored, or that sits in a field that is not
+  secret-named, is refused with 400 and the name of the field.
+- The runtime reads the clear documents from `/material/connections`,
+  `/material/environments` and `/material/nats-servers` on scenario-service.
+  Allowed: the `orchestrator` and `payprobe-assistant` service tokens and an
+  on-behalf-of token. A user token and the MCP server get 403.
+- With `API_TOKEN` instead of JWT every service presents the same bearer, so
+  these routes cannot tell the orchestrator from the MCP server. Use JWT
+  (`AUTH_JWT_SECRET`) where that matters. In a dev `PAYPROBE_ENV` without
+  auth every route is open, these included.
+- Upgrade the orchestrator and scenario-service together. An orchestrator
+  from before this change reads the ordinary routes, gets masks from a new
+  scenario-service, and sends a mask to the target as if it were the
+  credential: it has no check against that. A new orchestrator against an
+  older scenario-service works, since it falls back to the ordinary routes.
+- Test connection uses a stored secret for a mask only when a signed-in
+  user asks. The MCP server and an agent are refused there and have to send
+  the value itself.
+- The Connections export shows masks. A run refuses a configuration that
+  holds one and names the field.
+- A NATS `creds` file path is secret-named, so it reads as a mask once saved.
+- Cloning a bundled environment file that holds a literal secret into the
+  registry needs that secret typed again: the registry never stored it.
+
+**Message payloads are redacted where they are stored or shown**: the Network
+Trace, a simulator's recent requests, the proxy capture and the Playground
+history. Card numbers keep the first 6 and last 4 digits; expiry, track data,
+PIN blocks, CVV, keys and credential headers are masked whole. Run step
+results are kept as executed: use test cards only. A Playground entry saved
+as a scenario is built from the masked history: the save response names the
+values that were saved as stars and have to be typed again.

@@ -211,8 +211,14 @@ export class EnvironmentsComponent implements OnInit {
           "success",
           `Saved overrides for “${connName}” in “${key}”`,
         ),
-      error: () =>
-        this.ui.toast("error", "Could not save connection overrides."),
+      // the registry names the field when a mask cannot be kept (ADR-0021)
+      error: (e) =>
+        this.ui.toast(
+          "error",
+          typeof e?.error?.detail === "string"
+            ? e.error.detail
+            : "Could not save connection overrides.",
+        ),
     });
   }
 

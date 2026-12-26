@@ -278,7 +278,6 @@ TOOL_GROUPS: list[tuple[str, list[tuple[str, str, dict]]]] = [
         ("certify_run", "Certify run (Go/No-Go)", CREATE),
         ("list_signoffs", "List sign-offs", READ),
         ("get_signoff", "Get sign-off", READ),
-        ("approve_signoff", "Approve sign-off", CREATE),
     ]),
     ("Load testing", [
         ("list_load_runs", "List load runs", READ),

@@ -141,7 +141,9 @@ certificate at `/resilience`. Separately, functional runs feed **two-mode
 reports** (improvement vs Go/No-Go) with explicit gates, provenance (what ran
 against what — runtime-resolved endpoints are recorded for this), and an
 immutable, tamper-evident sign-off snapshot (ADR-0003). MCP `certify_run`
-exposes it.
+exposes it. Approving a sign-off is a human act: a user with `admin` or
+`operator`, never a service token, an agent or an MCP tool (ADR-0021
+phase 0).
 
 The **trace** system stitches one transaction across every hop by correlation
 id (DE 11 by default): per-listener ring buffers, `/participants/traces`
@@ -662,7 +664,19 @@ its next load; secret-marked variables are encrypted, which they never were),
 node starts a scenario run or a load run below an approved gate, with the
 request frozen at the gate and the verdict returned as data; the engine
 executes it, no model can name it; workflows start on events and schedules
-with four fences and hold no roles until a human approves). The finished build specs of the major
+with four fences and hold no roles until a human approves), 0021 security
+test module (Accepted 2026-12-26, the module itself not built: an
+authorisation record per target, a signed scope checked where the socket
+opens, ten checks with a code verdict, findings with a retest and a security
+gate. Its phase 0, five platform fixes, was built the same day: the registry
+answers connections, environments and NATS servers masked, a mask is a
+reference by fingerprint that a save resolves only in a secret-named field,
+and the runtime reads the clear documents from `/material/...`, refused to
+user tokens and to the MCP server; traces and a simulator's recent requests
+pass the one redactor `payprobe_common/redact.py`; the `matches` assertion
+works; sign-off approval needs a user with `admin` or `operator`, and the MCP
+approve tool is gone; sign-offs and schedules persist in the compose
+files). The finished build specs of the major
 subsystems live in `docs/history/`, in the order they landed;
 `docs/history/PROGRESS.md` and `docs/history/project-review.md` capture the
 mid-project hardening pass. The

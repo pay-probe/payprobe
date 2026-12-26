@@ -355,7 +355,7 @@ Drift check:
 | Run registry | orchestrator | `/data/runs.db` (volume `orchestrator_data`) | `:memory:` in dev envs | See `_default_run_db` fail-safe logic |
 | Saved simulators | orchestrator | `/data/simulators.json` | `:memory:` | `enabled` ⇒ auto-start on boot |
 | Runtime desired-state | orchestrator | `/data/runtime.json` | `:memory:` | Participant flows + topologies restored on boot |
-| Schedules / sign-offs | orchestrator | unset in compose ⇒ `:memory:` (schedules/sign-offs DO NOT survive container recreation unless you set `SCHEDULES_FILE`/`SIGNOFFS_FILE`) | `:memory:` | Verified: compose sets neither var |
+| Schedules / sign-offs | orchestrator | `/data/schedules.json`, `/data/signoffs.json` (set in the four compose files since 2026-12-26; before that both were in memory) | `:memory:` | `orchestrator/tests/test_compose_persistence.py` fails when a compose file drops one |
 | Users | auth-service | `/data/auth.db` (volume `auth_data`) | `/data/auth.db` (mkdir'd) | Bootstrap admin rules in section 4 |
 
 ---
@@ -421,8 +421,8 @@ Drift check:
   `DISABLE_PARTICIPANT_AUTOSTART`, `E2E_FULL`.
 - **Known footguns:** `RUN_API_URL` defaults to port 8001 in mcp-server and
   assistant but the orchestrator listens on 8100 — always set it;
-  compose leaves `SCHEDULES_FILE`/`SIGNOFFS_FILE` unset, so schedules and
-  sign-offs are in-memory even in the "durable" compose stack;
+  a stack deployed before 2026-12-26 has `SCHEDULES_FILE`/`SIGNOFFS_FILE`
+  unset, so its schedules and sign-offs are in memory until it is redeployed;
   `CORS_ORIGINS` has two different in-code defaults across services.
 
 ---

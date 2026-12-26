@@ -54,7 +54,7 @@ Examples are tested, so the docs can't silently drift:
 
 - [ATLAS.md](ATLAS.md) — the architecture with its reasoning + the honest
   roadmap (the handover document).
-- [adr/](adr/) — nine ADRs; statuses in the files are kept truthful.
+- [adr/](adr/) — twenty-one ADRs; statuses in the files are kept truthful.
 - [history/](history/) — finished build specs, migration plans, and working
   notes, kept as the historical record of how each subsystem landed.
 

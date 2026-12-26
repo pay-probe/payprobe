@@ -24,8 +24,11 @@ PACK = {
 POLICY = {"tiers": {"P0": 100}, "allowed_environments": ["staging"]}
 
 
-def _req(sub="david"):
-    return types.SimpleNamespace(state=types.SimpleNamespace(auth={"sub": sub}))
+def _req(sub="david", **claims):
+    """A request carrying verified claims. With no extra claims it is a user
+    token that holds the ``operator`` role."""
+    auth = {"sub": sub, **(claims or {"roles": ["operator"]})}
+    return types.SimpleNamespace(state=types.SimpleNamespace(auth=auth))
 
 
 def _pass_summary():
@@ -229,6 +232,54 @@ async def test_approve_endpoint_appends_to_trail(app_module):
     assert any(s["id"] == snap["id"] for s in listed["signoffs"])
 
 
+# -- who may approve (ADR-0021 phase 0 item 4) --------------------------------
+# An approval is a person's decision. Before these tests the route recorded
+# whoever called it: a viewer, the MCP service credential, an agent's token.
+
+
+async def _signoff_id(app_module) -> str:
+    _finish(app_module, "rX", _pass_summary())
+    snap = await app_module.certify_run(
+        "rX", m.CertifyRequest(pack="switch_settlement", policy=POLICY, project="p"),
+        _req())
+    return snap["id"]
+
+
+@pytest.mark.parametrize("role", ["admin", "operator"])
+async def test_approve_accepts_a_user_with_the_role(app_module, role):
+    sid = await _signoff_id(app_module)
+    doc = await app_module.approve_signoff(
+        sid, m.ApprovalRequest(), _req("alice", roles=[role]))
+    assert doc["approvals"][-1]["by"] == "alice"
+
+
+@pytest.mark.parametrize("claims", [
+    {"roles": ["viewer"]},                      # a user without the role
+    {"roles": []},                              # a user with no role
+    {"svc": "mcp-server"},                      # the MCP server's own JWT
+    {"svc": "orchestrator"},                    # any platform service
+    {"static": True},                           # the static API_TOKEN bearer
+    {"roles": ["admin"], "act": {"agent": "plan-executor"}},  # an agent's token
+], ids=["viewer", "no-role", "svc-mcp", "svc-orchestrator", "static", "on-behalf-of"])
+async def test_approve_refuses_everyone_else(app_module, claims):
+    from fastapi import HTTPException
+
+    sid = await _signoff_id(app_module)
+    with pytest.raises(HTTPException) as exc:
+        await app_module.approve_signoff(
+            sid, m.ApprovalRequest(), _req("mallory", **claims))
+    assert exc.value.status_code == 403
+    assert not app_module.signoff_store.get(sid).get("approvals")
+
+
+async def test_approve_still_works_on_a_dev_stack(app_module):
+    # no configured auth in a dev PAYPROBE_ENV: the documented dev behaviour
+    sid = await _signoff_id(app_module)
+    doc = await app_module.approve_signoff(
+        sid, m.ApprovalRequest(), _req("dev", dev=True))
+    assert doc["approvals"][-1]["by"] == "dev"
+
+
 # -- agent verdicts on the snapshot (ADR-0010: shown, never counted) ---------
 
 def _hb(hb_id, agent, result, status="done"):
@@ -313,3 +364,32 @@ async def test_certify_survives_an_unreachable_agent_hub(app_module, monkeypatch
     av = snap["annotations"]["agent_verdicts"]
     assert snap["verdict"] == "GO" and av["available"] is False
     assert "ConnectionError" in av["error"]
+
+
+# -- certify needs a role too (owner decision 2b, 2026-12-26) -------------------------
+
+
+@pytest.mark.parametrize("claims", [
+    {"roles": ["viewer"]},
+    {"roles": []},
+])
+async def test_certify_refuses_a_user_without_admin_or_operator(app_module, claims):
+    _finish(app_module, "rX", _pass_summary())
+    body = m.CertifyRequest(pack="switch_settlement", policy=POLICY, project="p")
+    with pytest.raises(m.HTTPException) as exc:
+        await app_module.certify_run("rX", body, _req("vera", **claims))
+    assert exc.value.status_code == 403
+    assert app_module.signoff_store.list() == []
+
+
+@pytest.mark.parametrize("claims", [
+    {"roles": ["admin"]},
+    {"roles": ["operator"]},
+    {"svc": "mcp-server"},  # a service may freeze a report; it can never approve one
+    {"dev": True},
+])
+async def test_certify_accepts_admin_operator_and_services(app_module, claims):
+    _finish(app_module, "rX", _pass_summary())
+    body = m.CertifyRequest(pack="switch_settlement", policy=POLICY, project="p")
+    snap = await app_module.certify_run("rX", body, _req("olga", **claims))
+    assert snap["verdict"] == "GO"

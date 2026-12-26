@@ -77,8 +77,10 @@ verification off.
 
 The SASL password: put the value itself in `auth.password`. With
 `PAYPROBE_SECRET_KEY` set it is encrypted at rest and listed masked in the
-Secrets Vault. The connections API returns it in plaintext to authorised
-callers, like every connection field, because the orchestrator runs from it.
+Secrets Vault. The connections API returns it masked (`••••` and a
+fingerprint), like every secret-named connection field; the orchestrator
+reads the value from the registry's `/material/` routes, which a user token
+cannot call. Saving the form with the mask in it keeps the stored password.
 Do not use a `${key.NAME}` reference here: a reference inside a connection is
 not resolved for scenario runs or participant flows.
 
@@ -181,8 +183,8 @@ adds to every downstream message. An Avro schema without that field drops it;
 set `correlation.field` to a field the schema has, for example `rrn`.
 
 The registry `password` and `token` are secrets like `auth.password`:
-encrypted at rest and listed masked in the Secrets Vault; the connections API
-returns them to authorised callers, because the orchestrator runs from it. A URL
+encrypted at rest, listed masked in the Secrets Vault and returned masked by
+the connections API; only the orchestrator reads the values. A URL
 with credentials in it (`https://user:pass@host`) is refused. TLS always
 verifies the registry certificate; `schema_registry.tls.ca_pem` adds a
 private CA. Registry errors carry the HTTP status and the registry's message

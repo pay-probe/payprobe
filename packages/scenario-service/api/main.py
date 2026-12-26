@@ -66,6 +66,7 @@ from models.iso8583_analyzer import (
     diff_messages as iso8583_diff_messages,
 )
 from .auth import require_auth
+from .crypto import mask_doc, secret_index, unmask_doc
 from .assist_store import AssistConfigDraft, AssistConfigStore
 from .catalog_store import CatalogStore
 from .connection_store import Connection, ConnectionDraft, ConnectionStore
@@ -687,6 +688,120 @@ async def delete_table(name: str, tables: TableStore = Depends(get_table_store))
     return Response(status_code=204)
 
 
+# -- secrets in registry documents (ADR-0021 phase 0) -------------------------
+# Connections, environments and NATS servers hold credentials. The routes
+# people and the MCP server read (`GET /connections`, ...) return them masked.
+# The code that has to use a credential reads the same documents, in clear,
+# from `/material/...`, which only a platform service may call.
+
+#: services whose own JWT (``svc``) may read material: the orchestrator runs
+#: the adapters, the assistant journals a `before` it must be able to restore.
+MATERIAL_SERVICES = frozenset({"orchestrator", "payprobe-assistant"})
+
+
+def _require_material_caller(request: Request) -> None:
+    """Credentials in clear leave only over service-to-service calls.
+
+    Allowed: open dev mode (``dev``), the static service bearer (``static``),
+    an agent's on-behalf-of token (``act``: its journal must hold a `before`
+    it can restore), and the JWT of a service in :data:`MATERIAL_SERVICES`.
+    Refused: a user token, and every other service JWT, the MCP server's
+    included.
+
+    Known limit: with ``API_TOKEN`` every service presents the same static
+    bearer, so the MCP server cannot be told apart from the orchestrator here.
+    Its tool code never calls these routes. JWT mode is the mode that
+    separates them (see SECURITY.md)."""
+    claims = getattr(request.state, "auth", None) or {}
+    if claims.get("dev") or claims.get("static") or claims.get("act"):
+        return
+    if claims.get("svc") in MATERIAL_SERVICES:
+        return
+    raise HTTPException(
+        status_code=403,
+        detail="credentials in clear are service-to-service only: read the "
+               "masked document from the route without /material",
+    )
+
+
+def _masked(model: BaseModel) -> dict:
+    """A registry record as the ordinary routes return it: every value under
+    a secret-named key replaced by its mask. ``${...}`` references stay
+    readable."""
+    return mask_doc(model.model_dump())
+
+
+def _stored_secrets(request: Request, *kinds: str) -> dict[str, set[str]]:
+    """Fingerprint index of the secrets the named registries hold."""
+    stores = {"connections": request.app.state.connections,
+              "environments": request.app.state.environments,
+              "nats_servers": request.app.state.nats_servers}
+    return secret_index(*(stores[k].docs() for k in kinds))
+
+
+def _unmask_or_400(doc: dict, index: dict[str, set[str]]) -> dict:
+    """Resolve the masks a client sent back; refuse the save when one has no
+    stored secret behind it, or the mask itself would be saved as the secret."""
+    resolved, unresolved = unmask_doc(doc, index)
+    if unresolved:
+        raise HTTPException(
+            status_code=400,
+            detail="masked value with no stored secret behind it at: "
+                   + ", ".join(unresolved)
+                   + ". Send the real value for these fields.",
+        )
+    return resolved
+
+
+material = APIRouter(prefix="/material", dependencies=[Depends(require_auth)],
+                     include_in_schema=False)
+
+
+@material.get("/connections", response_model=list[Connection])
+async def material_connections(request: Request) -> list[Connection]:
+    _require_material_caller(request)
+    return request.app.state.connections.list()
+
+
+@material.get("/connections/{name}", response_model=Connection)
+async def material_connection(name: str, request: Request) -> Connection:
+    _require_material_caller(request)
+    conn = request.app.state.connections.get(name)
+    if conn is None:
+        raise HTTPException(404, f"no connection '{name}'")
+    return conn
+
+
+@material.get("/environments", response_model=list[Environment])
+async def material_environments(request: Request) -> list[Environment]:
+    _require_material_caller(request)
+    return request.app.state.environments.list()
+
+
+@material.get("/environments/{name}", response_model=Environment)
+async def material_environment(name: str, request: Request) -> Environment:
+    _require_material_caller(request)
+    env = request.app.state.environments.get(name)
+    if env is None:
+        raise HTTPException(404, f"no environment '{name}'")
+    return env
+
+
+@material.get("/nats-servers", response_model=list[NatsServer])
+async def material_nats_servers(request: Request) -> list[NatsServer]:
+    _require_material_caller(request)
+    return request.app.state.nats_servers.list()
+
+
+@material.get("/nats-servers/{name}", response_model=NatsServer)
+async def material_nats_server(name: str, request: Request) -> NatsServer:
+    _require_material_caller(request)
+    srv = request.app.state.nats_servers.get(name)
+    if srv is None:
+        raise HTTPException(404, f"no nats server '{name}'")
+    return srv
+
+
 # -- adapter connections (named, reusable target connections) -----------------
 
 def get_connection_store(request: Request) -> ConnectionStore:
@@ -696,26 +811,34 @@ def get_connection_store(request: Request) -> ConnectionStore:
 @router.get("/connections", response_model=list[Connection], operation_id="listConnections")
 async def list_connections(
     conns: ConnectionStore = Depends(get_connection_store),
-) -> list[Connection]:
-    return conns.list()
+) -> list[dict]:
+    """Every connection, secrets masked (the clear documents are on the
+    service-only ``/material/connections``)."""
+    return [_masked(c) for c in conns.list()]
 
 
 @router.get("/connections/{name}", response_model=Connection, operation_id="getConnection")
 async def get_connection(
     name: str, conns: ConnectionStore = Depends(get_connection_store),
-) -> Connection:
+) -> dict:
     conn = conns.get(name)
     if conn is None:
         raise HTTPException(404, f"no connection '{name}'")
-    return conn
+    return _masked(conn)
 
 
 @router.put("/connections/{name}", response_model=Connection, operation_id="saveConnection")
 async def save_connection(
-    name: str, draft: ConnectionDraft,
+    name: str, draft: ConnectionDraft, request: Request,
     conns: ConnectionStore = Depends(get_connection_store),
-) -> Connection:
-    return conns.upsert(name, draft)
+) -> dict:
+    """Save a connection. A masked value the client sends back stands for the
+    stored secret with that fingerprint, in any connection: an unchanged
+    field, a copy under a new name and a rename all keep their secrets. A
+    mask with nothing stored behind it is a 400."""
+    doc = _unmask_or_400(draft.model_dump(exclude_unset=True),
+                         _stored_secrets(request, "connections"))
+    return _masked(conns.upsert(name, ConnectionDraft(**doc)))
 
 
 @router.delete("/connections/{name}", status_code=204, response_class=Response,
@@ -1415,26 +1538,31 @@ def get_environment_store(request: Request) -> EnvironmentStore:
 @router.get("/environments", response_model=list[Environment], operation_id="listEnvironments")
 async def list_environments(
     envs: EnvironmentStore = Depends(get_environment_store),
-) -> list[Environment]:
-    return envs.list()
+) -> list[dict]:
+    return [_masked(e) for e in envs.list()]
 
 
 @router.get("/environments/{name}", response_model=Environment, operation_id="getEnvironment")
 async def get_environment(
     name: str, envs: EnvironmentStore = Depends(get_environment_store),
-) -> Environment:
+) -> dict:
     env = envs.get(name)
     if env is None:
         raise HTTPException(404, f"no environment '{name}'")
-    return env
+    return _masked(env)
 
 
 @router.put("/environments/{name}", response_model=Environment, operation_id="saveEnvironment")
 async def save_environment(
-    name: str, draft: EnvironmentDraft,
+    name: str, draft: EnvironmentDraft, request: Request,
     envs: EnvironmentStore = Depends(get_environment_store),
-) -> Environment:
-    return envs.upsert(name, draft)
+) -> dict:
+    """Save an environment. Masks resolve against the secrets of the stored
+    environments and connections (an adapter block is often copied from a
+    connection); a mask with nothing behind it is a 400."""
+    doc = _unmask_or_400(draft.model_dump(exclude_unset=True),
+                         _stored_secrets(request, "environments", "connections"))
+    return _masked(envs.upsert(name, EnvironmentDraft(**doc)))
 
 
 @router.delete("/environments/{name}", status_code=204, response_class=Response,
@@ -1458,26 +1586,28 @@ def get_nats_server_store(request: Request) -> NatsServerStore:
 @router.get("/nats-servers", response_model=list[NatsServer], operation_id="listNatsServers")
 async def list_nats_servers(
     store: NatsServerStore = Depends(get_nats_server_store),
-) -> list[NatsServer]:
-    return store.list()
+) -> list[dict]:
+    return [_masked(srv) for srv in store.list()]
 
 
 @router.get("/nats-servers/{name}", response_model=NatsServer, operation_id="getNatsServer")
 async def get_nats_server(
     name: str, store: NatsServerStore = Depends(get_nats_server_store),
-) -> NatsServer:
+) -> dict:
     srv = store.get(name)
     if srv is None:
         raise HTTPException(404, f"no nats server '{name}'")
-    return srv
+    return _masked(srv)
 
 
 @router.put("/nats-servers/{name}", response_model=NatsServer, operation_id="saveNatsServer")
 async def save_nats_server(
-    name: str, draft: NatsServerDraft,
+    name: str, draft: NatsServerDraft, request: Request,
     store: NatsServerStore = Depends(get_nats_server_store),
-) -> NatsServer:
-    return store.upsert(name, draft)
+) -> dict:
+    doc = _unmask_or_400(draft.model_dump(exclude_unset=True),
+                         _stored_secrets(request, "nats_servers"))
+    return _masked(store.upsert(name, NatsServerDraft(**doc)))
 
 
 @router.delete("/nats-servers/{name}", status_code=204, response_class=Response,
@@ -1510,7 +1640,8 @@ async def migrate_connection_overrides(
     connections = {c.name: c.model_dump(exclude_unset=True) for c in conns.list()}
     plan = plan_backfill(environments, connections)
     written = apply_backfill(plan, conns) if apply else 0
-    return {"applied": apply, "connections_written": written, **plan.summary()}
+    # a plan quotes stored values: mask them like any other read (ADR-0021)
+    return mask_doc({"applied": apply, "connections_written": written, **plan.summary()})
 
 
 @router.get("/admin/migrate/collisions", operation_id="migrationCollisions")
@@ -1526,11 +1657,11 @@ async def migration_collisions(
     environments = [(e.key, e.adapters or {}) for e in envs.list()]
     connections = {c.name: c.model_dump(exclude_unset=True) for c in conns.list()}
     collisions = find_collisions(environments, connections)
-    return {
+    return mask_doc({
         "safe_to_flip": not collisions,
         "count": len(collisions),
         "collisions": [c.as_dict() for c in collisions],
-    }
+    })
 
 
 @router.post("/admin/migrate/slim-environments", operation_id="migrateSlimEnvironments")
@@ -1552,7 +1683,7 @@ async def migrate_slim_environments(
     catalog_targets = {t.target for t in catalog.merged()}
     plan = plan_slim(environments, connections, catalog_targets)
     changed = apply_slim(plan, envs) if apply else 0
-    return {"applied": apply, "environments_changed": changed, **plan.summary()}
+    return mask_doc({"applied": apply, "environments_changed": changed, **plan.summary()})
 
 
 @router.post("/admin/migrate/seed-default-connections", operation_id="migrateSeedDefaults")
@@ -1576,7 +1707,7 @@ async def migrate_seed_default_connections(
     failed: list[dict] = []
     if apply:
         created, failed = apply_seed_defaults(plan, conns)
-    return {"applied": apply, "created": created, "failed": failed, **plan.summary()}
+    return mask_doc({"applied": apply, "created": created, "failed": failed, **plan.summary()})
 
 
 # -- ISO 8583 inspector: analyze a wire message / validate-and-build ----------
@@ -2585,3 +2716,4 @@ async def search(
 
 
 app.include_router(router)
+app.include_router(material)

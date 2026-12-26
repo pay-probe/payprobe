@@ -31,7 +31,7 @@ export interface McpCatalog {
 }
 
 export const MCP_CATALOG: McpCatalog = {
-  "toolCount": 256,
+  "toolCount": 255,
   "groups": [
     {
       "name": "Discovery",
@@ -1105,11 +1105,6 @@ export const MCP_CATALOG: McpCatalog = {
           "name": "get_signoff",
           "title": "Get sign-off",
           "kind": "read"
-        },
-        {
-          "name": "approve_signoff",
-          "title": "Approve sign-off",
-          "kind": "create"
         }
       ]
     },
