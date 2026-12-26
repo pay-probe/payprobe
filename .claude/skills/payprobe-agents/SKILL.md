@@ -49,8 +49,8 @@ write calls a human applies, `full` executes journalled writes inside its write 
 | API through the portal | `http://localhost:8080/api/agents/...` (nginx → agent-hub) with your user JWT |
 | MCP | group "Agents & workflows (ADR-0010)" on the MCP server (:8200) |
 | Folded-in assistant | `/api/assistant/*` is served by agent-hub's `/assistant` mount; the `assistant` container is a deprecated alias until phase 5 ends |
-| Tables | `agent_hub_definitions`, `agent_hub_versions`, `agent_hub_heartbeats`, `agent_hub_runs`, `agent_hub_approvals`, `agent_hub_plans`, `agent_hub_meta` (pause flag), `agent_hub_platform_runs` (platform runs a workflow `run` node started, ADR-0020), `agent_hub_migrations` (schema 5) |
-| Tests | `packages/agent-hub/tests/test_hub_*.py` (267 on 2026-12-25); CI steps "Test agent-hub" and "agent-golden" (engine, injection pack, run nodes, workflow triggers) |
+| Tables | `agent_hub_definitions`, `agent_hub_versions`, `agent_hub_heartbeats`, `agent_hub_runs`, `agent_hub_approvals`, `agent_hub_plans`, `agent_hub_meta` (pause flag), `agent_hub_platform_runs` (platform runs a workflow `run` node started, ADR-0020), `agent_hub_migrations` (schema 6; migration 6 adds the `started_at` indexes behind the newest-first heartbeat and run lists) |
+| Tests | `packages/agent-hub/tests/test_hub_*.py` (272 on 2026-12-26); CI steps "Test agent-hub" and "agent-golden" (engine, injection pack, run nodes, workflow triggers) |
 
 Health: `curl -s localhost:8600/health` → `schema_version`, `paused`, `alerts` stats,
 `egress` allowlist, `wakes` (`evented`, `scheduled`, `workflows_started`,
@@ -388,6 +388,8 @@ and full modes, size, wake input, forged approvals), `tests/test_hub_egress.py`,
 
 ## Provenance and maintenance
 
+§1 tables and test count changed 2026-12-26 (schema 6: `started_at` indexes; `/catalog`
+`node_types` now read from the model, so it lists `run`; the heartbeat and run list statements carry only the filters that are set; 272 tests).
 §1 portal row changed 2026-12-25 with the Agents page rework (own sidebar group, four
 deep-linked tabs, list cards fed by `GET /agents` and `GET /workflows`; 267 tests).
 §4, §7.2, §7.6 and §8 changed 2026-12-25 with the tool-node gate rule and the condition
