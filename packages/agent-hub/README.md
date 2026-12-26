@@ -8,6 +8,13 @@ limits, a schedulability budget, triggers and RBAC. A workflow is a JSON DAG of
 `agent_task` / `tool` / `condition` / `approval` / `parallel` / `join` / `run`
 nodes, with optional `triggers` (event, schedule) of its own (ADR-0020).
 
+`GET /agents` and `GET /workflows` list definitions with the facts a card
+shows, read from the active spec, or from the latest version while nothing is
+published (`spec_from`): `role`, `mode`, `triggers`, and `tools` (agents) or
+`nodes` (workflows, id and type). `latest_status` is `draft` while a version
+newer than the active one waits to be published. Instructions and request
+bodies are never in the list.
+
 Published versions are immutable (provenance hash `spec_sha256`), one version
 is active per definition, pinned references (`name@N`) survive newer
 publishes, builtins cannot be retired. Validation happens at publish time and

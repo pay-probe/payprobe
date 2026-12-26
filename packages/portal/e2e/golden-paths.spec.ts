@@ -66,6 +66,46 @@ test("Load Test page renders and adapts to the profile type", async ({
   await expect(page.getByRole("heading", { name: "History" })).toBeVisible();
 });
 
+test("Agents has its own menu group and each entry is a deep link", async ({
+  page,
+}) => {
+  await page.goto("/agents");
+  const nav = page.locator("pp-sidenav, app-sidenav");
+  for (const label of ["Workflows", "Approvals", "Activity"]) {
+    await expect(
+      nav.getByRole("link", { name: label, exact: true }),
+    ).toBeVisible();
+  }
+  // the sidebar entry opens the tab, and the page's own menu follows the URL
+  await nav.getByRole("link", { name: "Workflows", exact: true }).click();
+  await expect(page).toHaveURL(/\/agents\/workflows$/);
+  const jobs = page.getByRole("navigation", { name: "Agents sections" });
+  await expect(jobs.getByRole("link", { name: /Workflows/ })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  await expect(
+    page.getByRole("button", { name: /New workflow/ }),
+  ).toBeVisible();
+  // only the open entry is highlighted in the sidebar (Agents is a prefix)
+  await expect(
+    nav.getByRole("link", { name: "Agents", exact: true }),
+  ).not.toHaveClass(/active/);
+  // the tab lives in the URL, so a reload keeps it
+  await page.reload();
+  await expect(jobs.getByRole("link", { name: /Activity/ })).toBeVisible();
+  await expect(jobs.getByRole("link", { name: /Workflows/ })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+  // Approvals and Activity have nothing to create
+  await jobs.getByRole("link", { name: /Activity/ }).click();
+  await expect(page).toHaveURL(/\/agents\/activity$/);
+  await expect(
+    page.getByRole("button", { name: /New (agent|workflow)/ }),
+  ).toHaveCount(0);
+});
+
 test("Docs page shows the platform architecture diagram", async ({ page }) => {
   await page.goto("/docs");
   await expect(

@@ -230,6 +230,29 @@ def _loads(v: Any) -> Any:
     return json.loads(v) if isinstance(v, str) else v
 
 
+def _card_facts(kind: str, spec: dict) -> dict:
+    """What a registry list card shows about a spec: names and shapes only,
+    never instructions or request bodies."""
+    facts: dict = {
+        "role": spec.get("role") or spec.get("description"),
+        "mode": spec.get("mode"),
+        "triggers": [
+            {k: t[k] for k in ("kind", "interval_sec", "daily_at", "event") if t.get(k) is not None}
+            for t in spec.get("triggers") or []
+            if isinstance(t, dict)
+        ],
+    }
+    if kind == "agent":
+        facts["tools"] = [t for t in spec.get("tools") or [] if isinstance(t, str)]
+    else:
+        facts["nodes"] = [
+            {"id": n.get("id"), "type": n.get("type")}
+            for n in spec.get("nodes") or []
+            if isinstance(n, dict)
+        ]
+    return facts
+
+
 class RegistryStore:
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
@@ -422,13 +445,25 @@ class RegistryStore:
             return d
 
     async def list(self, kind: Kind, status: str | None = None) -> list[dict]:
+        """Definitions as the registry page lists them, one statement.
+
+        Besides the row, each entry carries the facts a list card shows, read
+        from the active spec, or from the latest version when nothing is
+        published yet (``spec_from`` says which): ``role``, ``mode``,
+        ``triggers``, and ``tools`` (agents) or ``nodes`` (workflows, id and
+        type in spec order). ``latest_status`` is ``draft`` while a version
+        newer than the active one waits to be published."""
         q = """
         SELECT d.*, a.version AS active_version, a.spec AS active_spec,
-               (SELECT MAX(version) FROM agent_hub_versions v
-                 WHERE v.kind=d.kind AND v.name=d.name) AS latest_version
+               l.version AS latest_version, l.status AS latest_status,
+               l.spec AS latest_spec
           FROM agent_hub_definitions d
           LEFT JOIN agent_hub_versions a
             ON a.kind=d.kind AND a.name=d.name AND a.status='active'
+          LEFT JOIN LATERAL (
+                SELECT v.version, v.status, v.spec FROM agent_hub_versions v
+                 WHERE v.kind=d.kind AND v.name=d.name
+                 ORDER BY v.version DESC LIMIT 1) l ON true
          WHERE d.kind=$1 AND ($2::text IS NULL OR d.status=$2)
          ORDER BY d.name"""
         out = []
@@ -436,10 +471,11 @@ class RegistryStore:
             d = self._def_row(r)
             d["active_version"] = r["active_version"]
             d["latest_version"] = r["latest_version"]
-            if r["active_spec"] is not None:
-                spec = _loads(r["active_spec"])
-                d["role"] = spec.get("role") or spec.get("description")
-                d["mode"] = spec.get("mode")
+            d["latest_status"] = r["latest_status"]
+            raw = r["active_spec"] if r["active_spec"] is not None else r["latest_spec"]
+            if raw is not None:
+                d["spec_from"] = "active" if r["active_spec"] is not None else "latest"
+                d.update(_card_facts(kind, _loads(raw)))
             out.append(d)
         return out
 

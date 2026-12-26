@@ -5,6 +5,8 @@ export interface NavChild {
   icon?: string; // pp-icon name (function icon for the tile)
   badge?: string;
   adminOnly?: boolean; // hidden unless the signed-in user has the admin role
+  /** Highlight only on this exact path (a parent of sibling routes). */
+  exact?: boolean;
 }
 export interface NavItem {
   label: string;
@@ -83,6 +85,20 @@ export const NAV: NavItem[] = [
       { label: "Load Workers", route: "/load-workers", icon: "server" },
     ],
   },
+  // ADR-0010 / ADR-0020: agents are operated, not only configured. Four
+  // jobs, four entries, each a deep link into the one Agents page: who the
+  // agents are, what the workflows do, what waits for a human, what ran.
+  {
+    label: "Agents",
+    icon: "bot",
+    accent: "#7c3aed",
+    children: [
+      { label: "Agents", route: "/agents", icon: "bot", exact: true },
+      { label: "Workflows", route: "/agents/workflows", icon: "branch" },
+      { label: "Approvals", route: "/agents/approvals", icon: "inbox" },
+      { label: "Activity", route: "/agents/activity", icon: "pulse" },
+    ],
+  },
   {
     label: "Configure",
     icon: "settings",
@@ -97,8 +113,6 @@ export const NAV: NavItem[] = [
       { label: "Test Data", route: "/test-data", icon: "database" },
       { label: "Tables", route: "/tables", icon: "table" },
       { label: "Secrets", route: "/secrets", icon: "lock" },
-      // ADR-0010: agent principals + workflows, versioned and gated
-      { label: "Agents", route: "/agents", icon: "sparkles" },
     ],
   },
   {
