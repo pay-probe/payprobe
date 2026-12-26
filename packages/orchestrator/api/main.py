@@ -87,7 +87,14 @@ from report_service.gates import GatePolicy as _GatePolicy, evaluate_gates as _e
 from report_service.provenance import provenance as _provenance, content_hash as _content_hash
 
 # Shared encryption-at-rest (no-op passthrough unless PAYPROBE_SECRET_KEY is set).
+from payprobe_common.auth_roles import require_roles
 from payprobe_common.crypto import SecretBox as _SecretBox
+from payprobe_common.crypto import find_masks as _find_masks
+from payprobe_common.crypto import mask_doc as _mask_doc
+from payprobe_common.crypto import mask_value as _mask_value
+from payprobe_common.crypto import secret_index as _secret_index
+from payprobe_common.crypto import unmask_doc as _unmask_doc
+from payprobe_common.redact import redact_payload as _redact_payload
 from payprobe_common.iso8583 import definition_encoding as _iso_definition_encoding
 from payprobe_common.iso8583 import resolve_encoding as _iso_resolve_encoding
 from payprobe_common.iso8583 import wire_encoding_from_config as _iso_wire_encoding_from_config
@@ -490,6 +497,10 @@ async def _load_env_by_name(name: str) -> dict:
         if isinstance(doc, dict):
             doc.pop("key", None)  # registry-internal field, not run config
             return doc
+    except RegistryAccessRefused as exc:
+        # a refused read is a configuration fault: running against a bundled
+        # file of the same name instead would hide it
+        raise HTTPException(502, str(exc)) from exc
     except Exception:  # noqa: BLE001 — fall back to bundled files
         pass
     bundled = _load_env_file(name)
@@ -535,12 +546,67 @@ def _service_auth_header() -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"} if token else {}
 
 
+#: registry documents that hold credentials. scenario-service returns them
+#: masked on its ordinary routes; the orchestrator needs the real values to
+#: run an adapter, so it reads them from the service-only material routes
+#: (ADR-0021 phase 0).
+_MATERIAL_KINDS = frozenset({"connections", "environments", "nats-servers"})
+
+
+class RegistryAccessRefused(RuntimeError):
+    """scenario-service refused the orchestrator's credential on a material
+    route (401 / 403). Never a reason to fall back to another source."""
+
+
+def _material_url(url: str) -> str:
+    """The material form of a scenario-service registry read, else ``url``.
+
+    ``<scenario>/connections/x`` becomes ``<scenario>/material/connections/x``.
+    Done here, in the one function every registry read goes through, so no
+    reader can be left on the masked route by mistake."""
+    base = SCENARIO_API_URL.rstrip("/")
+    if not url.startswith(base + "/"):
+        return url
+    rest = url[len(base) + 1:]
+    head = rest.split("?", 1)[0].split("/", 1)[0]
+    return f"{base}/material/{rest}" if head in _MATERIAL_KINDS else url
+
+
 async def _http_get_json(url: str) -> Any:
     import httpx
+    target = _material_url(url)
     async with httpx.AsyncClient(timeout=15) as client:
-        resp = await client.get(url, headers=_service_auth_header())
+        resp = await client.get(target, headers=_service_auth_header())
+        if target != url:
+            if resp.status_code in (401, 403):
+                log.error(
+                    "scenario-service refused the orchestrator on %s (HTTP %s): "
+                    "connections and environments cannot be read. Check that both "
+                    "services share AUTH_JWT_SECRET or API_TOKEN.",
+                    target, resp.status_code,
+                )
+                raise RegistryAccessRefused(
+                    f"scenario-service refused the orchestrator's credential "
+                    f"(HTTP {resp.status_code}) on {target}")
+            if resp.status_code == 404 and _is_missing_route(resp):
+                # a scenario-service from before ADR-0021 has no material
+                # routes and still answers in clear on the old one: keep a
+                # mixed-version upgrade working, and say so
+                log.warning(
+                    "scenario-service has no %s route (older version): "
+                    "reading %s instead. Upgrade scenario-service.", target, url)
+                resp = await client.get(url, headers=_service_auth_header())
         resp.raise_for_status()
         return resp.json()
+
+
+def _is_missing_route(resp: Any) -> bool:
+    """True when a 404 means "no such route" (FastAPI's default body), not
+    "no such record" (the registry's own 404 names the record)."""
+    try:
+        return resp.json() == {"detail": "Not Found"}
+    except Exception:  # noqa: BLE001 - not JSON: not the route-level 404
+        return False
 
 
 async def _http_post_json(url: str, body: dict) -> Any:
@@ -2979,13 +3045,20 @@ async def start_simulator(draft: SimulatorDraft) -> dict:
     return _sim_info(sid, draft.label, responder)
 
 
+def _recent_requests(responder: Any) -> list:
+    """The last 50 decoded requests a responder received, redacted for the
+    API (ADR-0021). ``received`` itself keeps them as they came: rules and
+    flows still answer from it."""
+    return [_redact_payload(p) for p in responder.received[-50:]]
+
+
 @app.get("/simulators/{sid}")
 async def get_simulator(sid: str) -> dict:
     r = SIMULATORS.get(sid)
     if r is None:
         raise HTTPException(404, f"no simulator '{sid}'")
     info = _sim_info(sid, getattr(r, "_label", sid), r)
-    info["log"] = r.received[-50:]  # recent decoded requests
+    info["log"] = _recent_requests(r)
     return info
 
 
@@ -2999,7 +3072,7 @@ async def simulator_metrics(sid: str) -> dict:
     info = _sim_info(sid, getattr(r, "_label", sid), r)
     info["stats"] = r.stats()
     info["samples"] = SIM_SAMPLES.get(sid) or []
-    info["log"] = r.received[-50:]
+    info["log"] = _recent_requests(r)
     return info
 
 
@@ -4072,7 +4145,7 @@ async def get_participant(pid: str) -> dict:
         raise HTTPException(404, f"no participant '{pid}'")
     info = _participant_info(pid, getattr(r, "_flow_id", pid), r)
     info["stats"] = r.stats()
-    info["log"] = r.received[-50:]  # recent decoded requests
+    info["log"] = _recent_requests(r)
     info["traces"] = r.traces()[-50:] if hasattr(r, "traces") else []
     return info
 
@@ -5411,6 +5484,10 @@ async def run_certification_html(run_id: str, pack: str) -> HTMLResponse:
 # production. Distinct from the live certification view above.
 
 
+#: who may record an approval on a sign-off (always a person, see the route)
+SIGNOFF_APPROVER_ROLES = {"admin", "operator"}
+
+
 def _principal(request: Request) -> str:
     """Who is acting — from the verified auth claims, else 'unknown'."""
     auth = getattr(request.state, "auth", None) or {}
@@ -5451,7 +5528,12 @@ async def certify_run(run_id: str, body: CertifyRequest, request: Request) -> di
 
     The regression gate compares against the last GO run for this
     ``(project, pack, environment)``. A GO verdict advances that baseline.
+
+    A user needs ``admin`` or ``operator`` (since 2026-12-26). A platform
+    service may still certify: freezing a report approves nothing, and the
+    approval below is the step that needs a person.
     """
+    require_roles(request, SIGNOFF_APPROVER_ROLES)
     detail = run_store.get(run_id)
     if detail is None:
         raise HTTPException(404, f"no run '{run_id}'")
@@ -5526,7 +5608,13 @@ async def signoff_html_doc(sid: str) -> Response:
 
 @app.post("/signoffs/{sid}/approve")
 async def approve_signoff(sid: str, body: ApprovalRequest, request: Request) -> dict:
-    """Append to the sign-off's approval trail (the frozen evidence is untouched)."""
+    """Append to the sign-off's approval trail (the frozen evidence is untouched).
+
+    An approval is a person's decision: a user token with the ``admin`` or
+    ``operator`` role. A service credential (static bearer, ``svc`` JWT) and an
+    agent's on-behalf-of token are 403, so neither the MCP server nor an agent
+    can approve. A dev stack with no configured auth still passes (ADR-0021)."""
+    require_roles(request, SIGNOFF_APPROVER_ROLES, human=True)
     doc = signoff_store.add_approval(
         sid, by=_principal(request), decision=body.decision, note=body.note,
     )
@@ -5991,8 +6079,80 @@ async def hsm_command(req: HsmCommandRequest) -> dict:
 _HOST_PORT_ADAPTERS = {"tcp", "payshield", "hsm_client", "hsm_tcp", "switch", "acquirer"}
 
 
+def _secret_values(doc: Any) -> set[str]:
+    """Every secret value a document holds (masks and references left out)."""
+    return {v for values in _secret_index(doc).values() for v in values}
+
+
+def _scrub_secrets(node: Any, secrets: set[str]) -> Any:
+    """A copy of ``node`` in which every occurrence of a value in ``secrets``
+    is replaced by its mask, in text and in a hex rendering of bytes (the
+    wire journal). A hex text that stops inside the secret loses that tail
+    too."""
+    if isinstance(node, dict):
+        return {k: _scrub_secrets(v, secrets) for k, v in node.items()}
+    if isinstance(node, (list, tuple)):
+        return [_scrub_secrets(v, secrets) for v in node]
+    if not isinstance(node, str):
+        return node
+    out = node
+    for secret in secrets:
+        if not secret:
+            continue
+        out = out.replace(secret, _mask_value(secret))
+        hexed = secret.encode("utf-8", "replace").hex()
+        low = out.lower()
+        if len(hexed) >= 8 and hexed[:8] in low:
+            start = low.find(hexed[:8])
+            while start != -1:
+                end = start
+                while end < len(low) and end - start < len(hexed) and low[end] == hexed[end - start]:
+                    end += 1
+                # the whole secret, or a prefix of it that runs to the end of the text
+                if end - start == len(hexed) or end == len(low):
+                    out = out[:start] + "*" * (end - start) + out[end:]
+                    low = out.lower()
+                start = low.find(hexed[:8], start + 1)
+    return out
+
+
+async def _resolve_client_masks(cfg: dict) -> tuple[dict, list[str]]:
+    """Replace the masks in a configuration a client sent inline by the stored
+    secrets they stand for (matched by fingerprint across the stored
+    connections). Returns ``(config, unresolved field paths)``."""
+    if not _find_masks(cfg):
+        return cfg, []
+    try:
+        stored = await _http_get_json(f"{SCENARIO_API_URL}/connections")
+    except RegistryAccessRefused:
+        raise
+    except Exception:  # noqa: BLE001 - registry unreachable: nothing to resolve from
+        stored = []
+    return _unmask_doc(cfg, _secret_index(stored))
+
+
+def _caller_claims(request: Request) -> dict:
+    """The verified claims of the caller, as ``require_auth`` stored them."""
+    return dict(getattr(request.state, "auth", None) or {})
+
+
+def _is_person(claims: Any) -> bool:
+    """True when the caller may have a mask resolved for them: a signed-in
+    user, or a stack that cannot tell callers apart (dev mode, the static
+    bearer). A platform service (``svc``: the MCP server, agent-hub) and an
+    agent's on-behalf-of token (``act``) are not: a model behind them could
+    name its own host and have a stored secret sent there."""
+    if not isinstance(claims, dict) or not claims:
+        return False
+    if claims.get("svc") or claims.get("act"):
+        return False
+    return bool(claims.get("dev") or claims.get("static") or claims.get("sub"))
+
+
 @app.post("/connections/test")
-async def test_connection(req: TestConnectionRequest) -> dict:
+async def test_connection(
+    req: TestConnectionRequest, caller: dict = Depends(_caller_claims)  # noqa: B008
+) -> dict:
     """Open a connection, sign on / health-check it, and report the result.
 
     Returns ``{ok, latency_ms, error}``. Never raises — a failure to connect is
@@ -6006,6 +6166,31 @@ async def test_connection(req: TestConnectionRequest) -> dict:
     after a frame without a packet capture.
     """
     cfg = dict(req.config)
+    # The form the portal tests was loaded masked: a secret the person did not
+    # retype arrives as its mask. Put the stored value back, or say which field
+    # to re-enter. The mask itself must never be sent as the credential.
+    sent = cfg
+    if _find_masks(cfg) and not _is_person(caller):
+        return {"ok": False, "latency_ms": 0,
+                "error": "this configuration holds a masked secret, and a stored secret is "
+                         "used only for a signed-in user: a service or an agent has to send "
+                         "the value itself, or test a connection that needs none."}
+    cfg, unresolved = await _resolve_client_masks(cfg)
+    if unresolved:
+        return {"ok": False, "latency_ms": 0,
+                "error": "masked value that cannot be used at: "
+                         + ", ".join(unresolved) + ". Re-enter the secret, then test again."}
+    out = await _probe_connection(cfg, req)
+    # The caller who sent a mask does not know the value behind it. An adapter
+    # quotes its configuration when it fails (a creds path, a DSN) and the
+    # wire journal shows the first bytes sent, so put the mask back.
+    resolved = _secret_values(cfg) - _secret_values(sent)
+    return _scrub_secrets(out, resolved) if resolved else out
+
+
+async def _probe_connection(cfg: dict, req: TestConnectionRequest) -> dict:
+    """The live check behind ``POST /connections/test``, on a configuration
+    whose masks are already resolved."""
     impl = (cfg.get("adapter") or cfg.get("type") or "tcp").lower()
 
     if impl == "grpc":
@@ -7118,7 +7303,9 @@ async def get_environment(name: str) -> dict:
     before it exists in the editable registry.
     """
     env = await _load_env_by_name(name)
-    return {"name": name, **env}
+    # the run path keeps the clear document; a reader gets the masked one,
+    # exactly as scenario-service returns it (ADR-0021, invariant 8)
+    return _mask_doc({"name": name, **env})
 
 
 @app.get("/health")

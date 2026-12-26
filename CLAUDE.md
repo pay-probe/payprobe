@@ -31,7 +31,7 @@ product.
 | `packages/payprobe-assistant` | LLM-gateway assistant (REST-backed), a library mounted inside agent-hub at `/assistant` (ADR-0010 D2); the standalone :8400 container was removed 2026-09-23, nginx `/api/assistant/` → agent-hub | (8600) |
 | `packages/insight-service` | Advisory ML insights: failure categorization + explanation + outcome prediction (ADR-0005; read-only, advise-only) | 8500 |
 | `packages/agent-hub` | Agents (ADR-0010): registry of versioned agent principals and JSON-DAG workflows, heartbeat runner with journal/revert, workflow engine with human approvals, wake sources (portal, MCP, schedule, orchestrator events, signed inbound webhooks), alert webhook, LLM egress allowlist, hub-wide quotas, deterministic post-checks (regression vs run history), insight/run-history tools, workflow `run` nodes (scenario run / load run below an approved gate, executed by the engine, never a toolkit tool) and workflow triggers (event, schedule; ADR-0020, built 2026-12-24); also serves the folded-in assistant at `/assistant`; PostgreSQL only (phases 1 to 5 built 2026-09-23; security review 2026-09-24 with 17 fixes on the branch, see `docs/history/2026-09-24-adr-0010-security-review.md`; ADR Accepted 2026-09-24 on David's Go/No-Go) | 8600 |
-| `packages/payprobe_common` | Shared: `agent_toolkit` (tool layer + scoped dispatch), `rest_backend`, `llm_provider`, `crypto` (SecretBox) | — |
+| `packages/payprobe_common` | Shared: `agent_toolkit` (tool layer + scoped dispatch), `rest_backend`, `llm_provider`, `crypto` (SecretBox, masks), `redact` (the one payload redactor), `auth_roles` (`require_roles`) | — |
 | `packages/report_service` | Shared report/gates/provenance library (orchestrator imports it) | — |
 | `packages/portal` | Angular 22 UI (standalone components, signals, `pp-*` design system) | 4200 |
 
@@ -134,6 +134,22 @@ in `docs/adr/`.
    dev `PAYPROBE_ENV` the services that store secrets refuse to start
    without `PAYPROBE_SECRET_KEY` (ADR-0019); a new file-backed store that
    holds secrets calls `reencrypt_on_load` and `require_secret_key` applies.
+   Since 2026-12-26 (ADR-0021 phase 0) the registry answers connections,
+   environments and NATS servers **masked**. A mask is a reference, by
+   fingerprint, to a secret the store already holds: a save resolves it,
+   only in a secret-named field, and an unresolved mask is a 400. The clear
+   documents are served under `/material/...` to the runtime only
+   (`orchestrator` and `payprobe-assistant` service tokens, on-behalf-of
+   tokens); user tokens and the MCP server get 403. The orchestrator reads
+   them through `_http_get_json`, nowhere else. An adapter is never built
+   from a configuration that holds a mask (`AdapterRegistry._config_for`).
+   A new route that returns a registry document masks it; the sweep in
+   `scenario-service/tests/test_secrets_masked.py` reads every GET route
+   with a canary secret.
+   **Stored or shown message payloads go through one redactor**,
+   `payprobe_common/redact.py` (traces, a simulator's recent requests, the
+   proxy capture, Playground history). A new place that keeps or shows a
+   payload calls it; never write a second field list.
 9. **Agents get tools only through a scoped toolkit** (ADR-0010). A heartbeat
    holds no service client, base URL or token of its own: it calls
    `payprobe_common.agent_toolkit.scoped_dispatch` behind a `ToolScope` built
@@ -173,6 +189,16 @@ in `docs/adr/`.
 - **Trace capture is OFF by default** (buffer churn under load). Empty
   Network Trace ⇒ resume capture first (portal button, `set_trace_capture`
   MCP tool, or `POST /participants/capture`).
+- **Sign-off approval needs a person**: `POST /signoffs/{id}/approve` takes a
+  user token with `admin` or `operator`. A service token, the static bearer
+  and an on-behalf-of token get 403, and no MCP tool approves (removed
+  2026-12-26). Do not add one back: no model decides a gate. Certify
+  (`POST /runs/{id}/certify`) needs the same roles from a user and still
+  accepts a service token.
+- **Test connection resolves a mask only for a person** (a user token, dev
+  mode, the static bearer). The MCP server and an agent's on-behalf-of token
+  are refused when the configuration holds a mask, so a model cannot name a
+  host and have a stored secret sent there.
 - `requires_topology` on runs is a **historical field name** — it takes a
   network(-flow) id. Topologies were absorbed by networks (ADR-0004);
   migration reused ids on purpose.
@@ -202,7 +228,7 @@ in `docs/adr/`.
 
 - `docs/ATLAS.md` — architecture with reasoning + roadmap (the companion to
   this file).
-- `docs/adr/` — twenty ADRs; 0001 (fleet), 0004 (networks) and 0006 (NATS)
+- `docs/adr/` — twenty-one ADRs; 0001 (fleet), 0004 (networks) and 0006 (NATS)
   are fully implemented, 0002 (proxy tap/intercept/stub) through stage 2 with
   only TLS deferred (now specced as 0008, proposed), 0005 (insight service)
   built as advise-only, 0007 (playground) backend built, portal page written
@@ -257,8 +283,14 @@ in `docs/adr/`.
   what it started; workflow triggers on events and schedules with the fences
   `paused` / `duplicate` / `max_active` / `own_run`, role-less until a gate)
   **Accepted** 2026-12-24, phases 1 to 4 built the same day, a run against a
-  live stack and the host click-through owed; statuses in the files are kept
-  truthful.
+  live stack and the host click-through owed, 0021 (security test module:
+  authorisation record, signed scope checked where the socket opens, ten
+  checks, findings with a retest, a security gate) **Accepted** 2026-12-26,
+  phase 0 (five platform fixes: masked registry reads with `/material/`
+  routes for the runtime, one payload redactor for traces, the `matches`
+  assertion, a human role on sign-off approval, sign-offs and schedules
+  persisted in compose) built the same day, nothing of the module itself
+  built, phase 1 (safety) next; statuses in the files are kept truthful.
 - `.claude/skills/payprobe-run-and-operate`, `payprobe-config-and-flags` and
   `payprobe-agents` — operator-grade API/env-flag/agent reference, kept current.
 - `docs/history/` — finished build specs, plans and working notes (accurate at

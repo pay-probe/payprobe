@@ -180,6 +180,36 @@ def is_masked(value: Any) -> bool:
     return isinstance(value, str) and value.startswith(MASK_PREFIX)
 
 
+def is_reference(value: Any) -> bool:
+    """True for a value that is wholly one ``${...}`` reference, such as
+    ``${secret.db_password}`` or ``${key.zpk}``. A reference names where a
+    secret lives; it is not the secret, so the APIs show it as it is."""
+    return (
+        isinstance(value, str)
+        and value.startswith("${")
+        and value.endswith("}")
+        and value.count("${") == 1
+        and "}" not in value[:-1]
+    )
+
+
+#: The form the agent toolkit shows a model (``mask_secrets``): a second
+#: spelling of the same thing, a fingerprint of a secret the reader never sees.
+_AGENT_MASK_PREFIX, _AGENT_MASK_SUFFIX = "<secret:", ">"
+
+
+def mask_fingerprint(value: Any) -> str | None:
+    """The fingerprint a masked value carries, or None when ``value`` is not a
+    mask. Knows both spellings: the API mask and the agent toolkit's."""
+    if not isinstance(value, str):
+        return None
+    if value.startswith(MASK_PREFIX):
+        return value[len(MASK_PREFIX):] or None
+    if value.startswith(_AGENT_MASK_PREFIX) and value.endswith(_AGENT_MASK_SUFFIX):
+        return value[len(_AGENT_MASK_PREFIX):-len(_AGENT_MASK_SUFFIX)] or None
+    return None
+
+
 def mask_doc(doc: Any, *, secret_ctx: bool = False, parent: str | None = None) -> Any:
     """Deep-copy ``doc`` replacing every string under a secret-named key (or
     inside a list under one) with :func:`mask_value`. Non-secret values and
@@ -192,7 +222,9 @@ def mask_doc(doc: Any, *, secret_ctx: bool = False, parent: str | None = None) -
     if isinstance(doc, list):
         return [mask_doc(v, secret_ctx=secret_ctx, parent=parent) for v in doc]
     if isinstance(doc, str) and secret_ctx and doc:
-        return doc if is_masked(doc) else mask_value(doc)
+        if is_masked(doc) or is_reference(doc):
+            return doc
+        return mask_value(doc)
     return doc
 
 
@@ -209,6 +241,87 @@ def merge_masked(incoming: Any, stored: Any) -> Any:
     if is_masked(incoming) and isinstance(stored, str):
         return stored
     return incoming
+
+
+def secret_index(*docs: Any) -> dict[str, set[str]]:
+    """``{fingerprint: {values}}`` for every secret the given documents hold:
+    each non-empty string under a secret-named key (or in a list under one),
+    the same walk :func:`mask_doc` masks. References and masks are left out.
+    More than one value under one fingerprint means the fingerprint is
+    ambiguous (a collision); :func:`unmask_doc` then refuses to pick."""
+    index: dict[str, set[str]] = {}
+
+    def walk(node: Any, secret_ctx: bool, parent: str | None) -> None:
+        if isinstance(node, dict):
+            for k, v in node.items():
+                walk(v, is_secret_key(str(k), parent), str(k))
+        elif isinstance(node, list):
+            for v in node:
+                walk(v, secret_ctx, parent)
+        elif (
+            isinstance(node, str)
+            and secret_ctx
+            and node
+            and not is_masked(node)
+            and not is_reference(node)
+        ):
+            index.setdefault(fingerprint(node), set()).add(node)
+
+    for doc in docs:
+        walk(doc, False, None)
+    return index
+
+
+def unmask_doc(incoming: Any, index: dict[str, set[str]]) -> tuple[Any, list[str]]:
+    """Replace every mask in ``incoming`` by the stored secret it stands for.
+
+    A mask is a reference, by fingerprint, to a secret the registry already
+    holds: a client that read a masked document can send it back unchanged,
+    moved, reordered or copied under another name, and each mask resolves to
+    the value in ``index`` (see :func:`secret_index`) with that fingerprint.
+
+    A mask resolves only where a read would mask the value again: under a
+    secret-named key, or in a list under one (the walk of :func:`mask_doc`).
+    Anywhere else it is refused. Without that rule a writer could put the
+    mask of a stored secret into ``description``, save, and read the secret.
+
+    Returns ``(document, unresolved)``. ``unresolved`` lists the dotted paths
+    of masks that were not replaced: no stored secret behind them, more than
+    one (an ambiguous fingerprint), or a field that is not secret. A caller
+    must refuse the write when it is not empty: saving the document would
+    store the mask itself as the value."""
+    unresolved: list[str] = []
+
+    def walk(node: Any, path: str, secret_ctx: bool, parent: str | None) -> Any:
+        if isinstance(node, dict):
+            return {
+                k: walk(
+                    v,
+                    f"{path}.{k}" if path else str(k),
+                    is_secret_key(str(k), parent),
+                    str(k),
+                )
+                for k, v in node.items()
+            }
+        if isinstance(node, list):
+            return [walk(v, f"{path}[{i}]", secret_ctx, parent) for i, v in enumerate(node)]
+        fp = mask_fingerprint(node)
+        if fp is None:
+            return node
+        values = (index.get(fp) or set()) if secret_ctx else set()
+        if len(values) == 1:
+            return next(iter(values))
+        unresolved.append(path or "(value)")
+        return node
+
+    return walk(incoming, "", False, None), unresolved
+
+
+def find_masks(doc: Any) -> list[str]:
+    """Dotted paths of every masked value in ``doc`` (empty when there is
+    none). Used to refuse a configuration that would send a mask to a target
+    as if it were the credential."""
+    return unmask_doc(doc, {})[1]
 
 
 # Process-wide default box from the environment.

@@ -3,6 +3,8 @@
 import logging
 from collections.abc import Iterable
 
+from payprobe_common.crypto import find_masks
+
 from .base.base_adapter import BaseAdapter
 from .mock.adapter import MockAdapter
 
@@ -195,6 +197,17 @@ class AdapterRegistry:
         impl = merged.get("adapter") or merged.get("type") or target
         defaults = self.adapter_defaults.get(impl, {})
         merged = _deep_merge(defaults, merged)
+
+        # The registry APIs return secrets masked (ADR-0021). A mask that got
+        # this far would be sent to the target as the credential: refuse, once
+        # per instance (the result is cached), and name the field.
+        masked = find_masks(merged)
+        if masked:
+            raise ValueError(
+                f"adapter {target!r} holds a masked secret at {', '.join(masked)}: "
+                "its configuration was read from a masked API route. Reference the "
+                "connection or environment by name, or send the real value."
+            )
 
         self._config_cache[target] = merged
         return merged

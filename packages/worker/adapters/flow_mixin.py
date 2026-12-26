@@ -27,6 +27,8 @@ import time
 import uuid
 from typing import Any
 
+from payprobe_common.redact import redact_trace
+
 from ..engine.events import NullSink
 from ..engine.flow_runner import FlowRunner
 from ..engine.generators import GeneratorContext
@@ -106,9 +108,15 @@ class FlowTraceMixin:
     # -- correlation / trace -------------------------------------------------
 
     def _record_trace(self, rec: dict) -> None:
+        """Keep one hop in the ring buffer, redacted (ADR-0021).
+
+        The record is redacted here, at the one place every flow listener
+        records through, so the buffer, the trace API and the fleet bus never
+        hold a clear card number, PIN block or credential. ``redact_trace``
+        returns a copy: the request in ``rec`` is still being answered."""
         if not self._capture:
             return
-        self._traces.append(rec)
+        self._traces.append(redact_trace(rec))
         overflow = len(self._traces) - self._max_traces
         if overflow > 0:
             del self._traces[:overflow]

@@ -114,7 +114,8 @@ def list_connections() -> list[dict]:
 
 def get_connection(name: str) -> dict:
     """One saved connection by name (adapter, host/port, protocol-specific keys
-    like response_timeout_sec, keepalive, environment_overrides, ...)."""
+    like response_timeout_sec, keepalive, environment_overrides, ...). Secret
+    fields come back as masks (a marker and a fingerprint), never the value."""
     return _request("GET", f"{SCENARIO_API}/connections/{name}")
 
 
@@ -134,7 +135,9 @@ def save_connection(name: str, draft: dict) -> dict:
     (``CHARDEC:false:false:BIG:4:``) — the registry expands the last two into
     explicit keys on save. Use this to tune a connection — e.g. lower an HSM's
     ``response_timeout_sec`` so failover trips fast on a dead member instead
-    of stalling on its timeout."""
+    of stalling on its timeout. Secret fields read as masks: send a mask back
+    unchanged to keep the stored secret. A mask in any other field, or one
+    with no stored secret behind it, is refused with 400."""
     return _request("PUT", f"{SCENARIO_API}/connections/{name}", draft)
 
 
@@ -378,7 +381,11 @@ def test_connection(config: dict) -> dict:
     connections the result also carries ``health`` (the check's mode, the exact
     bytes it sent, the reply or the reason it failed) and ``wire`` (the socket
     journal: open / tx / rx / close with the first bytes as hex and millisecond
-    timing — e.g. a host hanging up 10 ms after the first frame)."""
+    timing — e.g. a host hanging up 10 ms after the first frame). A ``config``
+    read from the registry holds masks in its secret fields: this tool is
+    refused for such a config, since a stored secret is used only for a
+    signed-in user. Send the values themselves, or ask the user to press Test
+    in the portal."""
     return _request("POST", f"{RUN_API}/connections/test", {"config": config})
 
 
@@ -1528,12 +1535,10 @@ def get_signoff(signoff_id: str) -> dict:
     return _request("GET", f"{RUN_API}/signoffs/{signoff_id}")
 
 
-def approve_signoff(signoff_id: str, decision: str = "approved",
-                    note: str = "") -> dict:
-    """Append an entry to a sign-off's approval trail (the frozen evidence is
-    untouched, so its content hash stays valid)."""
-    return _request("POST", f"{RUN_API}/signoffs/{signoff_id}/approve",
-                    {"decision": decision, "note": note})
+# There is no tool that approves a sign-off, on purpose. An approval is a
+# person's decision: `POST /signoffs/{id}/approve` needs a user token with the
+# `admin` or `operator` role and refuses every service credential (ADR-0021).
+# A person approves in the portal.
 
 
 # -- load testing -------------------------------------------------------------
@@ -2022,7 +2027,8 @@ def restore_catalog_target(target: str) -> list[dict]:
 # the bundled ``examples/environments/*.json`` files.
 
 def get_environment(name: str) -> dict:
-    """One environment profile from the registry (adapters + config) by name."""
+    """One environment profile from the registry (adapters + config) by name.
+    Secret fields come back as masks, never the value."""
     return _request("GET", f"{SCENARIO_API}/environments/{name}")
 
 
@@ -2030,7 +2036,8 @@ def save_environment(name: str, draft: dict) -> dict:
     """Create or replace an environment profile. ``name`` is the registry key
     (slug); ``draft`` is an EnvironmentDraft (display ``name``, ``description``,
     ``adapters`` map + arbitrary adapter-specific keys). Secret-looking fields
-    are encrypted at rest."""
+    are encrypted at rest and read back as masks: send a mask back unchanged
+    to keep the stored secret."""
     return _request("PUT", f"{SCENARIO_API}/environments/{name}", draft)
 
 

@@ -60,6 +60,8 @@ import logging
 import time
 from typing import Any
 
+from payprobe_common.redact import redact_values
+
 from . import iso8583
 from .capture import CaptureBuffer, build_scenario_draft
 from .responder import TcpResponder
@@ -452,9 +454,11 @@ class TcpProxy(TcpResponder):
                 "port": self.port,
                 "ts": time.time(),
                 "mti": parsed.get("mti") or parsed.get("command"),
+                # redacted when recorded (ADR-0021): the relayed frame keeps
+                # its clear values, the trace never holds them
                 "request": {
                     "mti": parsed.get("mti") or parsed.get("command"),
-                    "de": parsed.get("de") or {},
+                    "de": redact_values(parsed.get("de") or {}),
                 },
                 "response_code": None,
                 "status": "ok",

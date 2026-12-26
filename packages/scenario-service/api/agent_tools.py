@@ -27,6 +27,7 @@ except ModuleNotFoundError:  # pragma: no cover — running from the package dir
     from payprobe_common import agent_toolkit as _tk
 
 from .connection_store import ConnectionDraft
+from .crypto import mask_doc
 from .table_store import DataTableDraft
 
 # Re-exports: the public surface predating the extraction, unchanged.
@@ -45,6 +46,12 @@ restore_journal = _tk.restore_journal
 
 def _dump(model: Any) -> dict | None:
     return model.model_dump() if model is not None else None
+
+
+def _dump_masked(model: Any) -> dict | None:
+    """A registry record as a model may see it: secrets masked, exactly as
+    the REST routes return it (ADR-0021)."""
+    return mask_doc(model.model_dump()) if model is not None else None
 
 
 class StoresBackend:
@@ -70,14 +77,18 @@ class StoresBackend:
 
     # -- connections -----------------------------------------------------------
     def list_connections(self) -> list[dict]:
-        return [_dump(c) for c in self.stores.connections.list()]
+        return [_dump_masked(c) for c in self.stores.connections.list()]
 
     def get_connection(self, name: str) -> dict | None:
+        return _dump_masked(self.stores.connections.get(name))
+
+    def get_connection_material(self, name: str) -> dict | None:
+        """Secrets in clear, for a journal `before` only (ADR-0021)."""
         return _dump(self.stores.connections.get(name))
 
     def put_connection(self, name: str, config: dict) -> dict:
         try:
-            return _dump(self.stores.connections.upsert(name, ConnectionDraft(**config)))
+            return _dump_masked(self.stores.connections.upsert(name, ConnectionDraft(**config)))
         except Exception as exc:  # pydantic validation, etc.
             raise ToolError(f"invalid connection config: {exc}")
 
@@ -86,10 +97,10 @@ class StoresBackend:
 
     # -- environments ------------------------------------------------------------
     def list_environments(self) -> list[dict]:
-        return [_dump(e) for e in self.stores.environments.list()]
+        return [_dump_masked(e) for e in self.stores.environments.list()]
 
     def get_environment(self, name: str) -> dict | None:
-        return _dump(self.stores.environments.get(name))
+        return _dump_masked(self.stores.environments.get(name))
 
     # -- catalog / formats ---------------------------------------------------------
     def list_catalog(self) -> list[dict]:

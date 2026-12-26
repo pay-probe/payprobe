@@ -1308,7 +1308,8 @@ service Echo &#123; rpc Say (Msg) returns (Msg); &#125;'
                 <span
                   >Creds file
                   <small class="muted"
-                    >(.creds path on the worker host)</small
+                    >(.creds path on the worker host; shown as a mask once
+                    saved)</small
                   ></span
                 >
                 <input
@@ -2214,7 +2215,10 @@ service Echo &#123; rpc Say (Msg) returns (Msg); &#125;'
       @if (showExport()) {
         <p class="muted exp__hint">
           Paste this into an environment file's <code>adapters</code> map, or
-          send it as the <code>environment</code> when starting a run.
+          send it as the <code>environment</code> when starting a run. Secrets
+          are shown as masks (<code>••••</code> and a fingerprint): put the real
+          value in place of each mask first. A run refuses a configuration that
+          holds a mask.
         </p>
         <pre class="exp__json">{{ store.adaptersJson() }}</pre>
       }

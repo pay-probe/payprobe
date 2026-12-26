@@ -286,6 +286,12 @@ class ConnectionStore:
 
     # -- read ----------------------------------------------------------------
 
+    def docs(self) -> dict[str, dict]:
+        """Every stored document as held in memory, secrets in clear. For the
+        code that resolves masks on a save (``unmask_doc``); never returned by
+        a route."""
+        return dict(self._connections)
+
     def list(self) -> list[Connection]:
         return [
             Connection(name=n, **doc)

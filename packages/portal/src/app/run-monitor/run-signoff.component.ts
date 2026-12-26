@@ -258,6 +258,10 @@ import { Signoff } from "./run.models";
               Sign off
             </button>
           </div>
+          <p class="muted">
+            Signing off needs your own sign-in with the admin or operator role.
+            A service token or an agent cannot sign off.
+          </p>
         </section>
       }
     </div>
@@ -504,9 +508,15 @@ export class RunSignoffComponent implements OnInit {
         next: (updated) => {
           this.signoff.set(updated);
           this.note = "";
+          this.error.set(null);
           this.busy.set(false);
         },
-        error: () => this.busy.set(false),
+        // the server refuses a caller without the admin or operator role
+        // (403): show its reason instead of doing nothing
+        error: (e) => {
+          this.error.set(e?.error?.detail ?? "Approval failed.");
+          this.busy.set(false);
+        },
       });
   }
 }

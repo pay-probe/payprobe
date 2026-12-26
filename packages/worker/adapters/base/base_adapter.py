@@ -1,5 +1,6 @@
 """PayProbe BaseAdapter — all adapters extend this class."""
 
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
@@ -105,6 +106,16 @@ class BaseAdapter(ABC):
                 actual, expected = float(actual), float(expected)
             except (TypeError, ValueError):
                 pass
+        if operator == "matches":
+            # same rule as the condition operator (runner._compare): a regex
+            # search over the text of the value. A missing field or a pattern
+            # that does not compile fails the assertion, it never raises.
+            if actual is None:
+                return False
+            try:
+                return re.search(str(expected), str(actual)) is not None
+            except re.error:
+                return False
         try:
             ops = {
                 "eq": lambda a, e: a == e,

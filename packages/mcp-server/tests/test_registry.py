@@ -91,3 +91,29 @@ def test_resources_and_templates_registered(server):
     assert "Step catalog" in static and "Scenarios" in static
     assert "payprobe://scenarios/{scenario_id}" in templates
     assert "payprobe://runs/{run_id}" in templates
+
+
+def test_no_tool_approves_a_signoff():
+    """A Go/No-Go approval is a person's decision (ADR-0021 phase 0 item 4).
+    The orchestrator refuses a service credential there, so an MCP tool for it
+    could only fail or, on a dev stack, let a model approve."""
+    registered = {n for n, _, _ in registry.TOOL_SPECS}
+    assert "approve_signoff" not in registered
+    assert not hasattr(tools, "approve_signoff")
+
+
+def test_no_tool_reads_the_secret_bearing_routes():
+    """The registry answers connections, environments and NATS servers masked
+    (ADR-0021 phase 0). The clear documents live under ``/material/`` for the
+    runtime only, and scenario-service refuses the MCP server's token there.
+    No tool may even ask: a model must never be handed a stored secret."""
+    import pathlib
+
+    src = pathlib.Path(tools.__file__).parent
+    hits = [
+        f"{p.name}:{n}"
+        for p in sorted(src.rglob("*.py"))
+        for n, line in enumerate(p.read_text().splitlines(), 1)
+        if "/material" in line
+    ]
+    assert hits == [], f"MCP source names a material route: {hits}"

@@ -214,6 +214,11 @@ services:
       # durable desired-state for participant listeners + topology runs, so the
       # whole simulated network is re-launched after a container rebuild/restart.
       ORCH_RUNTIME_FILE: /data/runtime.json
+      # sign-offs (Go/No-Go snapshots, approvals, baselines) and schedules are
+      # file-backed too. Unset, both live in memory and are lost when the
+      # container is created again (ADR-0021 phase 0).
+      SIGNOFFS_FILE: /data/signoffs.json
+      SCHEDULES_FILE: /data/schedules.json
       # where to fetch real scenarios when running a project / set / case
       SCENARIO_API_URL: http://scenario-service:8000
       AUTH_API_URL: http://auth-service:8300

@@ -25,72 +25,11 @@ import time
 from collections import deque
 from typing import Any
 
-from payprobe_common.iso8583.tlv import build_tlv, parse_tlv
-
-#: ISO 8583 DEs masked entirely: expiry (14), extended PAN (34), tracks
-#: (35, 36, 45), PIN block (52), security control (53). ADR-0018 added 34, 36.
-_FULL_MASK_DE = {"14", "34", "35", "36", "45", "52", "53"}
-#: DE2 (PAN) gets BIN+last4 masking rather than a full wipe.
-_PAN_DE = "2"
-#: DE 55 (EMV ICC data) keeps its terminal/cryptogram tags but loses the
-#: cardholder tags (ADR-0018): PAN, track 1/2 equivalents, expiry, name.
-_EMV_DE = "55"
-_EMV_CARD_TAGS = frozenset({"5A", "56", "57", "5F20", "5F24", "9F1F", "9F20", "9F6B"})
-
-
-def mask_pan(pan: str) -> str:
-    """Mask a PAN to ``BIN(6) + middle '*' + last4``. Short values are fully
-    masked (nothing safe to reveal). Idempotent: a masked PAN stays as it is."""
-    s = str(pan or "")
-    if len(s) <= 10:
-        return "*" * len(s)
-    return s[:6] + ("*" * (len(s) - 10)) + s[-4:]
-
-
-def redact_emv(value: Any) -> Any:
-    """DE 55 without the cardholder tags (``_EMV_CARD_TAGS``), still a valid
-    BER-TLV hex string. A value that is not hex, or that does not parse back to
-    exactly the bytes it came from, is masked whole: a partial parse must never
-    let card data through. Idempotent."""
-    text = "".join(str(value or "").split()).upper()
-    if not text:
-        return value
-    try:
-        nodes = parse_tlv(text)
-        if build_tlv(nodes) != text:
-            return "*" * len(str(value))
-    except (ValueError, IndexError, KeyError):
-        return "*" * len(str(value))
-
-    def keep(items: list[dict]) -> list[dict]:
-        out = []
-        for node in items:
-            if node["tag"] in _EMV_CARD_TAGS:
-                continue
-            if "children" in node:
-                node = {**node, "children": keep(node["children"])}
-            out.append(node)
-        return out
-
-    return build_tlv(keep(nodes))
-
-
-def redact_values(values: dict[str, Any]) -> dict[str, Any]:
-    """Return a copy of an ISO 8583 DE map with sensitive elements masked.
-    Idempotent, so a builder may apply it again to rows already redacted."""
-    out: dict[str, Any] = {}
-    for de, val in (values or {}).items():
-        key = str(de)
-        if key == _PAN_DE:
-            out[key] = mask_pan(str(val))
-        elif key in _FULL_MASK_DE:
-            out[key] = "*" * len(str(val))
-        elif key == _EMV_DE:
-            out[key] = redact_emv(val)
-        else:
-            out[key] = val
-    return out
-
+# The redaction rules live once, in payprobe_common/redact.py (ADR-0021
+# Decision 12). They are imported here under their old names because the
+# capture buffer, the replay builder and the Playground use them from this
+# module.
+from payprobe_common.redact import mask_pan, redact_emv, redact_values  # noqa: F401
 
 # -- rule-based logging -------------------------------------------------------
 #

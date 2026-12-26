@@ -58,6 +58,55 @@ def test_revert_delete_restores(backend):
     assert backend.connections.get("acq", {}).get("port") == 7000
 
 
+# -- secrets (ADR-0021 phase 0): the model sees a mask, the journal the value ----
+
+def test_a_stored_secret_never_reaches_the_tool_result(backend):
+    import json
+
+    backend.connections["acq"] = {"host": "h", "api_key": "canary-key-7f3a91"}
+    ctx = _ctx()
+    for tool, args in (("get_connection", {"name": "acq"}), ("list_connections", {})):
+        out = dispatch(ctx, tool, args)
+        assert out["ok"] and "canary-key-7f3a91" not in json.dumps(out), tool
+
+
+def test_the_journal_before_is_read_from_material_and_restores_the_secret(backend):
+    backend.connections["acq"] = {"host": "h", "api_key": "canary-key-7f3a91"}
+    ctx = _ctx()
+    assert dispatch(ctx, "delete_connection", {"name": "acq"})["ok"]
+    assert ctx.journal.dump()[0]["before"]["api_key"] == "canary-key-7f3a91"
+    restore_journal(ctx.journal.dump())
+    assert backend.connections["acq"]["api_key"] == "canary-key-7f3a91"
+
+
+def test_an_edit_that_sends_the_mask_back_keeps_the_secret(backend):
+    backend.connections["acq"] = {"host": "h", "api_key": "canary-key-7f3a91"}
+    ctx = _ctx()
+    config = dispatch(ctx, "get_connection", {"name": "acq"})["result"]
+    config.pop("name")
+    config["host"] = "h2"
+    assert dispatch(ctx, "upsert_connection", {"name": "acq", "config": config})["ok"]
+    assert backend.connections["acq"] == {"host": "h2", "api_key": "canary-key-7f3a91"}
+
+
+def test_an_older_scenario_service_without_material_routes_still_journals(backend, monkeypatch):
+    # a mixed-version upgrade: the peer answers the route-level 404, and its
+    # ordinary route still returns the clear document
+    from assistant_service import rest
+
+    backend.connections["acq"] = {"host": "h", "port": 7000}
+
+    def old_peer(method, url, body=None, raw=False):
+        if "/material/" in url:
+            raise RuntimeError(f'HTTP 404 {url}: {{"detail":"Not Found"}}')
+        return backend(method, url, body, raw)
+
+    monkeypatch.setattr(rest, "request", old_peer)
+    ctx = _ctx()
+    assert dispatch(ctx, "delete_connection", {"name": "acq"})["ok"]
+    assert ctx.journal.dump()[0]["before"]["port"] == 7000  # not "did not exist"
+
+
 def test_delete_connection_referenced_guardrail(backend):
     backend.connections["sw"] = {"port": 1}
     ctx = _ctx(referenced_connections={"sw"})

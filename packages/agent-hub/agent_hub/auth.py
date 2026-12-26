@@ -40,6 +40,11 @@ from typing import Any
 
 from fastapi import Header, HTTPException, Request, status
 
+# The role checks live once, in payprobe_common (the orchestrator uses them
+# too since ADR-0021). Imported here so every `from .auth import ...` in the
+# hub keeps working.
+from payprobe_common.auth_roles import caller_sub, require_roles  # noqa: F401
+
 _DEV_ENVS = {"dev", "development", "test", "local"}
 
 #: the placeholder every compose file falls back to; never a real secret
@@ -141,37 +146,3 @@ async def require_auth(request: Request, authorization: str | None = Header(defa
             status.HTTP_401_UNAUTHORIZED, "on-behalf-of tokens are not accepted by agent-hub"
         )
     request.state.auth = claims
-
-
-def require_roles(
-    request: Request, roles: list[str] | set[str], *, human: bool = False
-) -> dict[str, Any]:
-    """Return the caller's claims if they carry one of ``roles``.
-
-    Dev mode, the static service bearer and minted service JWTs (``svc``)
-    pass (the trust model of the material endpoints in scenario-service),
-    except where ``human`` is set: deciding an approval, reverting a
-    heartbeat and pausing the hub are a person's act, so a service credential
-    is 403 there. A user JWT must carry an intersecting ``roles`` claim."""
-    claims = getattr(request.state, "auth", None) or {}
-    if claims.get("dev"):
-        return claims
-    if claims.get("static") or claims.get("svc"):
-        if human:
-            raise HTTPException(
-                status.HTTP_403_FORBIDDEN,
-                "this is a human's act: a user token with one of roles "
-                f"{', '.join(sorted(roles))} is required, not a service credential",
-            )
-        return claims
-    have = set(claims.get("roles") or [])
-    if have & set(roles):
-        return claims
-    raise HTTPException(
-        status.HTTP_403_FORBIDDEN, f"requires one of roles: {', '.join(sorted(roles))}"
-    )
-
-
-def caller_sub(request: Request) -> str:
-    claims = getattr(request.state, "auth", None) or {}
-    return str(claims.get("sub") or "anonymous")

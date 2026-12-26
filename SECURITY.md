@@ -85,3 +85,38 @@ If you deploy PayProbe beyond local mock use:
 
 See the [configuration reference](docs/operations/configuration.md) for every
 security-relevant environment variable and its default.
+
+## Known limits
+
+Written here so that nobody assumes the opposite.
+
+- **Masking stops reading, not use.** The registry returns connection,
+  environment and NATS-server secrets as masks, and a mask can be saved back.
+  A user who may write a connection, or call Test connection, can still
+  point a stored secret at a host of their choice and receive it there.
+  Test connection resolves a mask only for a signed-in user: the MCP server
+  and an agent's token are refused, and the answer of Test shows the mask,
+  never the value. A service that may write a connection can still save one
+  that points a kept secret at another host, and a later run uses it.
+  Writers of connections are trusted with the secrets those connections use.
+- **`API_TOKEN` mode does not separate services.** The `/material/` routes
+  that serve clear documents to the runtime accept the static bearer, and in
+  that mode the MCP server holds the same bearer as the orchestrator. No MCP
+  tool calls those routes (a test checks the source). JWT mode separates
+  them. In a dev `PAYPROBE_ENV` without auth every route is open.
+- **Run step results are stored as executed.** The Network Trace, a
+  simulator's recent requests, the proxy capture and the Playground history
+  are redacted; the request and response of a scenario step in a run record
+  are not. Use test cards and test keys.
+- **A card number inside a longer run of digits is not found by value.** A
+  hex dump kept as text is an example. Known fields are masked by name.
+- **Saved simulators keep the older mask rule**: a mask sent for a field with
+  nothing stored is saved as the value.
+- **The assistant's session store holds the clear `before`** of a journal
+  entry, so that a revert restores the secret. It is encrypted at rest when
+  `PAYPROBE_SECRET_KEY` is set.
+- **A service may certify a run.** `POST /runs/{id}/certify` needs `admin`
+  or `operator` from a user, and accepts a platform service token (the MCP
+  `certify_run` tool), which can also pass its own gate thresholds. It
+  freezes a report and approves nothing: approving the sign-off needs a user
+  with `admin` or `operator`, and no service or agent can do it.

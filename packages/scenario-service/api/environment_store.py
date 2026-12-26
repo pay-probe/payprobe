@@ -89,6 +89,12 @@ class EnvironmentStore:
     def names(self) -> list[str]:
         return sorted(self._envs)
 
+    def docs(self) -> dict[str, dict]:
+        """Every stored document as held in memory, secrets in clear. For the
+        code that resolves masks on a save (``unmask_doc``); never returned by
+        a route."""
+        return dict(self._envs)
+
     def list(self) -> list[Environment]:
         return [Environment(key=n, **doc) for n, doc in sorted(self._envs.items())]
 

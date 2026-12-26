@@ -749,3 +749,34 @@ async def test_raw_payshield_target_fires_nc(aclient):
         assert body["response"]["error_code"] == "00"
     finally:
         await m.stop_simulator(sid)
+
+
+# -- saved steps name what the history view masked (ADR-0021 phase 0) ----------------
+
+
+def test_a_saved_step_says_which_values_were_masked():
+    """History is redacted, and a saved step is built from history. A value
+    that was masked whole (HSM command data, a key of a crypto function) would
+    go on the wire as stars. The save response names those fields."""
+    history = PlaygroundHistory()
+    history.add("u", target={"kind": "connection", "id": "hsm"}, action="raw", payload={},
+                message_format_id=None, ok=True, status="passed",
+                request={"action": "raw", "command": "CA", "data": "U1234ABCD1A2B3C4D5E6F7081"},
+                response={"response_code": "CB", "error_code": "00", "data": "04AB", "raw": "x"},
+                error=None, duration_ms=1)
+    history.add("u", target={"kind": "function"}, action="generate_cvv", payload={},
+                message_format_id=None, ok=True, status="passed",
+                request={"cvk": "0123456789ABCDEF0123456789ABCDEF", "service_code": "101"},
+                response={"cvv": "123"}, error=None, duration_ms=1)
+    history.add("u", target={"kind": "connection", "id": "api"}, action="post", payload={},
+                message_format_id=None, ok=True, status="passed",
+                request={"path": "/ping", "body": {"amount": 100}},
+                response={"status": 200}, error=None, duration_ms=1)
+    draft = build_playground_scenario(history.rows("u"), "explored")
+    warnings = draft["_report"]["warnings"]
+    text = " ".join(warnings)
+    assert "step_001" in text and "data" in text
+    assert "step_002" in text and "cvk" in text
+    assert "step_003" not in text
+    assert draft["steps"][0]["payload"]["command"] == "CA"
+    assert "saved as stars" in draft["description"]  # the portal points the reader there
