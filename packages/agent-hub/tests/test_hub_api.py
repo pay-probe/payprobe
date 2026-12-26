@@ -62,6 +62,16 @@ def test_health_and_catalog(client):
     assert cat["modes"] == ["advisor", "plan", "full"]
 
 
+def test_catalog_lists_every_node_type_the_model_accepts(client):
+    from typing import get_args
+
+    from agent_hub.models import NodeType
+
+    listed = client.get("/catalog").json()["node_types"]
+    assert listed == list(get_args(NodeType))
+    assert "run" in listed  # ADR-0020: missing from the catalog until 2026-12-26
+
+
 # -- agent lifecycle over HTTP ------------------------------------------------------------------
 
 

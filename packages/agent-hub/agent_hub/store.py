@@ -192,6 +192,20 @@ CREATE TABLE IF NOT EXISTS agent_hub_platform_runs (
 );
 """,
     ),
+    (
+        # The newest-first lists with no agent / workflow filter (the Agents
+        # page reads both every 15 s): without these each call sorts the whole
+        # table. Plain CREATE INDEX, because a migration runs in a transaction
+        # and CONCURRENTLY cannot: writes to the two tables wait for the build
+        # at startup (measured 2026-12-26: 21 ms for both at 20 000 rows each).
+        6,
+        """
+CREATE INDEX IF NOT EXISTS agent_hub_heartbeats_started
+  ON agent_hub_heartbeats (started_at DESC);
+CREATE INDEX IF NOT EXISTS agent_hub_runs_started
+  ON agent_hub_runs (started_at DESC);
+""",
+    ),
 ]
 
 
@@ -228,6 +242,51 @@ def _iso(v: Any) -> str | None:
 
 def _loads(v: Any) -> Any:
     return json.loads(v) if isinstance(v, str) else v
+
+
+def _where(*filters: tuple[str, Any]) -> tuple[str, list]:
+    """``WHERE`` from the filters that are set, and their values in order.
+
+    A filter that is not set is absent from the statement. Written as
+    ``($1 IS NULL OR col=$1)`` it stays in the statement, and the generic
+    plan PostgreSQL caches for it cannot use an index for the filter: a
+    lookup by subject then reads every row. Column names are literals in
+    this file; only values travel as parameters.
+    """
+    used = [(col, v) for col, v in filters if v is not None]
+    if not used:
+        return "", []
+    sql = " AND ".join(f"{col}=${i}" for i, (col, _) in enumerate(used, 1))
+    return f"WHERE {sql} ", [v for _, v in used]
+
+
+def heartbeat_list_sql(agent: str | None, subject: str | None, limit: int) -> tuple[str, list]:
+    """The heartbeat list statement and its arguments, newest first."""
+    where, args = _where(("agent", agent), ("subject", subject))
+    return (
+        "SELECT id, agent, version, spec_sha256, wake, invoked_by, status, subject, "
+        "tokens_in, tokens_out, model, error, started_at, finished_at, reverted_at, "
+        "jsonb_array_length(steps) AS n_steps, jsonb_array_length(proposed) AS n_proposed, "
+        "jsonb_array_length(journal) AS n_writes "
+        f"FROM agent_hub_heartbeats {where}"
+        f"ORDER BY started_at DESC LIMIT ${len(args) + 1}",
+        [*args, limit],
+    )
+
+
+def run_list_sql(workflow: str | None, status: str | None, limit: int) -> tuple[str, list]:
+    """The workflow run list statement and its arguments, newest first."""
+    where, args = _where(("workflow", workflow), ("status", status))
+    return (
+        "SELECT id, workflow, version, spec_sha256, status, invoked_by, error, "
+        "cancel_requested, started_at, updated_at, finished_at, "
+        "(SELECT COUNT(*) FROM jsonb_each(node_states) e "
+        " WHERE e.value->>'status' = 'done') AS n_done, "
+        "(SELECT COUNT(*) FROM jsonb_object_keys(node_states)) AS n_nodes "
+        f"FROM agent_hub_runs {where}"
+        f"ORDER BY started_at DESC LIMIT ${len(args) + 1}",
+        [*args, limit],
+    )
 
 
 def _card_facts(kind: str, spec: dict) -> dict:
@@ -756,18 +815,8 @@ class RegistryStore:
     async def list_heartbeats(
         self, agent: str | None = None, limit: int = 50, subject: str | None = None
     ) -> list[dict]:
-        rows = await self._pool.fetch(
-            "SELECT id, agent, version, spec_sha256, wake, invoked_by, status, subject, "
-            "tokens_in, tokens_out, model, error, started_at, finished_at, reverted_at, "
-            "jsonb_array_length(steps) AS n_steps, jsonb_array_length(proposed) AS n_proposed, "
-            "jsonb_array_length(journal) AS n_writes "
-            "FROM agent_hub_heartbeats WHERE ($1::text IS NULL OR agent=$1) "
-            "AND ($3::text IS NULL OR subject=$3) "
-            "ORDER BY started_at DESC LIMIT $2",
-            agent,
-            limit,
-            subject,
-        )
+        sql, args = heartbeat_list_sql(agent, subject, limit)
+        rows = await self._pool.fetch(sql, *args)
         out = []
         for r in rows:
             d = dict(r)
@@ -890,19 +939,8 @@ class RegistryStore:
     async def list_runs(
         self, workflow: str | None = None, status: str | None = None, limit: int = 50
     ) -> list[dict]:
-        rows = await self._pool.fetch(
-            "SELECT id, workflow, version, spec_sha256, status, invoked_by, error, "
-            "cancel_requested, started_at, updated_at, finished_at, "
-            "(SELECT COUNT(*) FROM jsonb_each(node_states) e "
-            " WHERE e.value->>'status' = 'done') AS n_done, "
-            "(SELECT COUNT(*) FROM jsonb_object_keys(node_states)) AS n_nodes "
-            "FROM agent_hub_runs "
-            "WHERE ($1::text IS NULL OR workflow=$1) AND ($2::text IS NULL OR status=$2) "
-            "ORDER BY started_at DESC LIMIT $3",
-            workflow,
-            status,
-            limit,
-        )
+        sql, args = run_list_sql(workflow, status, limit)
+        rows = await self._pool.fetch(sql, *args)
         out = []
         for r in rows:
             d = dict(r)

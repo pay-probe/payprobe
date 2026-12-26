@@ -39,7 +39,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -52,7 +52,7 @@ from .alerts import Alerter, verify
 from .auth import caller_sub, require_auth, require_roles
 from .engine import Engine
 from .llm import ProviderLLMBackend, resolve_llm
-from .models import NAME_RE, AgentSpec, WorkflowSpec
+from .models import NAME_RE, AgentSpec, NodeType, WorkflowSpec
 from .principal import mint_obo
 from .quotas import Quotas
 from .runner import Outcome, run_heartbeat
@@ -389,7 +389,8 @@ def catalog() -> dict:
     return {
         "tools": tool_catalog(),
         "modes": ["advisor", "plan", "full"],
-        "node_types": ["agent_task", "tool", "condition", "approval", "parallel", "join"],
+        # from the model, so a new node type cannot be missing here again
+        "node_types": list(get_args(NodeType)),
         "trigger_kinds": ["manual", "schedule", "event", "mcp", "webhook"],
     }
 

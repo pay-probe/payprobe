@@ -29,6 +29,36 @@ State is **PostgreSQL only** (the platform database, tables prefixed
 `agent_hub_`, numbered idempotent migrations applied at startup). There is no
 file fallback; a missing DSN fails startup.
 
+## Activity lists
+
+`GET /heartbeats` and `GET /runs` list newest first. With no filter they read
+the `started_at` indexes of migration 6 (`agent_hub_heartbeats_started`,
+`agent_hub_runs_started`) instead of sorting the table. A filter that is set
+is a real predicate in the statement; one that is not set is absent from it.
+
+Measured 2026-12-26 on a local PostgreSQL 15, 20 000 synthetic rows per
+table, through the store (median of 30 calls):
+
+| Call | Before | After | Changed by |
+|---|---|---|---|
+| newest 100 heartbeats, no filter | 14.7 ms | 2.1 ms | the index |
+| newest 100 runs, no filter | 7.1 ms | 1.9 ms | the index |
+| heartbeats by `subject`, on a connection that served the unfiltered list first | 3.5 ms | 0.8 ms | the statement |
+
+Known cost: on a plan the connection has cached, a lookup for a rare agent,
+a rare workflow or a rare status (`waiting`) walks the `started_at` index and
+filters, because that plan is built for an average value. Measured with the
+generic plan forced, same data: 1.4 to 1.7 ms, against 2.1 to 2.2 ms before
+this change (a sort of the whole table) and 0.05 ms on a first execution.
+It grows with the table. `GET /approvals` and `GET /plans` keep the older
+statement shape; their tables hold one row per gate or plan.
+
+Migration 6 builds both indexes inside its transaction at startup (21 ms at
+that size); writes to the two tables wait for it. Rollback is `DROP INDEX`
+on the two names.
+
+`GET /catalog` reads `node_types` from the model's `NodeType`.
+
 ## Run
 
 ```sh
