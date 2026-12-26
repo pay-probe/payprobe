@@ -1,8 +1,18 @@
-import { Routes } from "@angular/router";
+import { Routes, UrlMatchResult, UrlSegment } from "@angular/router";
 
 import { adminGuard } from "./auth/admin.guard";
 import { authGuard } from "./auth/auth.guard";
 import { pendingChangesGuard } from "./constructor/pending-changes.guard";
+
+/** `/agents` and `/agents/<tab>` (agents | workflows | approvals | activity). */
+export function agentsMatcher(segments: UrlSegment[]): UrlMatchResult | null {
+  if (!segments.length || segments[0].path !== "agents" || segments.length > 2)
+    return null;
+  return {
+    consumed: segments,
+    posParams: segments[1] ? { tab: segments[1] } : {},
+  };
+}
 
 export const routes: Routes = [
   {
@@ -307,8 +317,10 @@ export const routes: Routes = [
           ),
       },
       {
-        // ADR-0010: the agent-hub registry (agent principals + workflows)
-        path: "agents",
+        // ADR-0010: the agent-hub registry (agent principals + workflows).
+        // One route config for `/agents` and `/agents/<tab>` so switching a
+        // tab keeps the component (and its poll) alive; the tab is a param.
+        matcher: agentsMatcher,
         data: { title: "Agents" },
         loadComponent: () =>
           import("./agents/agents.component").then((m) => m.AgentsComponent),

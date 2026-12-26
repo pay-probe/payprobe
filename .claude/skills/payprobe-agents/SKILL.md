@@ -45,12 +45,12 @@ write calls a human applies, `full` executes journalled writes inside its write 
 | Piece | Location |
 |---|---|
 | Service | `packages/agent-hub` (FastAPI, port 8600, PostgreSQL only, no file fallback) |
-| Portal | Configure → Agents (tabs Agents / Workflows; heartbeats under an agent, runs under a workflow, approvals inbox above the Workflows tab) |
+| Portal | Sidebar group **Agents** (its own group since 2026-12-25, no longer under Configure) with four entries, each a deep link into one page: Agents `/agents`, Workflows `/agents/workflows`, Approvals `/agents/approvals` (the inbox), Activity `/agents/activity` (every wake and workflow run, newest first). `?sel=<name>` selects an agent or workflow. Heartbeats sit under an agent, runs under a workflow. A card shows mode, triggers, the last five outcomes and a draft that waits; "At a glance" reads a spec without the JSON |
 | API through the portal | `http://localhost:8080/api/agents/...` (nginx → agent-hub) with your user JWT |
 | MCP | group "Agents & workflows (ADR-0010)" on the MCP server (:8200) |
 | Folded-in assistant | `/api/assistant/*` is served by agent-hub's `/assistant` mount; the `assistant` container is a deprecated alias until phase 5 ends |
 | Tables | `agent_hub_definitions`, `agent_hub_versions`, `agent_hub_heartbeats`, `agent_hub_runs`, `agent_hub_approvals`, `agent_hub_plans`, `agent_hub_meta` (pause flag), `agent_hub_platform_runs` (platform runs a workflow `run` node started, ADR-0020), `agent_hub_migrations` (schema 5) |
-| Tests | `packages/agent-hub/tests/test_hub_*.py` (266 on 2026-12-25); CI steps "Test agent-hub" and "agent-golden" (engine, injection pack, run nodes, workflow triggers) |
+| Tests | `packages/agent-hub/tests/test_hub_*.py` (267 on 2026-12-25); CI steps "Test agent-hub" and "agent-golden" (engine, injection pack, run nodes, workflow triggers) |
 
 Health: `curl -s localhost:8600/health` → `schema_version`, `paused`, `alerts` stats,
 `egress` allowlist, `wakes` (`evented`, `scheduled`, `workflows_started`,
@@ -98,7 +98,8 @@ model, `spec_sha256` (provenance to the exact published version).
 **Reading the output:** the run report (Run monitor → run → "agent verdict,
 advisory" panel: every finished heartbeat whose `subject` is `run:<that id>`,
 so `failure-triage` woken by `run.failed` shows up on the run it triaged);
-Agents page → agent → Heartbeats → row (waterfall + result);
+Agents → agent → Heartbeats → row (waterfall + result), or Agents → Activity for
+every agent at once;
 `GET /api/agents/heartbeats?agent=observer` then `/heartbeats/{id}`; MCP
 `get_heartbeat` (a `plan`-mode agent's proposed calls: `list_agent_plans` /
 `get_agent_plan`); or push via the alert webhook (§6). A run's sign-off
@@ -387,6 +388,8 @@ and full modes, size, wake input, forged approvals), `tests/test_hub_egress.py`,
 
 ## Provenance and maintenance
 
+§1 portal row changed 2026-12-25 with the Agents page rework (own sidebar group, four
+deep-linked tabs, list cards fed by `GET /agents` and `GET /workflows`; 267 tests).
 §4, §7.2, §7.6 and §8 changed 2026-12-25 with the tool-node gate rule and the condition
 check (266 tests). §1 counts, §4a, §5, §7 and §8 re-verified 2026-12-24 for ADR-0020 (238 tests; `run`
 nodes run end to end with the real engine and REST backend against the orchestrator's

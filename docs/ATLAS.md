@@ -527,6 +527,14 @@ against the orchestrator's code in-process (scenario-service stubbed),
 `ng build` clean.
 Owed: a whole workflow with a `run` node against a running stack and the
 portal click-through (runs view, approvals inbox, the Workflows tab guide).
+The Agents page was reworked on 2026-12-25 so an operator reads state without
+opening JSON: its own sidebar group with four deep-linked entries (Agents,
+Workflows, Approvals, Activity; tab in the path, selection in `?sel=`), list
+cards with mode, triggers, the last five outcomes and a waiting draft, an "At
+a glance" view of a spec (a workflow as ordered steps, read-only: the canvas
+of ADR-0010 D1 is still an open decision), and one page poll that feeds every
+tab. Looked at in a headless browser against the real list shapes with made-up
+activity rows; the click-through on a running stack is owed with the rest.
 Deliberately not built: resilience runs and network start/stop as `run` kinds
 (a network start needs a stop that honours stop-ownership), `certify` from a
 workflow (sign-off stays a human act), `map` nodes, loops, per-subject queues

@@ -6,9 +6,14 @@ import {
   signal,
   ChangeDetectionStrategy,
 } from "@angular/core";
-import { Router, RouterLink, RouterLinkActive } from "@angular/router";
+import {
+  IsActiveMatchOptions,
+  Router,
+  RouterLink,
+  RouterLinkActive,
+} from "@angular/router";
 import { AuthService } from "../auth/auth.service";
-import { NAV, NavItem } from "../core/nav.model";
+import { NAV, NavChild, NavItem } from "../core/nav.model";
 import { IconComponent } from "../shared/ui/icon.component";
 
 @Component({
@@ -74,6 +79,7 @@ import { IconComponent } from "../shared/ui/icon.component";
                       class="child"
                       [routerLink]="c.route"
                       routerLinkActive="active"
+                      [routerLinkActiveOptions]="activeOptions(c)"
                     >
                       @if (c.icon) {
                         <span class="child-ico"
@@ -97,6 +103,7 @@ import { IconComponent } from "../shared/ui/icon.component";
                       class="child"
                       [routerLink]="c.route"
                       routerLinkActive="active"
+                      [routerLinkActiveOptions]="activeOptions(c)"
                     >
                       @if (c.icon) {
                         <span class="child-ico"
@@ -168,6 +175,16 @@ export class SidenavComponent implements OnInit {
 
   isGroupActive(item: NavItem) {
     return !!item.children?.some((c) => this.router.url.startsWith(c.route));
+  }
+
+  /** `exact` children ignore the query string, so `?sel=` keeps the highlight. */
+  activeOptions(c: NavChild): IsActiveMatchOptions {
+    return {
+      paths: c.exact ? "exact" : "subset",
+      queryParams: c.exact ? "ignored" : "subset",
+      matrixParams: "ignored",
+      fragment: "ignored",
+    };
   }
 
   childHeight(item: NavItem) {

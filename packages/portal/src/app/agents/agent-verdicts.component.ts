@@ -120,7 +120,7 @@ function toVerdict(hb: HeartbeatDetail): Verdict {
     @if (verdicts().length) {
       <section class="av">
         <div class="av__head">
-          <span class="av__badge">agent verdict — advisory</span>
+          <span class="av__badge">agent verdict · advisory</span>
           <span class="muted"
             >what the agents concluded about this run; gates stay
             deterministic</span
@@ -130,7 +130,13 @@ function toVerdict(hb: HeartbeatDetail): Verdict {
         @for (v of verdicts(); track v.id) {
           <div class="av__item" [class.av__item--failed]="v.status !== 'done'">
             <div class="av__row">
-              <span class="mono strong">{{ v.agent }}</span>
+              <a
+                class="mono strong av__agent"
+                routerLink="/agents"
+                [queryParams]="{ sel: v.agent }"
+                [attr.title]="'Open ' + v.agent + ' on the Agents page'"
+                >{{ v.agent }}</a
+              >
               <span class="muted small"
                 >{{ v.wake }} wake · {{ v.at | date: "short" }} · heartbeat
                 {{ v.id.slice(0, 8) }}</span
@@ -229,6 +235,14 @@ function toVerdict(hb: HeartbeatDetail): Verdict {
         border-radius: 999px;
         padding: 1px 8px;
         font-size: 11.5px;
+      }
+      .av__agent {
+        color: inherit;
+        text-decoration: none;
+      }
+      .av__agent:hover {
+        color: var(--brand, #5333ed);
+        text-decoration: underline;
       }
       .av__link {
         margin-left: auto;

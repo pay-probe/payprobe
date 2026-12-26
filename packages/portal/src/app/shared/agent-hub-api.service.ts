@@ -109,9 +109,21 @@ export interface DefinitionSummary {
   updated_at: string;
   active_version: number | null;
   latest_version: number | null;
-  /** Present when a version is active. */
-  role?: string;
-  mode?: AgentMode;
+  /** `draft` while a version newer than the active one waits to be published. */
+  latest_status?: VersionStatus | null;
+  /**
+   * Card facts, read from the active spec, or from the latest version while
+   * nothing is published (`spec_from` says which). An agent-hub older than
+   * 2026-12-25 sends only `role` and `mode`, and only for an active version.
+   */
+  spec_from?: "active" | "latest";
+  role?: string | null;
+  mode?: AgentMode | null;
+  triggers?: (AgentTrigger | WorkflowTrigger)[];
+  /** agents: the tool allowlist */
+  tools?: string[];
+  /** workflows: node ids and types in spec order */
+  nodes?: { id: string; type: WorkflowNode["type"] }[];
 }
 
 /** A definition with its version history and the active spec. */

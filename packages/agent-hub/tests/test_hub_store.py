@@ -167,3 +167,64 @@ async def test_one_active_version_is_enforced_by_the_database(store):
         await store._pool.execute(
             "UPDATE agent_hub_versions SET status='active' WHERE name='a1' AND version=2"
         )
+
+
+async def test_list_carries_what_a_card_shows_and_flags_an_unpublished_draft(store):
+    """The registry page builds its cards from the list alone: triggers and
+    tools (or workflow nodes) come from the active spec, from the draft while
+    nothing is published, and a draft newer than the active version is flagged."""
+    await store.create(
+        "agent",
+        "a1",
+        agent_spec(
+            role="v1",
+            instructions="never listed",
+            triggers=[
+                {"kind": "schedule", "interval_sec": 900},
+                {"kind": "event", "event": "run.failed"},
+            ],
+        ),
+    )
+    (only,) = await store.list("agent")
+    assert only["spec_from"] == "latest" and only["latest_status"] == "draft"
+    assert only["role"] == "v1" and only["mode"] == "advisor"
+    assert only["tools"] == ["list_runs", "platform_status"]
+    assert only["triggers"] == [
+        {"kind": "schedule", "interval_sec": 900},
+        {"kind": "event", "event": "run.failed"},
+    ]
+    assert "instructions" not in only and "nodes" not in only
+
+    await store.publish("agent", "a1", 1)
+    await store.add_version("agent", "a1", agent_spec(role="v2", mode="plan"))
+    (only,) = await store.list("agent")
+    # the card describes what runs today, and says a newer draft is waiting
+    assert only["spec_from"] == "active" and only["role"] == "v1" and only["mode"] == "advisor"
+    assert only["active_version"] == 1 and only["latest_version"] == 2
+    assert only["latest_status"] == "draft"
+
+    await store.create(
+        "workflow",
+        "w1",
+        {
+            "description": "gate then run",
+            "nodes": [
+                {"id": "gate", "type": "approval", "roles": ["admin"]},
+                {
+                    "id": "rerun",
+                    "type": "run",
+                    "kind": "scenario_run",
+                    "request": {"scenario_ids": ["s"]},
+                },
+            ],
+            "edges": [{"from": "gate", "to": "rerun", "when": "approved"}],
+            "triggers": [
+                {"kind": "event", "event": "run.failed", "inputs": {"x": "${event.run_id}"}}
+            ],
+        },
+    )
+    (wf,) = await store.list("workflow")
+    assert wf["role"] == "gate then run" and wf["mode"] is None
+    assert wf["nodes"] == [{"id": "gate", "type": "approval"}, {"id": "rerun", "type": "run"}]
+    assert wf["triggers"] == [{"kind": "event", "event": "run.failed"}]  # no request bodies
+    assert "tools" not in wf
