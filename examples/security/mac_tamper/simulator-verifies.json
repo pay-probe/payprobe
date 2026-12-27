@@ -1,0 +1,15 @@
+{
+  "description": "SAFE application for the mac_tamper check: an ISO 8583 responder that verifies the MAC on DE 128 (AES-CMAC) and declines a message whose MAC does not match. A tampered message is answered with DE 39 = 30 (format error), so the check passes. Test key only.",
+  "host": "0.0.0.0",
+  "port": 7010,
+  "protocol": "iso8583",
+  "framing": { "length_prefix_bytes": 2, "length_byte_order": "big", "encoding": "ascii" },
+  "mac": {
+    "field": 128,
+    "algorithm": "aes_cmac",
+    "key": "2B7E151628AED2A6ABF7158809CF4F3C",
+    "on_failure": "reject"
+  },
+  "validate": { "on_error": { "39": "30" } },
+  "default": { "echo": ["11", "37"], "set": { "39": "00" } }
+}

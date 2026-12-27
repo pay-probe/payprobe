@@ -1,14 +1,19 @@
 """Storage of the security module (ADR-0021 Decisions 2, 7, 8 and 21).
 
-One SQLite file, ``SECURITY_DB``, with three tables:
+One SQLite file, ``SECURITY_DB``, with four tables:
 
 * ``security_records``  authorisation records. A draft becomes approved once
   and is then immutable; a trigger refuses any later change of its content.
 * ``security_runs``     one row per security run: its kind, its record, who
   started it, how it ended.
+* ``security_findings`` one row per weakness a check found, keyed by
+  (environment, check, case, target) so a later run updates the same row
+  instead of making a second. A finding moves open -> fixed (a retest passed)
+  or open -> accepted (a person accepted the risk), and reopens if seen again.
+  Never deleted; a trigger refuses it (ADR-0021 phase 2).
 * ``security_audit``    append-only. Every row holds the hash of the row
   before it. There is no method here that changes or removes a row, and
-  triggers refuse both in SQL.
+  triggers refuse both in SQL. Every finding move is a row here too.
 
 Two pieces of state are *derived from the audit* and have no table:
 
@@ -39,7 +44,9 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
+from payprobe_common.redact import redact_payload, redact_text
 from payprobe_common.security_scope import canonical
+from report_service.gates import finding_content_hash, finding_id
 
 CLASSES = ("test", "production")
 
@@ -92,7 +99,40 @@ WHEN OLD.status = 'revoked' OR (OLD.status = 'approved' AND NEW.status != 'revok
 BEGIN SELECT RAISE(ABORT, 'a record only moves from draft to approved to revoked'); END;
 CREATE TRIGGER IF NOT EXISTS security_records_no_delete BEFORE DELETE ON security_records
 BEGIN SELECT RAISE(ABORT, 'authorisation records are never deleted'); END;
+CREATE TABLE IF NOT EXISTS security_findings (
+    id            TEXT PRIMARY KEY,
+    check_id      TEXT NOT NULL,
+    case_id       TEXT NOT NULL,
+    environment   TEXT NOT NULL,
+    target        TEXT NOT NULL,
+    record_id     TEXT NOT NULL,
+    severity      TEXT NOT NULL,
+    status        TEXT NOT NULL,
+    title         TEXT NOT NULL,
+    detail        TEXT NOT NULL,
+    fix           TEXT NOT NULL,
+    first_run     TEXT NOT NULL,
+    first_seen    TEXT NOT NULL,
+    last_run      TEXT NOT NULL,
+    last_seen     TEXT NOT NULL,
+    fixed_by_run  TEXT,
+    accepted_by   TEXT,
+    accepted_at   TEXT,
+    accept_reason TEXT,
+    accept_until  TEXT,
+    content_hash  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS security_findings_run ON security_findings (last_run);
+CREATE INDEX IF NOT EXISTS security_findings_env ON security_findings (environment, status);
+CREATE TRIGGER IF NOT EXISTS security_findings_no_delete BEFORE DELETE ON security_findings
+BEGIN SELECT RAISE(ABORT, 'security findings are never deleted'); END;
 """
+
+# How a finding moves. open: the control was not enforced. fixed: a later run
+# proved it is now (a retest). accepted: a security-role holder accepted the
+# risk for a bounded window. A fixed or accepted finding reopens if a run sees
+# it again. These are the only moves; every one is an audit row.
+FINDING_STATUSES = ("open", "fixed", "accepted")
 
 
 class StoreError(Exception):
@@ -531,3 +571,182 @@ class SecurityStore:
                 self._append(actor, "run_stopped", f"run:{run_id}", "", {"reason": reason},
                              untrusted)
         return self.get_run(run_id) or {}
+
+    # -- findings ---------------------------------------------------------------
+
+    @staticmethod
+    def _finding(r: sqlite3.Row) -> dict:
+        return {
+            "id": r["id"], "check": r["check_id"], "case": r["case_id"],
+            "environment": r["environment"], "target": r["target"],
+            "record_id": r["record_id"], "severity": r["severity"],
+            "status": r["status"], "title": r["title"], "detail": json.loads(r["detail"]),
+            "fix": r["fix"], "first_run": r["first_run"], "first_seen": r["first_seen"],
+            "last_run": r["last_run"], "last_seen": r["last_seen"],
+            "fixed_by_run": r["fixed_by_run"], "accepted_by": r["accepted_by"],
+            "accepted_at": r["accepted_at"], "accept_reason": r["accept_reason"],
+            "accept_until": r["accept_until"], "content_hash": r["content_hash"],
+        }
+
+    def get_finding(self, fid: str) -> dict | None:
+        with self._lock:
+            r = self._db.execute(
+                "SELECT * FROM security_findings WHERE id = ?", (fid,)).fetchone()
+        return self._finding(r) if r else None
+
+    def list_findings(
+        self, *, run_id: str | None = None, environment: str | None = None,
+        status: str | None = None,
+    ) -> list[dict]:
+        where, args = [], []
+        if run_id is not None:
+            where.append("(first_run = ? OR last_run = ? OR fixed_by_run = ?)")
+            args += [run_id, run_id, run_id]
+        if environment is not None:
+            where.append("environment = ?")
+            args.append(environment)
+        if status is not None:
+            where.append("status = ?")
+            args.append(status)
+        sql = "SELECT * FROM security_findings"
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        with self._lock:
+            rows = self._db.execute(sql + " ORDER BY last_seen DESC", tuple(args)).fetchall()
+        return [self._finding(r) for r in rows]
+
+    def record_finding(
+        self,
+        *,
+        run_id: str,
+        record_id: str,
+        environment: str,
+        check: str,
+        case: str,
+        severity: str,
+        title: str,
+        detail: dict,
+        fix: str,
+        target: str = "",
+    ) -> dict:
+        """A check found a weakness. Upsert the one finding it is about. A new
+        one opens; one that was fixed or accepted reopens; one already open is
+        updated in place. The title and the detail are redacted here as well,
+        because a finding is a permanent ledger row (invariant #8)."""
+        fid = finding_id(environment, check, case, target)
+        title = redact_text(str(title))[:300]
+        safe_detail = redact_payload(detail)
+        now = now_iso()
+        with self._tx():
+            prev = self._db.execute(
+                "SELECT * FROM security_findings WHERE id = ?", (fid,)).fetchone()
+            base = {
+                "id": fid, "check_id": check, "case_id": case, "environment": environment,
+                "target": target, "record_id": record_id, "severity": severity,
+                "fix": fix,
+            }
+            if prev is None:
+                row = {
+                    **base, "status": "open", "title": title, "first_run": run_id,
+                    "first_seen": now, "last_run": run_id, "last_seen": now,
+                    "fixed_by_run": None, "accepted_by": None, "accepted_at": None,
+                    "accept_reason": None, "accept_until": None,
+                }
+                action = "finding_opened"
+            else:
+                reopened = prev["status"] != "open"
+                row = {
+                    **base, "status": "open", "title": title,
+                    "first_run": prev["first_run"], "first_seen": prev["first_seen"],
+                    "last_run": run_id, "last_seen": now,
+                    # a reopen clears the resolution; an open finding keeps none
+                    "fixed_by_run": None, "accepted_by": None, "accepted_at": None,
+                    "accept_reason": None, "accept_until": None,
+                }
+                action = "finding_reopened" if reopened else None
+            row["content_hash"] = finding_content_hash({
+                "id": fid, "check": check, "case": case, "environment": environment,
+                "target": target, "record_id": record_id, "severity": severity, "fix": fix,
+                "status": row["status"], "fixed_by_run": row["fixed_by_run"],
+                "accepted_by": row["accepted_by"], "accepted_at": row["accepted_at"],
+                "accept_reason": row["accept_reason"], "accept_until": row["accept_until"],
+                "first_seen": row["first_seen"],
+            })
+            self._db.execute(
+                "INSERT INTO security_findings (id, check_id, case_id, environment, target,"
+                " record_id, severity, status, title, detail, fix, first_run, first_seen,"
+                " last_run, last_seen, fixed_by_run, accepted_by, accepted_at, accept_reason,"
+                " accept_until, content_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                " ON CONFLICT(id) DO UPDATE SET status=excluded.status, title=excluded.title,"
+                " detail=excluded.detail, severity=excluded.severity, fix=excluded.fix,"
+                " record_id=excluded.record_id, last_run=excluded.last_run,"
+                " last_seen=excluded.last_seen, fixed_by_run=excluded.fixed_by_run,"
+                " accepted_by=excluded.accepted_by, accepted_at=excluded.accepted_at,"
+                " accept_reason=excluded.accept_reason, accept_until=excluded.accept_until,"
+                " content_hash=excluded.content_hash",
+                (fid, check, case, environment, target, record_id, severity, row["status"],
+                 title, json.dumps(safe_detail, sort_keys=True), fix, row["first_run"],
+                 row["first_seen"], run_id, now, row["fixed_by_run"], row["accepted_by"],
+                 row["accepted_at"], row["accept_reason"], row["accept_until"],
+                 row["content_hash"]))
+            if action is not None:
+                self._append(
+                    {"sub": "system"}, action, f"finding:{fid}", row["content_hash"],
+                    {"check": check, "case": case, "environment": environment,
+                     "severity": severity, "run": run_id})
+        return self.get_finding(fid) or {}
+
+    def resolve_finding(
+        self, *, run_id: str, environment: str, check: str, case: str, target: str = "",
+    ) -> dict | None:
+        """A check-case passed. If a finding for it was open or accepted, it is
+        now fixed: a later run proved the control is enforced (a retest)."""
+        fid = finding_id(environment, check, case, target)
+        with self._tx():
+            prev = self._db.execute(
+                "SELECT * FROM security_findings WHERE id = ?", (fid,)).fetchone()
+            if prev is None or prev["status"] == "fixed":
+                return self._finding(prev) if prev else None
+            row = {**self._finding(prev), "status": "fixed", "fixed_by_run": run_id,
+                   "accepted_by": None, "accepted_at": None, "accept_reason": None,
+                   "accept_until": None, "last_run": run_id, "last_seen": now_iso()}
+            row["content_hash"] = finding_content_hash(row)
+            self._db.execute(
+                "UPDATE security_findings SET status='fixed', fixed_by_run=?, accepted_by=NULL,"
+                " accepted_at=NULL, accept_reason=NULL, accept_until=NULL, last_run=?,"
+                " last_seen=?, content_hash=? WHERE id = ?",
+                (run_id, run_id, row["last_seen"], row["content_hash"], fid))
+            self._append({"sub": "system"}, "finding_fixed", f"finding:{fid}",
+                         row["content_hash"], {"check": check, "case": case, "run": run_id})
+        return self.get_finding(fid)
+
+    def accept_finding(
+        self, fid: str, actor: dict | None, reason: str, until: str,
+        untrusted: str | None = None,
+    ) -> dict:
+        """A person with the security role accepts the risk of an open finding
+        for a bounded window. Only an open finding can be accepted."""
+        reason = redact_text(str(reason).strip())[:500]
+        with self._tx():
+            prev = self._db.execute(
+                "SELECT * FROM security_findings WHERE id = ?", (fid,)).fetchone()
+            if prev is None:
+                raise StoreError(404, f"no finding '{fid}'")
+            if prev["status"] != "open":
+                raise StoreError(409, f"finding '{fid}' is {prev['status']}, not open")
+            now = now_iso()
+            row = {**self._finding(prev), "status": "accepted", "accepted_by": _sub(actor),
+                   "accepted_at": now, "accept_reason": reason, "accept_until": until,
+                   "last_seen": now}
+            row["content_hash"] = finding_content_hash(row)
+            self._db.execute(
+                "UPDATE security_findings SET status='accepted', accepted_by=?, accepted_at=?,"
+                " accept_reason=?, accept_until=?, last_seen=?, content_hash=? WHERE id = ?",
+                (_sub(actor), now, reason, until, now, row["content_hash"], fid))
+            self._append(actor, "finding_accepted", f"finding:{fid}", row["content_hash"],
+                         {"until": until, "reason": reason}, untrusted)
+        return self.get_finding(fid) or {}
+
+    def finding_hash_ok(self, finding: dict) -> bool:
+        return bool(finding.get("content_hash")) and \
+            finding_content_hash(finding) == finding["content_hash"]

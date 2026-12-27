@@ -59,6 +59,14 @@ export interface OverviewEnvironment {
   /** A class was set for an earlier record of this name; it no longer counts. */
   stale: boolean;
   records: { valid: number; draft: number };
+  /** Finding counts for this environment (ADR-0021 phase 2). */
+  findings?: {
+    open: number;
+    fixed: number;
+    accepted: number;
+    critical: number;
+    high: number;
+  };
   last_run: {
     id: string;
     status: string;
@@ -160,9 +168,20 @@ export interface AuditVerdict {
 
 // -- tabs ----------------------------------------------------------------------
 
-export type SecurityTab = "overview" | "authorisations" | "audit";
+export type SecurityTab =
+  | "overview"
+  | "authorisations"
+  | "runs"
+  | "findings"
+  | "audit";
 
-export const TAB_ORDER: SecurityTab[] = ["overview", "authorisations", "audit"];
+export const TAB_ORDER: SecurityTab[] = [
+  "overview",
+  "authorisations",
+  "runs",
+  "findings",
+  "audit",
+];
 
 export const TAB_META: Record<
   SecurityTab,
@@ -177,6 +196,16 @@ export const TAB_META: Record<
     label: "Authorisations",
     icon: "clipboard",
     what: "Who allowed which hosts, until when",
+  },
+  runs: {
+    label: "Runs",
+    icon: "play",
+    what: "Start a check and watch it run",
+  },
+  findings: {
+    label: "Findings",
+    icon: "alert-circle",
+    what: "What failed, the fix, and the gate",
   },
   audit: {
     label: "Audit",
@@ -987,4 +1016,157 @@ export function startCall(base: string, recordId: string): string {
     `  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \\\n` +
     `  -d '{"record_id": "${recordId}", "scenario_ids": ["<a saved scenario id>"]}'`
   );
+}
+
+// -- runs and findings (ADR-0021 phase 2) --------------------------------------
+
+/** A security run, as the store keeps it. */
+export interface SecurityRun {
+  id: string;
+  kind: string;
+  record_id: string;
+  environment: string;
+  target?: string;
+  status: string; // running | passed | failed | stopped | error | cancelled
+  started_by: string;
+  started_at: string;
+  ended_at: string | null;
+  stop_reason: string | null;
+}
+
+export type FindingStatus = "open" | "fixed" | "accepted";
+export type Severity = "critical" | "high" | "medium" | "low";
+
+/** One weakness found (or cleared) on an environment. */
+export interface Finding {
+  id: string;
+  check: string;
+  case: string;
+  environment: string;
+  target: string;
+  record_id: string;
+  severity: Severity;
+  status: FindingStatus;
+  title: string;
+  detail: Record<string, unknown>;
+  fix: string;
+  first_run: string;
+  first_seen: string;
+  last_run: string;
+  last_seen: string;
+  fixed_by_run: string | null;
+  accepted_by: string | null;
+  accepted_at: string | null;
+  accept_reason: string | null;
+  accept_until: string | null;
+  content_hash: string;
+}
+
+/** The Go/No-Go over an environment's findings (report_service.security_gate). */
+export interface SecurityGate {
+  verdict: "GO" | "NO_GO";
+  gates: { id: string; ok: boolean; detail: string }[];
+  blocking: string[];
+  counts: {
+    total: number;
+    open: number;
+    accepted: number;
+    expired: number;
+    fixed: number;
+    tampered: number;
+  };
+}
+
+export interface FindingsResponse {
+  findings: Finding[];
+  counts: Record<string, number>;
+  gate: SecurityGate;
+}
+
+/** A check in the catalog (GET /security/checks). */
+export interface CheckInfo {
+  id: string;
+  title: string;
+  severity: Severity;
+  fix: string;
+  control: string;
+  pci: string[];
+  built: boolean;
+}
+
+/** A saved scenario, offered by the Start form. */
+export interface ScenarioInfo {
+  id: string;
+  name: string;
+  description?: string;
+}
+
+const SEVERITY_RANK: Record<Severity, number> = {
+  critical: 0,
+  high: 1,
+  medium: 2,
+  low: 3,
+};
+
+export function severityRank(s: Severity): number {
+  return SEVERITY_RANK[s] ?? 9;
+}
+
+/** The chip for a finding's status (the product's fixed status vocabulary). */
+export function findingMeta(f: Finding): ChipMeta {
+  if (f.status === "fixed")
+    return {
+      label: "Fixed",
+      icon: "check",
+      tone: "success",
+      hint: `A later run proved the control is enforced (run ${f.fixed_by_run ?? "?"}).`,
+    };
+  if (f.status === "accepted")
+    return {
+      label: "Accepted",
+      icon: "clock",
+      tone: "warning",
+      hint: `Risk accepted by ${f.accepted_by ?? "?"} until ${f.accept_until ?? "?"}.`,
+    };
+  return {
+    label: "Open",
+    icon: "alert-circle",
+    tone:
+      f.severity === "critical" || f.severity === "high" ? "danger" : "warning",
+    hint: "The control did not hold. It blocks the Go/No-Go until fixed or accepted.",
+  };
+}
+
+export function severityMeta(s: Severity): ChipMeta {
+  const tone: Tone =
+    s === "critical" || s === "high"
+      ? "danger"
+      : s === "medium"
+        ? "warning"
+        : "neutral";
+  return { label: s, icon: "zap", tone, hint: `Severity: ${s}.` };
+}
+
+/** Field paths a finding's detail leaked at, or the failed controls, as text. */
+export function findingEvidence(detail: Record<string, unknown>): string[] {
+  const out: string[] = [];
+  const leaked = detail["leaked_at"];
+  if (Array.isArray(leaked))
+    out.push(`Leaked at: ${leaked.map(String).join(", ")}`);
+  const controls = detail["failed_controls"];
+  if (Array.isArray(controls))
+    out.push(
+      `Control not met: ${controls
+        .map((c) =>
+          c && typeof c === "object"
+            ? `${(c as Record<string, unknown>)["field"]} ${(c as Record<string, unknown>)["operator"]}`
+            : String(c),
+        )
+        .join(", ")}`,
+    );
+  for (const [k, v] of Object.entries(detail)) {
+    if (k === "leaked_at" || k === "failed_controls" || k === "note") continue;
+    out.push(`${k}: ${typeof v === "object" ? JSON.stringify(v) : String(v)}`);
+  }
+  return out;
 }

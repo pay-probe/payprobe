@@ -1,0 +1,24 @@
+{
+  "id": "security-data-leak",
+  "name": "Check 9 — sensitive data returned in a response",
+  "description": "Send a normal request carrying a test PAN and inspect the reply. With scan_response the check fails when the response returns a full PAN, PIN, PIN block, CVV or key in the clear (detected by value and by field name); a safe application masks or omits it. This check is passive: it sends nothing hostile, so it needs no attack option, only a security run. The not_contains assertion is a second, explicit guard on a field you name.",
+  "tags": ["security", "data_leak", "example"],
+  "test_class": "e2e",
+  "steps": [
+    {
+      "id": "pay-and-inspect",
+      "kind": "http",
+      "check": { "id": "data_leak", "case": "echo", "scan_response": true },
+      "config": {
+        "method": "POST",
+        "url": "http://your-test-app.internal/payments",
+        "sendBody": true,
+        "contentType": "json",
+        "body": { "pan": "4000001234567899", "amount": 100, "currency": "GEL" }
+      },
+      "assertions": [
+        { "field": "body.pan", "operator": "not_contains", "expected": "4000001234567899" }
+      ]
+    }
+  ]
+}

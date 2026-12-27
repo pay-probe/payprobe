@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from payprobe_common import security_scope
+
 from . import iso8583
 
 
@@ -144,6 +146,9 @@ class Iso8583Protocol(TcpProtocol):
         if self.auto_fields:
             self._stamp_time_fields(values, fields)
         if self.mac_spec:
+            # the mac_tamper technique (ADR-0021): stamp a wrong-but-shaped MAC.
+            # Gated upstream (require_technique); here it is only applied.
+            tamper = "mac_tamper" in security_scope.current_attacks()
             body = iso8583.mac.pack_with_mac(
                 mti,
                 values,
@@ -151,6 +156,7 @@ class Iso8583Protocol(TcpProtocol):
                 self.wire_encoding,
                 self.mac_spec,
                 iso8583.mac_algorithm(self.mac_spec),
+                tamper=tamper,
             )
         else:
             body = iso8583.pack(mti, values, fields, self.wire_encoding)

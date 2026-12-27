@@ -7,9 +7,14 @@ import {
   AuditPage,
   AuditVerdict,
   AuthRecord,
+  CheckInfo,
   EnvClass,
+  Finding,
+  FindingsResponse,
   Overview,
   RecordDraft,
+  ScenarioInfo,
+  SecurityRun,
   SecurityState,
   StopState,
 } from "./security.model";
@@ -100,5 +105,62 @@ export class SecurityApiService {
 
   verifyAudit(): Observable<AuditVerdict> {
     return this.http.get<AuditVerdict>(`${this.base}/audit/verify`);
+  }
+
+  // -- runs and findings (ADR-0021 phase 2) ------------------------------------
+
+  /** Saved scenarios, to offer in the Start form. */
+  scenarios(): Observable<ScenarioInfo[]> {
+    return this.http.get<ScenarioInfo[]>(
+      `${this.cfg.scenarioApiBase}/scenarios`,
+    );
+  }
+
+  runs(): Observable<SecurityRun[]> {
+    return this.http.get<SecurityRun[]>(`${this.base}/runs`);
+  }
+
+  startRun(
+    recordId: string,
+    scenarioIds: string[],
+  ): Observable<{ run_id: string; status: string; record_id: string }> {
+    return this.http.post<{
+      run_id: string;
+      status: string;
+      record_id: string;
+    }>(`${this.base}/runs`, { record_id: recordId, scenario_ids: scenarioIds });
+  }
+
+  stopRun(runId: string): Observable<SecurityRun> {
+    return this.http.post<SecurityRun>(
+      `${this.base}/runs/${encodeURIComponent(runId)}/stop`,
+      {},
+    );
+  }
+
+  checks(): Observable<{ checks: CheckInfo[] }> {
+    return this.http.get<{ checks: CheckInfo[] }>(`${this.base}/checks`);
+  }
+
+  findings(
+    environment?: string,
+    status?: string,
+  ): Observable<FindingsResponse> {
+    const q: string[] = [];
+    if (environment) q.push(`environment=${encodeURIComponent(environment)}`);
+    if (status) q.push(`status=${encodeURIComponent(status)}`);
+    const qs = q.length ? `?${q.join("&")}` : "";
+    return this.http.get<FindingsResponse>(`${this.base}/findings${qs}`);
+  }
+
+  acceptFinding(
+    id: string,
+    reason: string,
+    until: string,
+  ): Observable<Finding> {
+    return this.http.post<Finding>(
+      `${this.base}/findings/${encodeURIComponent(id)}/accept`,
+      { reason, until },
+    );
   }
 }

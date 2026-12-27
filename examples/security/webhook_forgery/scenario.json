@@ -1,0 +1,28 @@
+{
+  "id": "security-webhook-forgery",
+  "name": "Check 5 — webhook accepted without a valid signature",
+  "description": "POST a webhook whose signature header is corrupted. A safe receiver verifies the signature and rejects (HTTP 401); an unsafe one accepts (2xx). forge_signature runs only inside a security run whose record lists the webhook_forgery technique; it changes the named header's value. Point 'url' at your test receiver and 'signature_header' at the header it checks.",
+  "tags": ["security", "webhook_forgery", "example"],
+  "test_class": "e2e",
+  "steps": [
+    {
+      "id": "forged-webhook",
+      "kind": "http",
+      "forge_signature": true,
+      "signature_header": "X-Signature",
+      "check": { "id": "webhook_forgery", "case": "unsigned" },
+      "config": {
+        "method": "POST",
+        "url": "http://your-test-receiver.internal/webhooks/payment",
+        "sendHeaders": true,
+        "headers": [{ "name": "X-Signature", "value": "replace-with-a-signature-your-receiver-would-accept" }],
+        "sendBody": true,
+        "contentType": "json",
+        "body": { "event": "payment.succeeded", "id": "evt_test_1", "amount": 100 }
+      },
+      "assertions": [
+        { "field": "status_code", "operator": "eq", "expected": 401 }
+      ]
+    }
+  ]
+}

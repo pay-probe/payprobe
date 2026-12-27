@@ -203,6 +203,20 @@ def _endpoint(url: str) -> tuple[str, str, int]:
     return scheme, host, port
 
 
+def _forge_signature(headers: dict, cfg: dict) -> None:
+    """Corrupt the webhook signature header in place (ADR-0021 ``webhook_forgery``).
+
+    The signature header is the one the step names in ``signature_header``, or
+    the first header whose name mentions "sign". Its value's last character is
+    changed, so the signature is wrong but present. When no such header is sent
+    the call simply goes unsigned, which a verifying receiver must also reject."""
+    name = str(cfg.get("signature_header") or "").strip()
+    target = name if name in headers else next((h for h in headers if "sign" in h.lower()), "")
+    val = headers.get(target)
+    if target and isinstance(val, str) and val:
+        headers[target] = val[:-1] + ("0" if val[-1] != "0" else "1")
+
+
 async def _guard_request(scope: Scope | None, url: str, payload: Any) -> None:
     """The checks of one HTTP request of a security run, before it is built
     into a client call: limits, test cards, and the endpoint with its scheme."""
@@ -314,6 +328,11 @@ async def run_http(config: dict, context: dict, scope: Scope | None = None) -> H
             auth = None
         else:
             auth = _build_auth(auth_cfg, headers, params, context)
+
+        # the webhook_forgery technique (ADR-0021): send a wrong signature, so a
+        # receiver that verifies it rejects the call. Gated upstream.
+        if security_scope.is_active() and "webhook_forgery" in security_scope.current_attacks():
+            _forge_signature(headers, cfg)
 
         content = data = json_body = None
         if cfg.get("sendBody"):

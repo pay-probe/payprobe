@@ -89,7 +89,7 @@ import { SECURITY_STYLES } from "./security.styles";
             An expired or revoked record offers
             <strong>Copy as new</strong>. An approved record offers
             <strong>Show the call</strong>: the API call that starts a run under
-            it (this release has no Start button).
+            it. The <strong>Runs</strong> tab starts one from a form.
           </li>
           <li>
             A record says who allowed which hosts to be attacked, with which
@@ -120,6 +120,81 @@ import { SECURITY_STYLES } from "./security.styles";
           <li>
             Test card ranges are picked from the BIN ranges registered under
             Test data. A run stops before it sends a card number outside them.
+          </li>
+        </ol>
+      </details>
+    } @else if (topic === "runs") {
+      <details class="fold">
+        <summary>
+          <pp-icon name="help" [size]="14" /> Guide: starting a run and reading
+          it
+        </summary>
+        <ol class="guide">
+          <li>
+            Pick an <strong>approved</strong> record and one or more saved
+            scenarios, then <strong>Start the run</strong>. The form shows the
+            record's environment, its frozen targets and the techniques it
+            allows, so you see what you are launching.
+          </li>
+          <li>
+            Starting needs the <code>admin</code> or <code>operator</code> role,
+            and the record's creator may start. The approver of the record may
+            not start under it. No agent, MCP tool or service token starts a
+            run.
+          </li>
+          <li>
+            The run connects only to the record's frozen targets, stops before
+            it sends a card number outside the record's test ranges, keeps no
+            frame bytes, and has redirects off. A run that asks for an attack
+            option the record does not list is refused before anything connects.
+          </li>
+          <li>
+            <strong>Open</strong> shows the run as an ordinary platform run —
+            its steps and trace, already redacted. The verdict of each check
+            becomes a finding on the <strong>Findings</strong> tab.
+          </li>
+          <li>
+            <strong>Stop</strong> ends a running run after its current step. The
+            page's <strong>Stop all</strong> stops every security run at once.
+          </li>
+        </ol>
+      </details>
+    } @else if (topic === "findings") {
+      <details class="fold">
+        <summary>
+          <pp-icon name="help" [size]="14" /> Guide: findings, the retest and
+          the gate
+        </summary>
+        <ol class="guide">
+          <li>
+            A finding opens when a check's control does not hold (an
+            <strong>unsafe</strong> verdict). It carries a severity, the control
+            it is about, a one-line fix and the PCI DSS requirement it speaks
+            to. Its detail names field paths only, never a value.
+          </li>
+          <li>
+            Run the check again after you fix it: a
+            <strong>safe</strong> verdict moves the finding to
+            <strong>Fixed</strong> (a retest). A finding that comes back opens
+            again on its own.
+          </li>
+          <li>
+            The banner at the top is the <strong>Go/No-Go</strong> over the open
+            set. An open finding, or an acceptance that has expired, makes it
+            <strong>No-Go</strong>, and a certify of a run on this environment
+            is No-Go too.
+          </li>
+          <li>
+            A person with the <code>security</code> role may
+            <strong>accept the risk</strong> of an open finding for a bounded
+            window, with a reason. It stops blocking the gate until the date
+            passes, then blocks again with no new row. The acceptance is
+            audited.
+          </li>
+          <li>
+            A finding's content is hashed. A row changed outside the module
+            fails its hash, is marked <strong>tampered</strong> and blocks the
+            gate until a run writes it again.
           </li>
         </ol>
       </details>

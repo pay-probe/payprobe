@@ -45,9 +45,12 @@ from payprobe_common import security_scope as sc
 from payprobe_common.redact import redact_text
 
 from .. import auth as _auth
+from report_service.gates import security_gate
+
 from . import module_enabled, resolve
+from .checks import CHECKS, SEVERITY_ORDER, derive_findings
 from .resolve import Refusal
-from .store import SecurityStore, StoreError
+from .store import SecurityStore, StoreError, now_iso
 
 log = logging.getLogger("payprobe.security")
 
@@ -311,6 +314,7 @@ async def security_overview() -> dict:
             continue
         mine = [r for r in records if r.get("environment") == key]
         last = next((r for r in runs if r["environment"] == key), None)
+        env_findings = store().list_findings(environment=key)
         out.append({
             "name": key,
             "label": env.get("name") or key,
@@ -320,6 +324,7 @@ async def security_overview() -> dict:
                 "valid": sum(1 for r in mine if _record_state(r) == "approved"),
                 "draft": sum(1 for r in mine if r["status"] == "draft"),
             },
+            "findings": _finding_counts(env_findings),
             "last_run": last and {k: last[k] for k in ("id", "status", "started_at",
                                                          "started_by", "stop_reason")},
         })
@@ -606,6 +611,20 @@ def run_ended(run_id: str, status: str, summary: dict | None) -> None:
             store().finish_run(run_id, status)
     except Exception as exc:  # noqa: BLE001 - the run itself is over either way
         log.error("security run %s: could not record its end: %s", run_id, exc)
+    # Derive findings from whatever the run decided, even when it was stopped:
+    # a case that never ran carries no verdict, so only the cases that finished
+    # open, reopen or resolve a finding (ADR-0021 phase 2).
+    try:
+        run = store().get_run(run_id)
+        if run is not None:
+            tally = derive_findings(
+                store(), run_id, str(run.get("environment") or ""),
+                str(run.get("record_id") or ""), summary,
+            )
+            if any(tally.values()):
+                log.info("security run %s findings: %s", run_id, tally)
+    except Exception as exc:  # noqa: BLE001 - bookkeeping over a finished run
+        log.error("security run %s: could not derive findings: %s", run_id, exc)
 
 
 def may_run(run_id: str) -> str | None:
@@ -656,3 +675,82 @@ async def audit(limit: int = 100, before: int | None = None) -> dict:
 @router.get("/audit/verify")
 async def audit_verify() -> dict:
     return store().verify()
+
+
+# -- findings -----------------------------------------------------------------
+
+
+def _finding_counts(findings: list[dict]) -> dict:
+    """A small tally of a set of findings for a page or a badge."""
+    out = {"open": 0, "fixed": 0, "accepted": 0, "critical": 0, "high": 0}
+    for f in findings:
+        out[f["status"]] = out.get(f["status"], 0) + 1
+        if f["status"] == "open" and f["severity"] in ("critical", "high"):
+            out[f["severity"]] += 1
+    return out
+
+
+def _order(findings: list[dict]) -> list[dict]:
+    """Worst first: open before resolved, critical before low, newest last-seen
+    first inside a tier."""
+    status_rank = {"open": 0, "accepted": 1, "fixed": 2}
+    return sorted(
+        findings,
+        key=lambda f: (status_rank.get(f["status"], 9),
+                       SEVERITY_ORDER.get(f["severity"], 9),
+                       f.get("last_seen") or ""),
+    )
+
+
+@router.get("/checks")
+async def list_checks() -> dict:
+    """The catalog: what each check looks for, its severity, its fix and the
+    control it maps to. Static; reads nothing."""
+    return {"checks": [
+        {"id": c.id, "title": c.title, "severity": c.severity, "fix": c.fix,
+         "control": c.control, "pci": list(c.pci), "built": c.built}
+        for c in CHECKS.values()
+    ]}
+
+
+@router.get("/findings")
+async def list_findings(
+    environment: str | None = None, status: str | None = None,
+    run_id: str | None = None,
+) -> dict:
+    """Findings, worst first, with the gate verdict over the open set. The
+    gate also flags any finding whose content hash no longer matches."""
+    findings = store().list_findings(environment=environment, status=status, run_id=run_id)
+    gate = security_gate(store().list_findings(environment=environment), now=now_iso())
+    return {"findings": _order(findings), "counts": _finding_counts(findings), "gate": gate}
+
+
+@router.get("/findings/{fid}")
+async def get_finding(fid: str) -> dict:
+    found = store().get_finding(fid)
+    if found is None:
+        raise HTTPException(404, f"no finding '{fid}'")
+    return {**found, "hash_ok": store().finding_hash_ok(found)}
+
+
+class AcceptBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str = ""
+    until: str = ""
+
+
+@router.post("/findings/{fid}/accept")
+async def accept_finding(fid: str, body: AcceptBody, request: Request) -> dict:
+    """A security-role holder accepts the risk of an open finding for a bounded
+    window. The gate then treats it as not blocking until ``until`` passes."""
+    claims, untrusted = person(request, APPROVE_ROLES)
+    reason = (body.reason or "").strip()
+    until = (body.until or "").strip()
+    if not reason:
+        raise HTTPException(400, "an acceptance needs a reason")
+    if not until:
+        raise HTTPException(400, "an acceptance needs an 'until' date (ISO 8601)")
+    try:
+        return store().accept_finding(fid, claims, reason, until, untrusted=untrusted)
+    except StoreError as exc:
+        raise _refuse(exc) from exc

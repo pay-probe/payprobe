@@ -124,9 +124,23 @@ Written here so that nobody assumes the opposite.
 ## The security test module (ADR-0021)
 
 An optional part of the platform (`PAYPROBE_SECURITY_MODULE`, default off)
-for attacking your own test systems. As of 2026-12-26 its safety layer is
-built and no attack technique is: a security run sends saved scenarios as
-they are, inside the fences below.
+for attacking your own test systems. The safety layer (phase 1) and the first
+four checks (phase 2) are built, inside the fences below.
+
+The four checks, each judged in code (not by a prompt): **MAC not verified**
+(an ISO 8583 message with a tampered MAC on DE 128), **webhook accepted without
+a valid signature**, **one tenant reading another tenant's resource**, and
+**sensitive data returned in a response** (a full PAN, PIN, PIN block, CVV or
+key, found by value and by field name). An unsafe result opens a **finding**; a
+later run that comes back safe resolves it (a retest). Findings carry a severity,
+a one-line fix and the PCI DSS requirement they speak to; a finding's detail
+names field paths only, never a value, and the content hash detects a row
+changed outside the store. Open findings (and expired risk-acceptances) make the
+Go/No-Go sign-off **NO_GO** for that environment. A security-role holder may
+accept a finding's risk for a bounded window. An attack option (`tamper_after_mac`,
+`forge_signature`, `use_other_tenant`) runs only inside a security run whose
+record lists its technique; every ordinary entry point refuses it. Recipes are
+under `examples/security/` (nothing there is seeded).
 
 What it enforces, in code:
 

@@ -413,7 +413,7 @@ class WorkerEngine:
 
     @staticmethod
     def _scenario_dict(r: ScenarioResult) -> dict:
-        return {
+        out = {
             "scenario_id": r.scenario_id,
             "name": r.name,
             "status": r.status,
@@ -423,6 +423,13 @@ class WorkerEngine:
             # "<step>:<route>", so Go/No-Go can show them next to the verdict.
             "handled": dict(getattr(r, "handled", {}) or {}),
         }
+        # ADR-0021 phase 2: the security check verdicts this scenario produced,
+        # one per step that carried a ``check`` block. The orchestrator turns
+        # them into findings when the run ends.
+        checks = [o.security_check for o in r.steps if getattr(o, "security_check", None)]
+        if checks:
+            out["security_checks"] = checks
+        return out
 
     async def _run_fixtures(
         self, runner: ScenarioRunner, scenarios: list[dict], *, phase: int, kind: str

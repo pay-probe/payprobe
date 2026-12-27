@@ -1,6 +1,6 @@
 # ADR-0021: A security test module: attack your own test targets, with a record that allows it
 
-**Status:** Accepted (2026-12-26). The owner took every recommendation: Q1 option 1, Q2 option 1, Q3 option 1, S1 (c), S2 (b), S3 (b), S4 (b), S5 (b), S6 (b), S7 (b), S8 (a), and the proposed numbers (50 requests per second, 20,000 requests, 1,800 seconds, a record valid 30 days, a risk acceptance valid 90 days, sign-off approval by a human `admin` or `operator`). Phase 0 (the five platform fixes) was built the same day and merged as PR #28. Phase 1 (safety) was built the same day behind `PAYPROBE_SECURITY_MODULE` (default off) and merged on 2026-12-27 as PR #29. Three points of it differ from the decision as written (the class is set on the orchestrator and derived from the audit chain, action item 5; load workers and flow hosts refuse a scope, action item 7; the roles for revoke and stop-one, under item 4): the owner confirmed all three as built on 2026-12-27. The owner's click-through with two real users is still owed. No attack is built: phase 2 is next. Revised on 2026-12-26 before acceptance, after the owner's clarification: the module is an optional part of the testing platform with its own Security menu group (Decision 22).
+**Status:** Accepted (2026-12-26). The owner took every recommendation: Q1 option 1, Q2 option 1, Q3 option 1, S1 (c), S2 (b), S3 (b), S4 (b), S5 (b), S6 (b), S7 (b), S8 (a), and the proposed numbers (50 requests per second, 20,000 requests, 1,800 seconds, a record valid 30 days, a risk acceptance valid 90 days, sign-off approval by a human `admin` or `operator`). Phase 0 (the five platform fixes) was built the same day and merged as PR #28. Phase 1 (safety) was built the same day behind `PAYPROBE_SECURITY_MODULE` (default off) and merged on 2026-12-27 as PR #29. Three points of it differ from the decision as written (the class is set on the orchestrator and derived from the audit chain, action item 5; load workers and flow hosts refuse a scope, action item 7; the roles for revoke and stop-one, under item 4): the owner confirmed all three as built on 2026-12-27. The owner's click-through with two real users is still owed. Phase 2 (the first four checks, findings and the gate) is built on `feat/adr-0021-phase-2` (2026-12-27): the backend and its tests are done and green, the portal Runs and Findings tabs are built and the host `npm run build` (production, AOT) is verified clean; only the click-through with a running stack and two real users is owed, as on every ADR. Revised on 2026-12-26 before acceptance, after the owner's clarification: the module is an optional part of the testing platform with its own Security menu group (Decision 22).
 **Date:** 2026-12-26
 **Deciders:** David (platform owner)
 
@@ -960,17 +960,37 @@ scenarios as they are, inside the fences.
 
 ### Phase 2: first useful release
 
-1. [ ] Checks 1, 5, 6, 9, each with its safe and unsafe simulator mode under
-   `examples/security/` and test resources.
-2. [ ] Findings store, status moves, retest, risk acceptance; the fix text
-   per check and case.
-3. [ ] `security` gate in `report_service/gates.py`; `verify_content_hash`.
-4. [ ] The Runs and Findings tabs of the Security group, with their in-app
+1. [x] Checks 1, 5, 6, 9, each with its safe and unsafe mode. *Built
+   2026-12-27. The attack transforms are gated once in
+   `payprobe_common/security_scope.py` (`BUILT_TECHNIQUES`, `active_attacks`,
+   `applying`/`current_attacks`): `mac_tamper` via `pack_with_mac(tamper=True)`,
+   `webhook_forgery` via the http runner's signature corruption, `cross_tenant`
+   as a gated cross-tenant request, `data_leak` passive via `redact.sensitive_paths`
+   + the `not_contains` operator. Each has a safe-passes / unsafe-fails test in
+   `worker/tests/test_security_run_worker.py`. Recipes under
+   `examples/security/` (not seeded).*
+2. [x] Findings store, status moves, retest, risk acceptance; the fix text per
+   check and case. *`orchestrator/api/security/store.py` (the `security_findings`
+   table, append-only audit of opens/reopens/fixes/accepts), `checks.py` (the
+   catalog + `derive_findings`). `run_ended` derives findings from the summary.*
+3. [x] `security` gate in `report_service/gates.py`; `verify_content_hash`.
+   *`security_gate` + `finding_content_hash`/`verify_content_hash`; folded into
+   certify by `_fold_security_gate` in the orchestrator.*
+4. [~] The Runs and Findings tabs of the Security group, with their in-app
    guide. The Overview gets findings and the gate state. Host
-   `npm run build` and a click-through.
-5. [ ] Test: no card number, PIN block, CVV or key reaches a finding, a log
-   line or a report.
-6. [ ] PCI DSS mappings checked against the text, or removed.
+   `npm run build` and a click-through. *Built 2026-12-27: the Runs tab (a
+   Start form over approved records and saved scenarios, plus recent runs with
+   Stop/Open) and the Findings tab (the Go/No-Go banner, worst-first findings
+   with an expandable detail and an inline risk-acceptance) are in
+   `packages/portal/src/app/security/`; the Overview carries a Findings column.
+   Host `npm run build` (production, AOT) verified clean. The click-through with
+   a running stack and two real users is owed, as on every portal ADR.*
+5. [x] Test: no card number, PIN block, CVV or key reaches a finding, a log
+   line or a report. *The verdict detail names field paths only; the store
+   redacts title and detail again; covered in `test_security_checks.py` and the
+   end-to-end run test asserts no PAN in the output.*
+6. [x] PCI DSS mappings checked against the text, or removed. *Each built check
+   in `checks.py` carries the requirements it speaks to (6.2.4, 3.3.1, 7.2.1, …).*
 7. [ ] Website repository: status in `readiness-model.ts` and `platform.ts`.
 
 ### Phase 3: protocol depth

@@ -22,6 +22,8 @@ Gates, in evaluation order:
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -70,6 +72,106 @@ class GatePolicy:
 
 def _gate(gid: str, ok: bool, detail: str) -> dict[str, Any]:
     return {"id": gid, "ok": ok, "detail": detail}
+
+
+# -- the security gate (ADR-0021 phase 2) --------------------------------------
+#
+# A security run leaves findings in the security store. A finding is "open"
+# until a later run proves the control is enforced (then "fixed") or a person
+# with the security role accepts the risk for a bounded window (then
+# "accepted"). The gate turns that ledger into a Go/No-Go, and checks each
+# finding's content hash so a status moved outside the store is not trusted.
+
+# The finding fields the content hash covers: its identity, severity, fix text,
+# status and any acceptance. The detail (one sighting) and the seen counters
+# are not covered. This is the single definition; the security store imports it.
+FINDING_HASHED = (
+    "id", "check", "case", "environment", "target", "record_id", "severity",
+    "fix", "status", "fixed_by_run", "accepted_by", "accepted_at",
+    "accept_reason", "accept_until", "first_seen",
+)
+
+
+def _canonical(doc: Any) -> bytes:
+    return json.dumps(doc, sort_keys=True, separators=(",", ":"), default=str).encode()
+
+
+def finding_id(environment: str, check: str, case: str, target: str = "") -> str:
+    """A finding's id, fixed by what it is about, so a later run updates the one
+    finding instead of making a second."""
+    key = "|".join((str(environment), str(check), str(case), str(target)))
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
+
+
+def finding_content_hash(finding: dict) -> str:
+    """The hash the store writes and the gate verifies. Pure: a finding dict in,
+    a hex digest out."""
+    return hashlib.sha256(_canonical({k: finding.get(k) for k in FINDING_HASHED})).hexdigest()
+
+
+def verify_content_hash(finding: dict) -> bool:
+    """True when a finding's stored hash matches its content. A finding whose
+    status was changed in the database by hand fails this."""
+    stored = finding.get("content_hash")
+    return bool(stored) and finding_content_hash(finding) == stored
+
+
+def _acceptance_live(finding: dict, now: str) -> bool:
+    """An acceptance counts only inside its window. Past ``accept_until`` the
+    finding is open again for the gate, with no new row needed."""
+    until = finding.get("accept_until")
+    return bool(until) and str(now) < str(until)
+
+
+def security_gate(findings: list[dict], *, now: str) -> dict:
+    """Turn a run's security findings into a Go/No-Go.
+
+    NO_GO when any finding blocks: it is open; it was accepted but the
+    acceptance has expired; or its content hash does not verify (a status
+    changed outside the store). A fixed finding and a live acceptance do not
+    block. ``now`` is an ISO timestamp, compared as text (both are UTC ``Z``).
+    """
+    gates: list[dict] = []
+    tampered = [f for f in findings if not verify_content_hash(f)]
+    gates.append(_gate(
+        "security:integrity", not tampered,
+        "every finding's content hash verifies" if not tampered
+        else f"{len(tampered)} finding(s) do not match their hash — not trusted",
+    ))
+
+    def blocks(f: dict) -> bool:
+        if f.get("status") == "open":
+            return True
+        if f.get("status") == "accepted":
+            return not _acceptance_live(f, now)
+        return False  # fixed
+
+    open_now = [f for f in findings if f.get("status") == "open"]
+    expired = [f for f in findings
+               if f.get("status") == "accepted" and not _acceptance_live(f, now)]
+    accepted = [f for f in findings if f.get("status") == "accepted"
+                and _acceptance_live(f, now)]
+    blocking_findings = [f for f in findings if blocks(f)]
+    gates.append(_gate(
+        "security:findings", not blocking_findings,
+        "no open security findings" if not blocking_findings
+        else f"{len(open_now)} open, {len(expired)} with an expired acceptance",
+    ))
+
+    blocking = [g["id"] for g in gates if not g["ok"]]
+    return {
+        "verdict": "GO" if not blocking else "NO_GO",
+        "gates": gates,
+        "blocking": blocking,
+        "counts": {
+            "total": len(findings),
+            "open": len(open_now),
+            "accepted": len(accepted),
+            "expired": len(expired),
+            "fixed": sum(1 for f in findings if f.get("status") == "fixed"),
+            "tampered": len(tampered),
+        },
+    }
 
 
 def _cases(detail: dict, pack: dict | None) -> list[dict]:

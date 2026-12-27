@@ -86,7 +86,23 @@ TECHNIQUES = (
 #: step options that are an attack, and the technique each belongs to. A new
 #: attack option is added here first: every entry point then refuses it
 #: outside a security run, and the worker refuses it without a scope.
-ATTACK_OPTIONS: dict[str, str] = {"tamper_after_mac": "mac_tamper"}
+#:
+#: Only an option that makes outbound traffic hostile lives here. A passive
+#: check (``data_leak`` inspects a response, it sends nothing hostile) has no
+#: option and is gated by being a security run, not by a technique.
+ATTACK_OPTIONS: dict[str, str] = {
+    "tamper_after_mac": "mac_tamper",
+    "forge_signature": "webhook_forgery",
+    "use_other_tenant": "cross_tenant",
+}
+
+#: techniques with a built attack (ADR-0021 phase 2). An option whose technique
+#: is here is applied by the worker; one not here is refused ``not_implemented``
+#: even under a scope that lists it, so an unbuilt attack never runs silently.
+#: ``data_leak`` is built but has no option (it is passive).
+BUILT_TECHNIQUES: frozenset[str] = frozenset(
+    {"mac_tamper", "webhook_forgery", "cross_tenant", "data_leak"}
+)
 
 #: domains of payment providers (ADR-0009). A target under one of them cannot
 #: be approved. In code on purpose: a rule an operator can empty is no rule.
@@ -348,6 +364,35 @@ def is_active() -> bool:
     return _ACTIVE.get() is not None
 
 
+#: the attack techniques active for the step the current task is running
+#: (ADR-0021 phase 2). Set per step by the runner, read at the send site by the
+#: adapter, so an attack transform is bound to one step, not a pooled adapter.
+_STEP_ATTACKS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "payprobe_security_attacks", default=frozenset()
+)
+
+
+@contextlib.contextmanager
+def applying(attacks: Any) -> Iterator[None]:
+    """Mark the techniques the current step applies. Tasks started inside
+    inherit them. Empty (or no scope) is the no-op."""
+    attacks = frozenset(attacks or ())
+    if not attacks:
+        yield
+        return
+    token = _STEP_ATTACKS.set(attacks)
+    try:
+        yield
+    finally:
+        _STEP_ATTACKS.reset(token)
+
+
+def current_attacks() -> frozenset[str]:
+    """The attack techniques active for the step running now. Empty outside a
+    security run or on a step that applies none."""
+    return _STEP_ATTACKS.get()
+
+
 def _unscoped(what: str) -> ScopeError:
     return ScopeError(
         "scope_required",
@@ -557,8 +602,10 @@ def require_technique(step: Any, scope: Scope | None) -> None:
     lists its technique. This is the check at the point of use: it holds on
     every entry point, because every entry point runs the same worker code.
 
-    Phase 1 builds no attack. With a valid scope the step is refused as
-    ``not_implemented``: an option is never ignored silently."""
+    A built technique (:data:`BUILT_TECHNIQUES`) under a scope that lists it
+    returns cleanly: the worker then applies the attack. An option whose
+    technique is not built yet is refused ``not_implemented`` — never ignored
+    silently."""
     for option, technique in attack_options(step):
         if scope is None or scope.tripped is not None or not scope.allows(technique):
             raise ScopeError(
@@ -566,10 +613,24 @@ def require_technique(step: Any, scope: Scope | None) -> None:
                 f"step option {option!r} is an attack ({technique}). It runs only "
                 "inside a security run whose authorisation record lists that technique",
             )
-        raise ScopeError(
-            "not_implemented",
-            f"step option {option!r} ({technique}) is not built yet in this version",
-        )
+        if technique not in BUILT_TECHNIQUES:
+            raise ScopeError(
+                "not_implemented",
+                f"step option {option!r} ({technique}) is not built yet in this version",
+            )
+
+
+def active_attacks(step: Any, scope: Scope | None) -> set[str]:
+    """The built attack techniques this step applies under ``scope``. Empty
+    without a scope. Read after :func:`require_technique` has refused any
+    option the scope does not allow, so this only ever returns allowed ones."""
+    if scope is None or scope.tripped is not None:
+        return set()
+    return {
+        technique
+        for option, technique in attack_options(step)
+        if technique in BUILT_TECHNIQUES and scope.allows(technique)
+    }
 
 
 def find_attack_options(doc: Any, _path: str = "", _depth: int = 0) -> list[str]:

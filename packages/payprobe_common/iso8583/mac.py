@@ -117,11 +117,18 @@ def pack_with_mac(
     encoding: Any,
     spec: dict,
     algorithm: MacAlgorithm,
+    *,
+    tamper: bool = False,
 ) -> bytes:
     """Pack ``values`` and stamp the MAC into ``spec['field']``.
 
     The MAC field must be the highest DE present (it is last on the wire); a
     higher DE in ``values`` is refused because the coverage would be ambiguous.
+
+    ``tamper`` (ADR-0021, the ``mac_tamper`` technique) stamps a correctly-shaped
+    but wrong MAC — the real one with its last nibble flipped — so a receiver
+    that verifies the MAC rejects the message and one that does not accepts it.
+    The message stays well-formed: only the MAC value is wrong.
     """
     key = str(spec["field"])
     values = {str(k): v for k, v in values.items()}
@@ -134,8 +141,22 @@ def pack_with_mac(
     placeholder_wire = pack(mti, values, fields, encoding)
     mac_len = _mac_field_wire_length(fields, spec, encoding)
     coverage = placeholder_wire[:-mac_len]
-    values[key] = _mac_hex(spec, algorithm, coverage)
+    mac_hex = _mac_hex(spec, algorithm, coverage)
+    if tamper:
+        mac_hex = _flip_last_nibble(mac_hex)
+    values[key] = mac_hex
     return pack(mti, values, fields, encoding)
+
+
+def _flip_last_nibble(mac_hex: str) -> str:
+    """Return ``mac_hex`` with its last hex digit changed, so the MAC is wrong
+    but the same length. Used only by the ``mac_tamper`` security technique."""
+    if not mac_hex:
+        return mac_hex
+    last = mac_hex[-1]
+    flipped = "1" if last.lower() != "1" else "0"
+    # keep the case style of the string the codec produced
+    return mac_hex[:-1] + (flipped.upper() if mac_hex[-1:].isupper() else flipped)
 
 
 def verify_mac(

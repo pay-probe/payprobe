@@ -362,9 +362,14 @@ in `docs/adr/`.
   signed scope and its guard at every dial site, stop-all, the audit chain,
   the Security menu group with Overview, Authorisations and Audit) built the
   same day behind `PAYPROBE_SECURITY_MODULE`, merged 2026-12-27 (PR #29),
-  host click-through with two real users owed, no attack built, phase 2
-  (first four checks, findings, the gate, the Runs tab with Start) next,
-  0022 (service registry: a thin `Service`
+  host click-through with two real users owed, phase 2 (the first four checks
+  mac_tamper / webhook_forgery / cross_tenant / data_leak, the findings ledger
+  with retest and risk-acceptance, the `security` gate folded into certify, the
+  `/security/checks` + `/findings` API, `examples/security/` recipes, the
+  portal Runs + Findings tabs with the Start form) built on
+  `feat/adr-0021-phase-2` 2026-12-27, backend green (worker 1064, orchestrator
+  + report 761) and the host `npm run build` verified clean, only the
+  running-stack click-through owed, 0022 (service registry: a thin `Service`
   record in scenario-service, membership as the one field `service` on the
   connection, interfaces and covering scenarios derived by the run's own
   step-resolution rule in `payprobe_common/connection_resolution.py`, empty
