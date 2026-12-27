@@ -61,6 +61,7 @@ import time
 from typing import Any
 
 from payprobe_common.redact import redact_values
+from payprobe_common.security_scope import guard_unscoped
 
 from . import iso8583
 from .capture import CaptureBuffer, build_scenario_draft
@@ -197,6 +198,7 @@ class TcpProxy(TcpResponder):
         up_writer: asyncio.StreamWriter | None = None
         try:
             up_host, up_port = self._pick_upstream()
+            guard_unscoped(up_host, up_port, what="a proxy's upstream connection")
             up_reader, up_writer = await asyncio.wait_for(
                 asyncio.open_connection(up_host, up_port),
                 timeout=self.up_connect_timeout,

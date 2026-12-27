@@ -31,6 +31,10 @@ class StepResult:
 
 
 class BaseAdapter(ABC):
+    #: the verified scope of the security run this adapter belongs to
+    #: (ADR-0021), set by the registry before ``connect``. ``None`` in every
+    #: ordinary run. An adapter that dials passes it to ``guard_connect``.
+    security_scope = None
 
     def __init__(self, config: dict, pool_size: int = 100):
         self.config = config

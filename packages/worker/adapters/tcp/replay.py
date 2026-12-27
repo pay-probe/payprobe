@@ -27,6 +27,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from payprobe_common.redact import is_masked
+
 from .capture import redact_values
 
 #: Response fields not compared by value by default: times (7, 12, 13),
@@ -147,7 +149,9 @@ def tokenize_request(values: dict[str, Any]) -> tuple[dict[str, Any], list[str],
 
 
 def _is_masked(value: Any) -> bool:
-    return isinstance(value, str) and "*" in value
+    """True for a value the redactor masked (``*``) or removed (the
+    ``[removed:<kind>]`` marker): neither is the recorded value."""
+    return is_masked(value)
 
 
 def baseline_assertions(

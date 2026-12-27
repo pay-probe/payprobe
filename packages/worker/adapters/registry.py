@@ -4,6 +4,7 @@ import logging
 from collections.abc import Iterable
 
 from payprobe_common.crypto import find_masks
+from payprobe_common.security_scope import ScopeError, scope_from_env
 
 from .base.base_adapter import BaseAdapter
 from .mock.adapter import MockAdapter
@@ -139,6 +140,12 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return out
 
 
+def scoped_classes() -> set[type[BaseAdapter]]:
+    """The adapter classes a security run may use (ADR-0021 S2): the TCP and
+    the HTTP adapter. Empty when neither could be imported."""
+    return {cls for cls in (ADAPTER_MAP.get("tcp"), ADAPTER_MAP.get("http")) if cls is not None}
+
+
 class AdapterRegistry:
     """Resolves a target *instance name* to a configured adapter instance.
 
@@ -179,6 +186,24 @@ class AdapterRegistry:
         # real adapter classes may not be importable (optional deps). When the
         # env or a per-adapter config opts into mock, route to MockAdapter.
         self.mock_mode = env_config.get("mode") == "mock"
+        # A security run (ADR-0021): the environment carries a signed scope.
+        # It is verified here, once, and bound to every adapter this registry
+        # builds. A scope that does not verify refuses everything.
+        self.security_scope = scope_from_env(env_config)
+        #: targets a scope refused: never dialled again by a retry
+        self._refused: dict[str, ScopeError] = {}
+
+    def _scoped(self, cls: type[BaseAdapter], what: str) -> type[BaseAdapter]:
+        """Inside a security run only the TCP and HTTP adapters are built
+        (S2). Every other family, and the mock adapter, is refused here, in
+        the process that would open the socket."""
+        if self.security_scope is not None and cls not in scoped_classes():
+            raise ScopeError(
+                "not_allowed",
+                f"{what} uses the {cls.__name__}; a security run reaches a target "
+                "through a tcp or an http connection only",
+            )
+        return cls
 
     def _config_for(self, target: str, _seen: set[str] | None = None) -> dict:
         """Resolve an instance's effective config (extends + adapter_defaults)."""
@@ -222,11 +247,11 @@ class AdapterRegistry:
         # against MockAdapter.
         config = self._config_for(target)
         if self.mock_mode or config.get("mock"):
-            return MockAdapter
+            return self._scoped(MockAdapter, f"adapter {target!r}")
         impl = self._impl_name(target)
         cls = ADAPTER_MAP.get(impl)
         if cls is not None:
-            return cls
+            return self._scoped(cls, f"adapter {target!r}")
         raise ValueError(
             f"Unknown adapter {impl!r} for instance {target!r}. "
             f"Set 'adapter' to one of: {sorted(ADAPTER_MAP)}"
@@ -255,6 +280,16 @@ class AdapterRegistry:
                 self._warmup_errors[target] = f"{type(exc).__name__}: {exc}"
 
     async def get(self, target: str) -> BaseAdapter:
+        if target in self._refused:
+            raise self._refused[target]
+        try:
+            return await self._get(target)
+        except ScopeError as exc:
+            # a refusal is an answer: the same target is not tried again
+            self._refused[target] = exc
+            raise
+
+    async def _get(self, target: str) -> BaseAdapter:
         if target not in self._instances:
             config = self._config_for(target)
             pool_size = self.budget.get(target, config.get("pool_size", 100))
@@ -265,14 +300,17 @@ class AdapterRegistry:
             if config.get("adapter") == "group" or config.get("members"):
                 from .group import GroupAdapter
 
-                def _make_member(cfg: dict, _ps=pool_size) -> BaseAdapter:
+                def _make_member(cfg: dict, _ps=pool_size, _group=target) -> BaseAdapter:
+                    what = f"a member of group {_group!r}"
                     if self.mock_mode or cfg.get("mock"):
-                        return MockAdapter(cfg, pool_size=_ps)
+                        return self._scoped(MockAdapter, what)(cfg, pool_size=_ps)
                     impl = cfg.get("adapter") or cfg.get("type")
                     mcls = ADAPTER_MAP.get(impl)
                     if mcls is None:
                         raise ValueError(f"Unknown adapter {impl!r} for group member")
-                    return mcls(cfg, pool_size=_ps)
+                    member = self._scoped(mcls, what)(cfg, pool_size=_ps)
+                    member.security_scope = self.security_scope
+                    return member
 
                 group: BaseAdapter = GroupAdapter(
                     config,
@@ -287,6 +325,7 @@ class AdapterRegistry:
 
             cls = self._resolve_class(target)
             adapter = cls(config, pool_size=pool_size)
+            adapter.security_scope = self.security_scope
             await adapter.connect()
             self._instances[target] = adapter
         return self._instances[target]
@@ -318,6 +357,9 @@ class AdapterRegistry:
         """
         results: dict[str, bool] = {}
         for target in sorted(targets):
+            if target in self._refused:
+                results[target] = False
+                continue
             try:
                 adapter = await self.get(target)
                 self._warmup_errors.pop(target, None)

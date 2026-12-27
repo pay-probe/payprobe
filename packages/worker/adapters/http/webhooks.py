@@ -53,6 +53,8 @@ import time
 from collections import deque
 from typing import Any
 
+from payprobe_common.security_scope import guard_unscoped
+
 from ..tcp.chaos import ChaosEngine
 
 log = logging.getLogger(__name__)
@@ -118,6 +120,7 @@ class WebhookEmitter:
         try:
             import httpx
 
+            guard_unscoped(self.url, what="a simulator's webhook delivery")
             async with httpx.AsyncClient(timeout=self.timeout) as client:
                 resp = await client.post(
                     self.url,

@@ -66,6 +66,8 @@ import uuid
 from collections import OrderedDict
 from typing import Any
 
+from payprobe_common.security_scope import guard_unscoped
+
 from ..base.base_adapter import BaseAdapter, StepResult
 from ..messaging import avro, codecs
 from ..messaging.matching import dig, match_condition
@@ -91,18 +93,21 @@ _TIMED_OUT_MEMORY = 10_000
 def _make_producer(**kwargs: Any):
     from aiokafka import AIOKafkaProducer
 
+    guard_unscoped(kwargs.get("bootstrap_servers"), what="a Kafka producer")
     return AIOKafkaProducer(**kwargs)
 
 
 def _make_consumer(*topics: str, **kwargs: Any):
     from aiokafka import AIOKafkaConsumer
 
+    guard_unscoped(kwargs.get("bootstrap_servers"), what="a Kafka consumer")
     return AIOKafkaConsumer(*topics, **kwargs)
 
 
 def _make_admin(**kwargs: Any):
     from aiokafka.admin import AIOKafkaAdminClient
 
+    guard_unscoped(kwargs.get("bootstrap_servers"), what="a Kafka admin client")
     return AIOKafkaAdminClient(**kwargs)
 
 

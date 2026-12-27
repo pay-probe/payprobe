@@ -24,8 +24,17 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlsplit
+
+from payprobe_common import security_scope
+from payprobe_common.redact import mask_cards_in_logger
+from payprobe_common.security_scope import Scope, ScopeError, guard_connect, guard_send
 
 from .variables import UnresolvedReferenceError, resolve_value
+
+# The HTTP client logs every request line with its whole URL. A card number in
+# a path or a query string is masked there (ADR-0021 Decision 12).
+mask_cards_in_logger("httpx")
 
 DEFAULT_TIMEOUT_MS = 30_000
 MAX_TIMEOUT_MS = 300_000
@@ -133,12 +142,81 @@ _OAUTH_REFRESH_MARGIN_S = 60.0
 _OAUTH_DEFAULT_TIMEOUT_S = 15.0
 
 
+def scoped_client(scope: Scope, *, verify: Any = True, timeout: Any = None):
+    """The HTTP client of a security run (ADR-0021).
+
+    Every TCP connect it makes goes through ``guard_connect``: the endpoint
+    must be on the record and the socket goes to an address the record was
+    approved with. The URL is not rewritten, so the ``Host`` header and the
+    TLS name check still use the name. Redirects are never followed (a 3xx is
+    the answer) and the proxy settings of the process are ignored."""
+    import httpcore
+    import httpx
+
+    class _GuardedBackend(httpcore.AsyncNetworkBackend):
+        def __init__(self) -> None:
+            self._inner = httpcore.AnyIOBackend()
+
+        async def connect_tcp(
+            self, host, port, timeout=None, local_address=None, socket_options=None
+        ):
+            address, port = await guard_connect(host, port, scope)
+            return await self._inner.connect_tcp(
+                address,
+                port,
+                timeout=timeout,
+                local_address=local_address,
+                socket_options=socket_options,
+            )
+
+        async def connect_unix_socket(self, path, timeout=None, socket_options=None):
+            raise ScopeError("out_of_scope", "a unix socket is not a target of a security run")
+
+        async def sleep(self, seconds: float) -> None:
+            await self._inner.sleep(seconds)
+
+    transport = httpx.AsyncHTTPTransport(verify=verify, trust_env=False)
+    if not isinstance(getattr(transport, "_pool", None), httpcore.AsyncConnectionPool):
+        # the one private name this relies on: refuse, never fall back to a
+        # client that would connect without the guard
+        raise ScopeError(
+            "not_allowed", "this httpx version cannot be fenced; no http inside a security run"
+        )
+    transport._pool = httpcore.AsyncConnectionPool(
+        ssl_context=httpx.create_ssl_context(verify=verify, trust_env=False),
+        network_backend=_GuardedBackend(),
+    )
+    return httpx.AsyncClient(
+        transport=transport, follow_redirects=False, trust_env=False, timeout=timeout
+    )
+
+
+def _endpoint(url: str) -> tuple[str, str, int]:
+    """``(scheme, host, port)`` of a URL, with the default port filled in."""
+    parts = urlsplit(url)
+    scheme = (parts.scheme or "").lower()
+    host = parts.hostname or ""
+    try:
+        port = parts.port or {"http": 80, "https": 443}.get(scheme, 0)
+    except ValueError:
+        port = 0
+    return scheme, host, port
+
+
+async def _guard_request(scope: Scope | None, url: str, payload: Any) -> None:
+    """The checks of one HTTP request of a security run, before it is built
+    into a client call: limits, test cards, and the endpoint with its scheme."""
+    await guard_send(scope, payload)
+    scheme, host, port = _endpoint(url)
+    await guard_connect(host, port, scope, scheme=scheme)
+
+
 def clear_oauth_token_cache() -> None:
     """Drop every cached token (tests / credential rotation)."""
     _OAUTH_TOKENS.clear()
 
 
-async def _oauth2_token(auth: dict, context: dict) -> str:
+async def _oauth2_token(auth: dict, context: dict, security: Scope | None = None) -> str:
     """A valid access token for an ``oauth2_client_credentials`` auth block.
 
     Config keys: ``token_url`` (required), ``client_id``, ``client_secret``,
@@ -158,10 +236,13 @@ async def _oauth2_token(auth: dict, context: dict) -> str:
     client_secret = str(_resolve(auth.get("client_secret", ""), context))
     scope = str(_resolve(auth.get("scope", ""), context)).strip()
 
+    # inside a security run nothing is taken from outside the fence: the
+    # token host is checked and dialled, never answered from the cache
+    fenced = security is not None or security_scope.is_active()
     key = (token_url, client_id, scope)
     now = time.monotonic()
     cached = _OAUTH_TOKENS.get(key)
-    if cached and cached[1] - _OAUTH_REFRESH_MARGIN_S > now:
+    if not fenced and cached and cached[1] - _OAUTH_REFRESH_MARGIN_S > now:
         return cached[0]
 
     data = {"grant_type": "client_credentials"}
@@ -175,7 +256,12 @@ async def _oauth2_token(auth: dict, context: dict) -> str:
         basic_auth = (client_id, client_secret)
 
     try:
-        async with httpx.AsyncClient(timeout=_OAUTH_DEFAULT_TIMEOUT_S) as client:
+        if fenced:
+            await _guard_request(security, token_url, {"url": token_url})
+            client_cm = scoped_client(security, timeout=_OAUTH_DEFAULT_TIMEOUT_S)
+        else:
+            client_cm = httpx.AsyncClient(timeout=_OAUTH_DEFAULT_TIMEOUT_S)
+        async with client_cm as client:
             resp = await client.post(token_url, data=data, auth=basic_auth)
     except httpx.HTTPError as exc:
         raise ValueError(f"oauth2 token request failed: {type(exc).__name__}: {exc}") from exc
@@ -196,8 +282,13 @@ async def _oauth2_token(auth: dict, context: dict) -> str:
     return str(access)
 
 
-async def run_http(config: dict, context: dict) -> HttpResult:
-    """Perform the request described by ``config`` against ``context``."""
+async def run_http(config: dict, context: dict, scope: Scope | None = None) -> HttpResult:
+    """Perform the request described by ``config`` against ``context``.
+
+    ``scope`` is the verified scope of a security run (ADR-0021). With one,
+    or while a security run is active in this context, the request is checked
+    and sent through :func:`scoped_client`. A refusal comes back as the
+    result's ``error``; nothing is sent."""
     try:
         import httpx
     except ImportError:
@@ -219,7 +310,7 @@ async def run_http(config: dict, context: dict) -> HttpResult:
         auth_cfg = cfg.get("authentication") or {}
         if auth_cfg.get("type") == "oauth2_client_credentials":
             # async token exchange (cached) — cannot live in sync _build_auth
-            headers["Authorization"] = f"Bearer {await _oauth2_token(auth_cfg, context)}"
+            headers["Authorization"] = f"Bearer {await _oauth2_token(auth_cfg, context, scope)}"
             auth = None
         else:
             auth = _build_auth(auth_cfg, headers, params, context)
@@ -243,6 +334,8 @@ async def run_http(config: dict, context: dict) -> HttpResult:
                     data = _pairs(cfg.get("bodyParameters"), context)
             else:  # raw
                 content = str(raw)
+    except ScopeError as exc:
+        return HttpResult(False, None, error=str(exc))
     except (ValueError, json.JSONDecodeError) as exc:
         return HttpResult(False, None, error=f"request build failed: {exc}")
 
@@ -264,11 +357,21 @@ async def run_http(config: dict, context: dict) -> HttpResult:
         request_info["body"] = content
 
     try:
-        async with httpx.AsyncClient(
-            verify=verify,
-            follow_redirects=follow,
-            timeout=timeout,
-        ) as client:
+        if scope is not None or security_scope.is_active():
+            await _guard_request(
+                scope,
+                url,
+                {
+                    "url": url,
+                    "params": params,
+                    "headers": headers,
+                    "body": request_info.get("body"),
+                },
+            )
+            client_cm = scoped_client(scope, verify=verify, timeout=timeout)
+        else:
+            client_cm = httpx.AsyncClient(verify=verify, follow_redirects=follow, timeout=timeout)
+        async with client_cm as client:
             resp = await client.request(
                 method,
                 url,
@@ -279,6 +382,8 @@ async def run_http(config: dict, context: dict) -> HttpResult:
                 content=content,
                 auth=auth,
             )
+    except ScopeError as exc:
+        return HttpResult(False, None, request=request_info, error=str(exc))
     except httpx.TimeoutException:
         return HttpResult(
             False,

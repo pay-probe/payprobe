@@ -120,3 +120,72 @@ Written here so that nobody assumes the opposite.
   `certify_run` tool), which can also pass its own gate thresholds. It
   freezes a report and approves nothing: approving the sign-off needs a user
   with `admin` or `operator`, and no service or agent can do it.
+
+## The security test module (ADR-0021)
+
+An optional part of the platform (`PAYPROBE_SECURITY_MODULE`, default off)
+for attacking your own test systems. As of 2026-12-26 its safety layer is
+built and no attack technique is: a security run sends saved scenarios as
+they are, inside the fences below.
+
+What it enforces, in code:
+
+- An environment is attacked only when a human `admin` classified it as
+  `test`. Production and unclassified environments are refused. No setting
+  changes that.
+- A run needs an authorisation record that names exact hosts and ports, was
+  approved by a second person with the `security` role, is inside its window
+  (at most 30 days) and was not revoked. The person who starts the run is a
+  third identity or the creator, never the approver.
+- The run connects only to the addresses frozen on the record at approval.
+  Redirects are off. Hosts of payment providers are refused, sandboxes too.
+- A run stops before it sends a card number outside the test BIN ranges the
+  record names. Use test cards and test keys only.
+- Any signed-in person can stop every security run. Only the `security` role
+  resumes.
+- Every act is a row in an append-only audit chain.
+- No AI agent, MCP tool or service token can start a run, approve a record,
+  classify an environment or resume.
+
+Known limits of the module:
+
+- **A dev stack proves no identity.** With no authentication, a dev
+  `PAYPROBE_ENV` or the placeholder `AUTH_JWT_SECRET`, anyone can act as any
+  role. The module then accepts loopback targets only (127.0.0.0/8, ::1),
+  allows self-approval and marks audit rows `dev`. The compose files default
+  to `PAYPROBE_ENV: dev`.
+- **A service that holds `AUTH_JWT_SECRET` can mint a user-shaped token.**
+  Tokens are HS256 with one shared secret. The "a person, not a service"
+  rule separates honest services from people. It does not stop a compromised
+  service that forges a token with a `sub` and roles.
+- **The audit chain shows a changed, removed or inserted row. It does not
+  show that the newest rows were cut off**, or that the whole file was
+  replaced by an older copy. Keep the head hash that
+  `GET /security/audit/verify` returns somewhere else and compare it later.
+- **The orchestrator's operator can edit `SECURITY_DB` directly.** The SQL
+  triggers stop the application, not a person with the file. The chain
+  check then fails, which is the detection.
+- **The class of an environment and the stop latch are read from the audit
+  chain.** Restoring an older `SECURITY_DB` restores older classes and an
+  older latch.
+- **Fleet execution is refused.** Load workers and flow hosts refuse a
+  security scope, so a security run executes inside the orchestrator only.
+  `PAYPROBE_SCOPE_KEY` is read and has no use yet.
+- **Two orchestrator replicas share the record store, not a running run.**
+  Stop-all on one replica refuses new starts everywhere, because the latch
+  is in the shared store. A run executing in the other replica is stopped
+  by a cancel sent over the Redis run-control channel. Without Redis that
+  run continues until its own limits or its record's window end it. This
+  was not tested with two replicas.
+- **Only a security run keeps no frame bytes.** In an ordinary run the TCP
+  wire journal, the wire log (`worker.adapters.tcp.wire`, DEBUG, or INFO with
+  `PAYPROBE_TCP_WIRE_LOG=1`) and a step's `raw_log` hold the frame as hex,
+  which is the card number and the PIN block in another encoding. Use test
+  cards and test keys in every run.
+- **The target's own logs are not ours.** A card number sent in a URL is in
+  the access log of the system under test.
+- **The Playground history keeps the last raw request in memory** until the
+  entry is evicted; what is stored and shown is redacted.
+- **Free text is scanned for card numbers only.** A name or a reason typed
+  into a record is kept forever. Do not type secrets into them.
+

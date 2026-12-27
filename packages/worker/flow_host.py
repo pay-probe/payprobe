@@ -26,6 +26,8 @@ import time
 import uuid
 from typing import Any
 
+from payprobe_common.security_scope import ENV_KEY, ScopeError
+
 from .engine.load import RedisLoadBus
 from .engine.load.bus import INSTANCE_TTL_S  # noqa: F401  (re-export for callers)
 
@@ -39,6 +41,13 @@ def _build_responder(placement: dict[str, Any]):
     """Construct the right listener for a placement (mirrors the orchestrator's
     in-process ``_build_flow_responder`` / relay-proxy split — the decision was
     already made by the coordinator, we only instantiate)."""
+    if ENV_KEY in placement or ENV_KEY in (placement.get("config") or {}):
+        # ADR-0021: a flow host receives no environment, so a scope cannot be
+        # carried to the listener it builds. No path places a flow inside a
+        # security run in this version; one that tried is refused here.
+        raise ScopeError(
+            "not_allowed", "a flow cannot be placed on a flow host inside a security run"
+        )
     kind = str(placement.get("kind") or "responder")
     config = placement.get("config") or {}
     flow = placement.get("flow") or {}

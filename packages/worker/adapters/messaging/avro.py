@@ -39,6 +39,8 @@ from collections import OrderedDict
 from typing import Any
 from urllib.parse import quote, urlsplit
 
+from payprobe_common.security_scope import guard_unscoped
+
 MAGIC = 0
 HEADER_LEN = 5
 #: parsed schemas kept per registry client (by id and by subject).
@@ -171,6 +173,7 @@ class SchemaRegistry:
         if self._client is None:
             import httpx
 
+            guard_unscoped(self.url, what="a Schema Registry client")
             self._client = httpx.AsyncClient(
                 base_url=self.url,
                 headers=self._headers,

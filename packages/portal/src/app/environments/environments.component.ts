@@ -16,6 +16,9 @@ import {
   EnvironmentsService,
 } from "./environments.service";
 import { ConnectionsService } from "../connections/connections.service";
+import { EnvironmentClassComponent } from "../security/environment-class.component";
+import { classMeta } from "../security/security.model";
+import { ModulesService } from "../shared/modules.service";
 import { toAdapterConfig } from "../connections/connection.models";
 import {
   ADAPTER_KINDS,
@@ -93,6 +96,7 @@ const NEW_TEMPLATE: EnvironmentConfig = {
     BadgeComponent,
     IconComponent,
     CodeEditorComponent,
+    EnvironmentClassComponent,
   ],
   templateUrl: "./environments.component.html",
   styleUrl: "./environments.component.scss",
@@ -102,6 +106,10 @@ export class EnvironmentsComponent implements OnInit {
   readonly envs = inject(EnvironmentsService);
   readonly connections = inject(ConnectionsService);
   private readonly ui = inject(UiService);
+  private readonly modules = inject(ModulesService);
+
+  /** The security module is on: environments carry a class (ADR-0021). */
+  readonly securityOn = computed(() => this.modules.enabled("security"));
 
   readonly draft = signal<EnvDraft | null>(null);
   readonly tab = signal<EditorTab>("form");
@@ -305,6 +313,37 @@ export class EnvironmentsComponent implements OnInit {
   isActive(e: EnvironmentSummary): boolean {
     const d = this.draft();
     return !!d && !d.isNew && d.original === e.name;
+  }
+
+  /** The security class of a list row, as a badge. */
+  classBadge(e: EnvironmentSummary): {
+    label: string;
+    tone: "success" | "danger" | "neutral";
+    hint: string;
+  } {
+    if (e.source === "bundled")
+      return {
+        label: "Unclassified",
+        tone: "neutral",
+        hint: "A bundled environment has no security class and is never attacked. Clone it to an editable one to classify it.",
+      };
+    const meta = classMeta(e.classification);
+    return {
+      label: meta.label,
+      tone:
+        e.classification === "test"
+          ? "success"
+          : e.classification === "production"
+            ? "danger"
+            : "neutral",
+      hint: meta.hint,
+    };
+  }
+
+  /** The class of the environment being edited, from the list. */
+  classOf(name: string): EnvironmentSummary["classification"] {
+    return this.envs.environments().find((e) => e.name === name)
+      ?.classification;
   }
 
   sourceTone(source: EnvironmentSummary["source"]): "neutral" | "brand" {

@@ -11,6 +11,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from payprobe_common.security_scope import guard_unscoped
+
 from .base import Engine, FetchResult, ReadOnlyViolation, jsonable
 
 
@@ -36,6 +38,7 @@ class PostgresEngine(Engine):
     async def connect(self) -> None:
         import asyncpg  # already a worker dependency; lazy so the module imports anywhere
 
+        guard_unscoped(self.config.get("host", "localhost"), what="a database connection")
         self._pool = await asyncpg.create_pool(
             min_size=1,
             max_size=max(1, self.pool_size),

@@ -15,7 +15,7 @@ import { UiService } from "../shared/ui.service";
 import { PageHeaderComponent } from "../shared/ui/page-header.component";
 
 /** Roles offered in the editor (free-typed roles are still allowed via the API). */
-const KNOWN_ROLES = ["admin", "operator", "viewer"];
+const KNOWN_ROLES = ["admin", "operator", "viewer", "security"];
 
 interface UserDraft {
   username: string;

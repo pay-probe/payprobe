@@ -54,6 +54,8 @@ from __future__ import annotations
 import logging
 import time
 
+from payprobe_common.security_scope import guard_unscoped
+
 from ..base.base_adapter import BaseAdapter, StepResult
 from .descriptors import ProtoRegistry, compile_proto_sources, load_descriptor_set
 
@@ -79,6 +81,7 @@ class GrpcAdapter(BaseAdapter):
         import grpc  # lazy: grpcio is an optional dependency
 
         self._grpc = grpc
+        guard_unscoped(self.target, what="a gRPC channel")
         tls = cfg.get("tls", {})
         if tls.get("enabled"):
             root = None

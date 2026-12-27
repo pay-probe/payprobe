@@ -26,8 +26,8 @@ def test_redact_masks_sensitive_des_only():
     )
     assert out["2"] == "411111******1111"
     assert out["4"] == "000000010000"  # amount untouched
-    assert out["35"] == "*********"  # track2 fully masked
-    assert out["52"] == "******"  # PIN block fully masked
+    assert out["35"] == "[removed:track]"  # track 2 is never kept
+    assert out["52"] == "[removed:pin_block]"  # nor the PIN block
     assert out["39"] == "00"
 
 
@@ -175,7 +175,7 @@ def test_redact_masks_extended_pan_track3_and_emv_card_tags():
         ("9F36", "0001"),
     )
     out = redact_values({"34": "X" * 20, "36": "9" * 30, "55": de55})
-    assert out["34"] == "*" * 20 and out["36"] == "*" * 30
+    assert out["34"] == "*" * 20 and out["36"] == "[removed:track]"
     from payprobe_common.iso8583.tlv import tag_map
 
     tags = tag_map(out["55"])
@@ -425,6 +425,25 @@ def test_baseline_echoes_ignores_and_pins_recorded_values():
     # the host's own values are pinned, volatile ones are not compared
     assert got["fields.39"] == "00" and got["fields.44"] == "R"
     assert "fields.37" not in got and "fields.38" not in got and "fields.54" not in got
+
+
+def test_a_removed_field_never_becomes_a_baseline_assertion():
+    """ADR-0021: track data and the PIN block are stored as a marker. Like a
+    starred value, the marker is not the recorded value: no ``eq`` on it."""
+    from worker.adapters.tcp.replay import baseline_assertions
+
+    req = redact_values({"2": PAN, "11": "000123"})
+    resp = {
+        "mti": "0210",
+        "values": redact_values(
+            {"11": "000123", "14": "3012", "35": PAN + "=30121010000", "39": "00", "52": "ABCDEF"}
+        ),
+    }
+    assert resp["values"]["35"] == "[removed:track]"
+    got = {a["field"]: a["expected"] for a in baseline_assertions(req, resp)}
+    assert got["de_list"] == [11, 14, 35, 39, 52]  # their presence is still checked
+    assert got["fields.39"] == "00"
+    assert not {"fields.14", "fields.35", "fields.52"} & set(got)
 
 
 def test_ignore_fields_replace_the_default_set():

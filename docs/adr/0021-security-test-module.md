@@ -1,6 +1,6 @@
 # ADR-0021: A security test module: attack your own test targets, with a record that allows it
 
-**Status:** Accepted (2026-12-26). The owner took every recommendation: Q1 option 1, Q2 option 1, Q3 option 1, S1 (c), S2 (b), S3 (b), S4 (b), S5 (b), S6 (b), S7 (b), S8 (a), and the proposed numbers (50 requests per second, 20,000 requests, 1,800 seconds, a record valid 30 days, a risk acceptance valid 90 days, sign-off approval by a human `admin` or `operator`). Phase 0 (the five platform fixes) was built the same day and is not merged yet. Nothing of the module itself is built. No attack is built before phase 1 is finished and tested. Revised on 2026-12-26 before acceptance, after the owner's clarification: the module is an optional part of the testing platform with its own Security menu group (Decision 22).
+**Status:** Accepted (2026-12-26). The owner took every recommendation: Q1 option 1, Q2 option 1, Q3 option 1, S1 (c), S2 (b), S3 (b), S4 (b), S5 (b), S6 (b), S7 (b), S8 (a), and the proposed numbers (50 requests per second, 20,000 requests, 1,800 seconds, a record valid 30 days, a risk acceptance valid 90 days, sign-off approval by a human `admin` or `operator`). Phase 0 (the five platform fixes) was built the same day and merged as PR #28. Phase 1 (safety) was built the same day on `feat/adr-0021-phase-1`, behind `PAYPROBE_SECURITY_MODULE` (default off), not merged yet; three points of it differ from the decision and wait for the owner's confirmation (action items 5 and 7, which stay unticked, and the roles under item 4). No attack is built: phase 2 starts only after phase 1 is accepted. Revised on 2026-12-26 before acceptance, after the owner's clarification: the module is an optional part of the testing platform with its own Security menu group (Decision 22).
 **Date:** 2026-12-26
 **Deciders:** David (platform owner)
 
@@ -725,27 +725,153 @@ prefers.
 
 ### Phase 1: safety
 
+Built 2026-12-26 on `feat/adr-0021-phase-1`, behind `PAYPROBE_SECURITY_MODULE`
+(default `0`). No attack exists yet: a security run of this phase sends saved
+scenarios as they are, inside the fences.
+
 1. [x] `payprobe_common/auth_roles.py`: `require_roles`, `caller_sub`;
    agent-hub imports them. Test: the agent-hub suite is unchanged.
    *Landed with phase 0 item 4 (2026-12-26): agent-hub 272 passed, as before.*
-2. [ ] `payprobe_common/security_scope.py`: scope model, sign, verify,
+2. [x] `payprobe_common/security_scope.py`: scope model, sign, verify,
    `guard_connect`, provider deny list, loopback rule.
-3. [ ] `payprobe_common/redact.py` (lands in phase 0 item 2; phase 1 adds the
+   *Found while implementing:*
+   - *The scope travels inside the run's environment as `_security_scope`.
+     `AdapterRegistry` verifies it once and binds it to every adapter it
+     builds. An environment that already carries the key is refused by every
+     ordinary entry point.*
+   - *Fail-closed needs two signals. A security run also sets a marker for
+     the whole task tree (`security_scope.active`). A socket opened inside a
+     security run by code that holds no scope is refused (`guard_unscoped`),
+     so a forgotten hand-over cannot connect.*
+   - *Stricter than Decision 3: the addresses of every target are resolved
+     once, at approval, and frozen on the record. The guard connects only to
+     a frozen address. A name that resolves elsewhere later stops the run
+     with `dns_changed`. To follow a host that moved, revoke the record and
+     approve a new one.*
+   - *A scope names its run. The engine refuses a scope signed for another
+     run id.*
+   - *HTTP inside a security run: the guard sits in the connection layer
+     (the httpcore network backend), redirects are off and proxy settings of
+     the process environment are not read (`trust_env=False`).*
+3. [x] `payprobe_common/redact.py` (lands in phase 0 item 2; phase 1 adds the
    never-store classes and the outbound card-range check).
-4. [ ] `orchestrator/api/security/`: `store.py` (three tables), `routes.py`
+   *Found while implementing:*
+   - *PIN, PIN block, CVV, track data, payment keys and HSM command data are
+     no longer starred. The stored value is `[removed:<kind>]` (`pin`,
+     `pin_block`, `cvv`, `track`, `key`, `hsm_data`), which has no length.
+     Expiry, the extended PAN, DE 53, secret-named keys and credential
+     headers keep the star mask. This is the one redactor, so it changed for
+     every installation, with the module on or off: 19 assertions of
+     existing tests that expected stars were changed to the marker
+     (`worker/tests/test_redact.py`, `test_capture.py`,
+     `test_trace_redaction.py`, `orchestrator/tests/test_playground.py`).*
+   - *A removed value never becomes a baseline assertion (ADR-0018), and the
+     Playground "saved as a scenario" warning names marker values too.*
+   - *Found by the wider leak test: text that holds a payload cannot be
+     redacted by field. Inside a security run the worker therefore keeps no
+     frame bytes (the TCP wire journal, the wire log and `raw_log` hold sizes,
+     message types and the response code, no hex), drops the trace's request
+     and response lines (JSON text cut at 400 characters) and redacts the
+     expected and actual value of an assertion by its field path
+     (`redact.redact_at`). The HTTP client's logger prints the whole URL of
+     every request: a filter masks card numbers in it
+     (`redact.mask_cards_in_logger("httpx")`), for every run.*
+   - *Not changed for ordinary runs: their wire journal, wire log and
+     `raw_log` still hold the frame as hex, as the TCP adapter documents.*
+   - *`check_cards` runs on the request a step asked for and again on the
+     message as built. A card number outside the record's ranges stops the
+     run with `card_out_of_range`. The error names the place, never the
+     number. A record with no range stops at the first card number.*
+4. [x] `orchestrator/api/security/`: `store.py` (three tables), `routes.py`
    (records, approve, revoke, runs, stop-all, resume, audit, audit verify),
    `resolve.py` (endpoint resolution over connections, `http` nodes, webhook
    urls, relay upstreams).
+   *Found while implementing:*
+   - *Tables: `security_records`, `security_runs`, `security_audit`. SQL
+     triggers refuse an update or a delete of an audit row, a change of an
+     approved record and the delete of a record.*
+   - *The stop latch and the class of an environment have no table. Each is
+     the last audit row of its kind, so neither can change without its row.*
+   - *`resolve.py` covers connections and inline `url` values of `http`
+     nodes only. A webhook step and a relay are not allowed step kinds in a
+     security run (S2), so they are refused at start and never resolved.*
+   - *The approved record also holds `environment_uid` and `untrusted`,
+     inside the hashed content.*
+   - *`add_run` checks the latch, the record and the class again inside the
+     transaction that writes the run, so a revoke or a class change during a
+     start wins.*
+   - *`POST /runs/{id}/cancel` (the ordinary route) may stop a security run
+     from any credential, because stopping is the safe direction. It writes
+     a `run_stopped` audit row with the caller. A stop with no caller is
+     audited as `system`.*
+   - *Roles as built. Create a record, start a run: `admin` or `operator`.
+     Approve, resume: `security`. Revoke a record, stop one run: `admin`,
+     `operator` or `security`. Stop all: any signed-in person. Set a class:
+     `admin`.
+     Every one needs a person: a service token, an on-behalf-of token, the
+     static bearer and a token without `sub` get 403. Revoke and stop-one
+     were not in Decision 6: they were given to all three roles because
+     they only take permission away.*
+   - *Free text of a record (name, owner) and the reason of a class change
+     pass `redact_text` before they are kept, since those rows are never
+     deleted. The error text and the summary of a security run are redacted
+     as well.*
 5. [ ] `classification` on environments, with the role check and audit row
    in scenario-service, and the field on the Environments page.
-6. [ ] Guard calls at every socket-opening site, and the source-walking
+   **Built differently on 2026-12-26. The item stays open until the owner
+   confirms the change or asks for the text as written.**
+   *Found while implementing, and different from Decision 4 and S3:*
+   - *The class is set with `PUT /security/environments/{name}/classification`
+     on the orchestrator, not on scenario-service. The role check (`admin`,
+     a person) and the audit row are there too. Reason: the audit chain
+     lives in `SECURITY_DB`. A class stored in the registry and a row stored
+     in the orchestrator would be two writes in two services, and one could
+     happen without the other. Derived from the row, the class cannot change
+     without it.*
+   - *scenario-service gained no role check. It gained an identity: every
+     registry environment has a store-managed `registry_uid`. A caller
+     cannot set it, and `registry_uid` and `classification` are dropped from
+     any document that is saved or seeded. The class is bound to the uid, so
+     an environment that was deleted and made again under the same name is
+     unclassified.*
+   - *A bundled file and an inline environment have no uid and cannot be
+     classified.*
+   - *With the module on, `GET /environments` of the orchestrator adds
+     `classification` to registry environments. The Environments page shows
+     it in the list and has a "Security class" block for an admin.*
+6. [x] Guard calls at every socket-opening site, and the source-walking
    test.
+   *`worker/tests/test_security_guard_coverage.py` walks the worker and
+   `payprobe_common` sources: a dial without a guard, an unknown listener or
+   a stale exemption fails it. A scoped registry builds only the `tcp` and
+   `http` adapters; the other adapter families refuse inside a security
+   run.*
 7. [ ] Scope carried on the run to in-process execution, load workers and
    flow hosts.
-8. [ ] `scope_required` in the worker, plus the 400 on each entry point:
+   **Built as a refusal on 2026-12-26, not as written. The item stays open
+   until the owner confirms that or asks for the fleet now.**
+   *Changed while implementing: in-process only. A load worker refuses a
+   shard that carries a scope and a flow host refuses a placement that
+   carries one. No check of phase 2 or 3 needs the fleet, and a refusal is
+   the safe state until phase 4 (volume) carries the scope there. Until
+   then `PAYPROBE_SCOPE_KEY` has no use: the orchestrator signs and verifies
+   with a key it makes at start. The setting is read, and it is not in the
+   compose files or `.env.example` yet.*
+8. [x] `scope_required` in the worker, plus the 400 on each entry point:
    runs, load runs, playground, saved simulators, networks, schedules,
    workflow `run` nodes.
-9. [ ] Test: a fresh start has no record, no test card range, no finding
+   *Found while implementing:*
+   - *An attack option is a named key of a step's configuration. The list is
+     `security_scope.ATTACK_OPTIONS`, today one entry:
+     `tamper_after_mac` (technique `mac_tamper`). Without a scope the step
+     fails with `scope_required`. With one it fails with `not_implemented`
+     until phase 2 builds it.*
+   - *The 400 is on: runs, load runs, schedules with inline content, the
+     execute-node route, saved simulators, flow launch, flow debug runs,
+     networks and the Playground. A workflow `run` node starts through
+     `POST /runs` or the load route with content named by id, so the same
+     400 answers it. No agent-hub test was added for that.*
+9. [x] Test: a fresh start has no record, no test card range, no finding
    and no classified environment, with the example seed directories mounted.
    Then the refusal tests: no record, expired record, revoked record, wrong
    host, wrong port, DNS change after approval, redirect, production,
@@ -755,19 +881,47 @@ prefers.
    the placeholder secret, card
    number outside the ranges, disallowed step kind, limits exceeded,
    start after stop-all.
-10. [ ] Test: no tool that starts, approves or accepts exists in
+   *In `orchestrator/tests/test_security_api.py`, `test_security_store.py`,
+   `worker/tests/test_security_scope.py`, `test_security_run_worker.py` and
+   `scenario-service/tests/test_environment_identity.py`. One test sends a
+   card number, a PIN block, a CVV, track data, a PIN and a key, then reads
+   the log at DEBUG, the run record, the stream, `GET /runs/{id}` and the
+   module's three tables, and finds none of them, as typed or as hex. Three
+   more were added after a review: with the setting off an ordinary run and
+   its cancel never open the security store; an environment name that looks
+   like card data is refused; `auth-service/tests/test_auth.py` proves a
+   user can hold the `security` role and that the token's `sub` is the user
+   name, which the two-person rule compares.*
+10. [x] Test: no tool that starts, approves or accepts exists in
     `agent_toolkit.REGISTRY` or the MCP registry.
-11. [ ] `GET /modules` in the orchestrator. Portal: `module` on `NavItem`
+    *`mcp-server/tests/test_no_security_tools.py`. It checks names and the
+    routes the tool layers call. The older tool `stop_all_load_workers`
+    stays: it is not about security runs.*
+11. [x] `GET /modules` in the orchestrator. Portal: `module` on `NavItem`
     (`core/nav.model.ts`), the filter in `layout/sidenav.component.ts`, the
     matcher and guard in `app.routes.ts`, the folder `security/` with the
     Overview, Authorisations and Audit tabs and their in-app guide (S7).
     Test: with the setting off, `GET /modules` says false and `/security/*`
     answers 404. Host `npm run build` and a click-through.
-12. [ ] Docs in the same PR: `CLAUDE.md` (a new invariant), ATLAS section 7,
+    *Built on the host: `npm run format:check` clean, `npm run build`
+    passes, no warning from the new files. Clicked through with a headless
+    Chrome against scenario-service and the orchestrator started from
+    source in dev mode: classify an environment, create and approve a
+    record for 127.0.0.1, see a record for another host refused, stop all,
+    resume, verify the chain. Not exercised in a browser: two real users
+    with real roles (the two-person rule is covered by the API tests), and
+    the path through nginx (`/api/orch/` forwards every orchestrator route,
+    read in the four nginx files, not run). The Playwright suite under
+    `portal/e2e` was not run: its package is not installed here. The
+    page has no "start a run" control: the Runs tab is phase 2, and a run of
+    this phase starts with `POST /security/runs`.*
+12. [x] Docs in the same PR: `CLAUDE.md` (a new invariant), ATLAS section 7,
     `SECURITY.md`, the configuration reference, `deploy/.env.example` and
     `infra/docker/.env.example` (there is none at the repository root), the
     four compose files (`SECURITY_DB`), the `payprobe-config-and-flags`
     skill.
+    *`orchestrator/tests/test_compose_persistence.py` now requires
+    `SECURITY_DB` on the data volume in every compose file.*
 
 ### Phase 2: first useful release
 

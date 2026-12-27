@@ -49,6 +49,8 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 
+from payprobe_common.security_scope import ScopeError, guard_unscoped
+
 DEFAULT_TIMEOUT_MS = 5_000
 MAX_TIMEOUT_MS = 60_000
 CPU_SECONDS = 15
@@ -240,6 +242,12 @@ async def run_code(
     ``inputs`` is the node's resolved input map (``${...}`` references already
     resolved), exposed to the snippet as ``inputs`` for clean chaining.
     """
+    try:
+        # a subprocess has no host or port to check: refused inside a
+        # security run (ADR-0021)
+        guard_unscoped(what="a code node")
+    except ScopeError as exc:
+        return CodeResult(False, {}, str(exc))
     try:
         timeout = min(max(int(timeout_ms or DEFAULT_TIMEOUT_MS), 1), MAX_TIMEOUT_MS) / 1000
     except (TypeError, ValueError):

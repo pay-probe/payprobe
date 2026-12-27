@@ -6,7 +6,10 @@ One case per class of data. Every card number here is a public test number.
 import json
 
 from payprobe_common.redact import (
+    is_masked,
+    is_removed,
     mask_pan,
+    redact_hsm_payload,
     redact_payload,
     redact_text,
     redact_trace,
@@ -22,6 +25,11 @@ PIN_BLOCK = "1A2B3C4D5E6F7081"
 
 def _stars(value) -> bool:
     return bool(value) and set(str(value)) == {"*"}
+
+
+def _gone(value, kind: str) -> bool:
+    """Removed, not masked: the marker names the kind and has no length."""
+    return value == f"[removed:{kind}]"
 
 
 # -- card number ---------------------------------------------------------------
@@ -55,7 +63,7 @@ def test_pan_inside_a_json_text_body():
     body = json.dumps({"card": {"number": PAN, "cvc": "123"}, "amount": 10})
     out = json.loads(redact_payload({"body": body})["body"])
     assert out["card"]["number"] == PAN_MASKED
-    assert _stars(out["card"]["cvc"])
+    assert _gone(out["card"]["cvc"], "cvv")
     assert out["amount"] == 10
 
 
@@ -84,9 +92,13 @@ def test_iso_fields_are_redacted_by_field_number_not_by_value():
     assert out == {"2": PAN_MASKED, "37": rrn, "4": "000000000500", "11": "000001"}
 
 
-def test_expiry_tracks_pin_block_are_masked_whole_in_a_de_map():
-    out = redact_values({"14": "3012", "35": TRACK2, "45": "B" + PAN, "52": PIN_BLOCK, "53": "01"})
-    assert all(_stars(v) for v in out.values())
+def test_expiry_is_masked_and_tracks_and_the_pin_block_are_removed_in_a_de_map():
+    out = redact_values(
+        {"14": "3012", "35": TRACK2, "36": "9" * 30, "45": "B" + PAN, "52": PIN_BLOCK, "53": "01"}
+    )
+    assert _stars(out["14"]) and _stars(out["53"])
+    assert out["35"] == out["36"] == out["45"] == "[removed:track]"
+    assert out["52"] == "[removed:pin_block]"
 
 
 def test_the_raw_decode_shape_is_redacted_too():
@@ -95,28 +107,82 @@ def test_the_raw_decode_shape_is_redacted_too():
         {"mti": "0200", "fields": {"2": {"value": PAN}, "52": {"value": PIN_BLOCK}}}
     )
     assert out["fields"]["2"]["value"] == PAN_MASKED
-    assert _stars(out["fields"]["52"]["value"])
+    assert _gone(out["fields"]["52"]["value"], "pin_block")
 
 
 # -- PIN, PIN block, CVV, track data --------------------------------------------
 
 
-def test_pin_cvv_track_keys_are_masked_whole():
+def test_pin_cvv_and_track_keys_are_removed_and_the_marker_has_no_length():
     out = redact_payload(
         {
             "pin": "1234",
             "pin_block": PIN_BLOCK,
             "pinBlock": PIN_BLOCK,
+            "pvv": "4321",
             "cvv": "123",
             "cvv2": "123",
-            "cvc": "123",
+            "cvc": "1234",
             "securityCode": "123",
             "track2": TRACK2,
             "track1": "B" + PAN + "^DOE/J^3012",
             "expiry": "3012",
         }
     )
-    assert all(_stars(v) for v in out.values()), out
+    assert out == {
+        "pin": "[removed:pin]",
+        "pin_block": "[removed:pin_block]",
+        "pinBlock": "[removed:pin_block]",
+        "pvv": "[removed:pin]",
+        "cvv": "[removed:cvv]",
+        "cvv2": "[removed:cvv]",
+        "cvc": "[removed:cvv]",
+        "securityCode": "[removed:cvv]",
+        "track2": "[removed:track]",
+        "track1": "[removed:track]",
+        "expiry": "****",
+    }
+
+
+def test_an_empty_or_absent_never_store_field_stays_as_it_is():
+    assert redact_payload({"pin": "", "cvv": None, "de": {"52": ""}}) == {
+        "pin": "",
+        "cvv": None,
+        "de": {"52": ""},
+    }
+
+
+def test_track_data_in_free_text_keeps_the_masked_card_number_only():
+    out = redact_payload({"note": f"swiped {TRACK2} at pos 4", "raw1": f"B{PAN}^DOE/J^30121010000"})
+    assert out["note"] == f"swiped {PAN_MASKED}=[removed:track] at pos 4"
+    assert out["raw1"] == f"B{PAN_MASKED}^[removed:track]"
+    assert "DOE" not in json.dumps(out)
+
+
+def test_redacting_twice_changes_nothing():
+    """Stores redact again what a builder already redacted (ADR-0018)."""
+    payload = {
+        "de": {"2": PAN, "14": "3012", "35": TRACK2, "52": PIN_BLOCK, "55": "5A08" + PAN},
+        "fields": {"2": {"value": PAN, "raw": PAN}, "52": {"value": PIN_BLOCK, "raw": "x"}},
+        "card": {"number": PAN, "cvc": "123", "pin": "1234"},
+        "zpk": "0123456789ABCDEF",
+        "body": f"card[number]={PAN}&card[cvc]=123&amount=5",
+        "text": json.dumps({"cvv": "123", "track2": TRACK2}),
+        "note": f"swiped {TRACK2}",
+        "frame": {"header": "H", "command": "CA", "data": "U" + PIN_BLOCK},
+        "emv": {"5A": PAN, "57": TRACK2.replace("=", "D"), "9F26": "AABB"},
+    }
+    once = redact_payload(payload)
+    assert redact_payload(once) == once
+    assert redact_hsm_payload(redact_hsm_payload({"key": "0123"})) == {"key": "[removed:key]"}
+    assert PAN not in json.dumps(once) and PIN_BLOCK not in json.dumps(once)
+
+
+def test_is_masked_knows_stars_and_the_marker():
+    assert is_masked("411111******1111") and is_masked("****")
+    assert is_masked("[removed:pin_block]") and is_masked("x=[removed:track]")
+    assert is_removed("[removed:cvv]") and not is_removed("x=[removed:track]")
+    assert not is_masked("000000000500") and not is_masked(None) and not is_masked(5)
 
 
 # -- keys, passwords, credentials -----------------------------------------------
@@ -144,13 +210,14 @@ def test_secret_named_keys_and_credential_headers_are_masked():
         ("headers", "x-api-key"),
         ("api_key",),
         ("password",),
-        ("zmk",),
         ("mac", "key"),
     ):
         value = out
         for part in path:
             value = value[part]
         assert _stars(value), path
+    # a payment key by its name is removed: its length says which key it is
+    assert out["zmk"] == "[removed:key]"
 
 
 # -- shape and safety ------------------------------------------------------------
@@ -217,12 +284,17 @@ def test_trace_record_redacts_request_and_calls_and_keeps_the_rest():
 def test_a_dict_named_fields_that_is_not_a_de_map_is_redacted_by_key_and_value():
     # "fields" / "values" / "de" are ordinary words in a JSON body too
     out = redact_payload({"body": {"fields": {"card_number": PAN, "cvv": "123", "note": PAN}}})
-    assert out["body"]["fields"] == {"card_number": PAN_MASKED, "cvv": "***", "note": PAN_MASKED}
+    assert out["body"]["fields"] == {
+        "card_number": PAN_MASKED,
+        "cvv": "[removed:cvv]",
+        "note": PAN_MASKED,
+    }
 
 
 def test_a_de_map_with_a_stray_named_key_still_redacts_both():
     out = redact_payload({"de": {"2": PAN, "52": PIN_BLOCK, "cvv": "123", "11": "000001"}})
-    assert out["de"]["2"] == PAN_MASKED and _stars(out["de"]["52"]) and _stars(out["de"]["cvv"])
+    assert out["de"]["2"] == PAN_MASKED
+    assert _gone(out["de"]["52"], "pin_block") and _gone(out["de"]["cvv"], "cvv")
     assert out["de"]["11"] == "000001"
 
 
@@ -237,7 +309,7 @@ def test_an_hsm_command_keeps_its_header_and_command_only():
     }
     out = redact_payload(frame)
     assert out["header"] == "HDR1" and out["command"] == "CA"
-    assert _stars(out["data"]) and _stars(out["raw"])
+    assert _gone(out["data"], "hsm_data") and _gone(out["raw"], "hsm_data")
     assert PIN_BLOCK not in json.dumps(out)
 
 
@@ -284,7 +356,7 @@ def test_an_hsm_response_hides_the_key_it_returned():
     out = redact_payload(resp)
     assert key not in json.dumps(out) and PIN_BLOCK not in json.dumps(out)
     assert out["kcv"] == "123456" and out["error_code"] == "00" and out["ok"] is True
-    assert _stars(out["key"]) and _stars(out["cvv"])
+    assert _gone(out["key"], "key") and _gone(out["cvv"], "cvv")
 
 
 def test_an_hsm_call_in_a_trace_is_redacted_on_both_sides():
@@ -318,7 +390,7 @@ def test_an_hsm_call_in_a_trace_is_redacted_on_both_sides():
 def test_a_card_number_under_card_number_is_masked_even_when_it_fails_luhn():
     out = redact_payload({"card": {"number": "4000000000000001", "exp_month": 12, "cvc": "123"}})
     assert out["card"]["number"] == "400000******0001"
-    assert _stars(out["card"]["exp_month"]) and _stars(out["card"]["cvc"])
+    assert _stars(out["card"]["exp_month"]) and _gone(out["card"]["cvc"], "cvv")
 
 
 # -- second review pass (2026-12-26) -------------------------------------------------
@@ -376,5 +448,47 @@ def test_a_message_key_outside_an_hsm_call_is_kept():
 
 def test_the_first_query_parameter_of_a_url_is_redacted_by_name():
     out = redact_payload({"url": f"https://shop.test/pay?cvv=123&card_number={PAN2}&amount=5"})
-    assert out["url"] == "https://shop.test/pay?cvv=***&card_number=555555******4444&amount=5"
+    assert out["url"] == (
+        "https://shop.test/pay?cvv=[removed:cvv]&card_number=555555******4444&amount=5"
+    )
     assert redact_payload("/v1/charge?api_key=sk_test_abc") == "/v1/charge?api_key=***********"
+
+
+# -- a value that sits next to the name of its field (ADR-0021 phase 1) --------
+
+
+def test_a_value_is_redacted_by_the_path_it_was_read_from():
+    from payprobe_common.redact import redact_at
+
+    assert redact_at("fields.52", "F0E1D2C3B4A59687") == "[removed:pin_block]"
+    assert redact_at("response.card.cvv", "987") == "[removed:cvv]"
+    assert redact_at("fields.2", "4000001234567899") == "400000******7899"
+    assert redact_at("response_code", "00") == "00"
+    assert redact_at("", {"cvv": "987"}) == {"cvv": "[removed:cvv]"}
+    assert redact_at(None, "4000001234567899") == "400000******7899"
+
+
+def test_the_log_filter_masks_a_card_number_and_is_installed_once():
+    import logging
+
+    from payprobe_common.redact import CardLogFilter, mask_cards_in_logger
+
+    logger = logging.getLogger("payprobe.test.card-filter")
+    mask_cards_in_logger("payprobe.test.card-filter")
+    mask_cards_in_logger("payprobe.test.card-filter")
+    assert sum(isinstance(f, CardLogFilter) for f in logger.filters) == 1
+    seen: list[str] = []
+
+    class Keep(logging.Handler):
+        def emit(self, record):
+            seen.append(record.getMessage())
+
+    handler = Keep()
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    try:
+        logger.info("HTTP Request: %s %s", "GET", "http://host/cards/4000001234567899?x=1")
+        logger.info("no card here: %d", 42)
+    finally:
+        logger.removeHandler(handler)
+    assert seen == ["HTTP Request: GET http://host/cards/400000******7899?x=1", "no card here: 42"]

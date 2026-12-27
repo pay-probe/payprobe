@@ -31,7 +31,13 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from payprobe_common.redact import mask_cards_in_logger
+
 from ..base.base_adapter import BaseAdapter, StepResult
+
+# The HTTP client logs every request line with its whole URL: mask a card
+# number in it (ADR-0021 Decision 12).
+mask_cards_in_logger("httpx")
 
 
 class HttpAdapter(BaseAdapter):
@@ -93,7 +99,7 @@ class HttpAdapter(BaseAdapter):
         # context lets the url/headers/body interpolate ${request.*} from payload
         context = {"request": payload, **(payload if isinstance(payload, dict) else {})}
         start = time.monotonic()
-        res = await run_http(cfg, context)
+        res = await run_http(cfg, context, self.security_scope)
         # An action may declare non-2xx statuses as expected outcomes
         # (``accept_statuses: [200, 402]``): a provider *decline* is a
         # legitimate result a scenario asserts on, not a transport failure
@@ -126,7 +132,7 @@ class HttpAdapter(BaseAdapter):
 
             path = self.config.get("health_path")
             url = self._url(str(path)) if path else self.base_url
-            res = await run_http({"method": "GET", "url": url}, {})
+            res = await run_http({"method": "GET", "url": url}, {}, self.security_scope)
             if self.config.get("health_any_status"):
                 return res.status_code is not None
             return res.ok

@@ -25,6 +25,9 @@ import logging
 import time
 from collections.abc import Iterable
 
+from payprobe_common import security_scope
+from payprobe_common.security_scope import STEP_KINDS
+
 from ..adapters.base.base_adapter import StepResult
 from ..adapters.registry import AdapterRegistry
 from .events import (
@@ -53,6 +56,17 @@ log = logging.getLogger(__name__)
 # scenario test_class -> phase bucket
 PHASE_2_CLASSES = {"component", "integration"}
 PHASE_3_CLASSES = {"e2e"}
+
+
+def _step_kinds(scenario: dict) -> set[str]:
+    """Every node kind a scenario can run, its sub-scenarios included."""
+    kinds = {str(s.get("kind", "action")) for s in scenario.get("steps", []) if isinstance(s, dict)}
+    for sub in (scenario.get("subflows") or {}).values():
+        if isinstance(sub, dict):
+            kinds |= {
+                str(s.get("kind", "action")) for s in sub.get("steps", []) if isinstance(s, dict)
+            }
+    return kinds
 
 
 class WorkerEngine:
@@ -122,9 +136,11 @@ class WorkerEngine:
         assertions: list,
     ) -> StepResult:
         async with self.connection_semaphore, self.ops_limiter:
-            adapter = await self.registry.get(target)
-            start = time.monotonic()
-            sr = await adapter.execute(action, payload)
+            # a security run: everything this step starts carries the marker
+            with security_scope.active(self.registry.security_scope):
+                adapter = await self.registry.get(target)
+                start = time.monotonic()
+                sr = await adapter.execute(action, payload)
             if not sr.duration_ms:
                 sr.duration_ms = int((time.monotonic() - start) * 1000)
             if assertions:
@@ -147,6 +163,45 @@ class WorkerEngine:
     ) -> dict:
         """Execute a batch of scenarios through the three-phase pipeline.
 
+        A security run (ADR-0021) is the same pipeline inside its scope: the
+        whole batch runs under the marker, a step kind outside the list stops
+        the run before anything connects, and the summary says how many
+        requests were sent and why the run stopped, if it did."""
+        scope = self.registry.security_scope
+        if scope is None:
+            return await self._run_scenario_batch(scenarios, run_id, debug_hook, fixtures)
+        every = [*scenarios, *((fixtures or {}).get("before") or [])]
+        every += (fixtures or {}).get("after") or []
+        bad = sorted({k for sc in every for k in _step_kinds(sc)} - STEP_KINDS)
+        if scope.tripped is None and scope.run_id != run_id:
+            # a scope is signed for one run: it does not carry over to another
+            scope.trip("not_allowed", "this scope was signed for another run. Nothing was sent")
+        if bad and scope.tripped is None:
+            scope.trip(
+                "not_allowed",
+                f"step kind {', '.join(bad)} cannot run inside a security run. " "Nothing was sent",
+            )
+        with security_scope.active(scope):
+            summary = await self._run_scenario_batch(scenarios, run_id, debug_hook, fixtures)
+        stopped = scope.tripped
+        summary["security"] = {
+            "record_id": scope.record_id,
+            "requests": scope.sent,
+            "stopped": {"reason": stopped[0], "message": stopped[1]} if stopped else None,
+        }
+        if stopped:
+            summary["status"] = FAILED
+        return summary
+
+    async def _run_scenario_batch(
+        self,
+        scenarios: list[dict],
+        run_id: str,
+        debug_hook=None,
+        fixtures: dict | None = None,
+    ) -> dict:
+        """The three-phase pipeline of :meth:`run_scenario_batch`.
+
         ``debug_hook`` (if given) is an async ``(node_id, context)`` callback the
         runner awaits before each node — the orchestrator uses it for
         breakpoints / step-through.
@@ -163,6 +218,7 @@ class WorkerEngine:
         """
         secrets = sorted({s for sc in scenarios for s in (sc.get("__secrets__") or [])})
         runner = ScenarioRunner(self.sink, run_id, debug_hook, secrets)
+        runner.security_scope = self.registry.security_scope
         await self.sink.publish(
             RunEvent(
                 RUN_STARTED,

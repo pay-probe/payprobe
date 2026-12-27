@@ -28,7 +28,7 @@ import time
 from collections import deque
 from typing import Any
 
-from payprobe_common.redact import redact_payload
+from payprobe_common.redact import is_removed, redact_payload
 from worker.adapters.tcp.capture import draft_description
 from worker.adapters.tcp.replay import DraftReport, build_step, normalize_ignore
 
@@ -43,13 +43,14 @@ def mask_payload(payload: Any) -> Any:
 
 
 def _masked_whole(node: Any, path: str = "") -> list[str]:
-    """Dotted paths of the values the redactor masked whole (only ``*``)."""
+    """Dotted paths of the values the redactor masked whole (only ``*``) or
+    removed (the ``[removed:<kind>]`` marker)."""
     if isinstance(node, dict):
         return [p for k, v in node.items()
                 for p in _masked_whole(v, f"{path}.{k}" if path else str(k))]
     if isinstance(node, list):
         return [p for i, v in enumerate(node) for p in _masked_whole(v, f"{path}[{i}]")]
-    if isinstance(node, str) and node and set(node) == {"*"}:
+    if isinstance(node, str) and node and (set(node) == {"*"} or is_removed(node)):
         return [path or "(value)"]
     return []
 
@@ -207,9 +208,9 @@ def build_playground_scenario(
         where = "; ".join(f"{sid}: {', '.join(paths)}" for sid, paths in masked.items())
         summary["warnings"] = [
             *summary["warnings"],
-            "History keeps keys, PIN blocks, CVV and HSM command data masked, so these "
-            f"values were saved as stars and the step sends them as they are ({where}). "
-            "Type the values again in the scenario.",
+            "History does not keep keys, PIN blocks, CVV and HSM command data, so these "
+            f"values were saved as stars or as a [removed:...] marker and the step sends "
+            f"them as they are ({where}). Type the values again in the scenario.",
         ]
     return {
         "name": name,
