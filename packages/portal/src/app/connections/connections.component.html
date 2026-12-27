@@ -36,6 +36,22 @@
           >{{ filtered().length }}/{{ connections().length }}</span
         >
       </label>
+      @if (services.names().length) {
+        <label class="svcfilter" title="Only the connections of one service">
+          <pp-icon name="layers" [size]="12" />
+          <select
+            [ngModel]="serviceFilter()"
+            (ngModelChange)="serviceFilter.set($event)"
+            aria-label="Filter by service"
+          >
+            <option value="">All services</option>
+            <option value="none">No service ({{ unassignedCount() }})</option>
+            @for (s of services.names(); track s) {
+              <option [value]="s">{{ s }}</option>
+            }
+          </select>
+        </label>
+      }
       <div class="fam">
         @for (f of families; track f.key) {
           @if (familyCounts()[f.key]) {
@@ -74,6 +90,11 @@
                     title="Default for its adapter type"
                     >default</span
                   >
+                }
+                @if (i.service) {
+                  <span class="tag tag--svc" title="Service">{{
+                    i.service
+                  }}</span>
                 }
                 {{ connLabel(i) }}
                 @if (i.adapter === "grpc") {
@@ -184,6 +205,39 @@
                 (ngModelChange)="markDirty()"
                 placeholder="What this connection reaches"
               />
+            </label>
+            <label class="fld">
+              <span
+                >Service <small class="muted">(optional)</small>
+                @if (d.service && !serviceUnknown(d.service)) {
+                  <a
+                    class="fld__link"
+                    [routerLink]="['/services', d.service]"
+                    title="Open the service"
+                    >open</a
+                  >
+                }
+              </span>
+              <select [(ngModel)]="d.service" (ngModelChange)="markDirty()">
+                <option value="">No service</option>
+                @if (serviceUnknown(d.service)) {
+                  <option [value]="d.service">{{ d.service }}</option>
+                }
+                @for (s of services.names(); track s) {
+                  <option [value]="s">{{ s }}</option>
+                }
+              </select>
+              <small class="muted">
+                @if (!services.names().length) {
+                  No service is registered yet.
+                  <a class="fld__link" routerLink="/services">Register one</a>
+                  to group connections by the system they belong to.
+                } @else if (d.mode === "inbound") {
+                  The system this listener stands in for.
+                } @else {
+                  The system this connection reaches. One service at most.
+                }
+              </small>
             </label>
             <label class="fld">
               <span>Adapter</span>

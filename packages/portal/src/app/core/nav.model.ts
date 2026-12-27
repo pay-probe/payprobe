@@ -30,6 +30,14 @@ export const NAV: NavItem[] = [
     route: "/dashboard",
     accent: "#0ea5e9",
   },
+  // ADR-0022: the systems under test. Top level, because it is the first
+  // question of a newcomer: what do we test, and what covers it.
+  {
+    label: "Services",
+    icon: "layers",
+    route: "/services",
+    accent: "#6366f1",
+  },
   {
     label: "Scenarios",
     icon: "flow",

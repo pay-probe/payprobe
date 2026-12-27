@@ -23,7 +23,7 @@ product.
 
 | Package | Role | Port |
 |---|---|---|
-| `packages/scenario-service` | Config registry (scenarios, connections, formats, networks, …) + in-process assistant | 8000 |
+| `packages/scenario-service` | Config registry (scenarios, connections, formats, networks, services, …) + in-process assistant | 8000 |
 | `packages/orchestrator` | Runtime: runs, listeners, networks, simulators, load, reports | 8100 |
 | `packages/worker` | Execution engine + adapters + simulators; also `load_worker` / `flow_host` fleet roles | — |
 | `packages/mcp-server` | FastMCP proxy over both services (HTTP + stdio) | 8200 |
@@ -128,7 +128,15 @@ in `docs/adr/`.
 7. **Connections have a single `port`** for both directions (`listen_port` is
    legacy, folded on read, self-heals). Direction is `mode`. Per-environment
    values come from the override matrix — the connection is the shape, the
-   matrix is the values.
+   matrix is the values. A connection may name one `service` (ADR-0022):
+   registry metadata, listed in `_NON_ADAPTER_KEYS`, `_SKIP_CONN_KEYS`,
+   `env_migration.NON_ADAPTER_KEYS` and the portal's `META_KEYS`, so no
+   worker sees it. The service record holds no address and no secret, and
+   which connections and scenarios belong to a service is derived, never
+   stored on it. **How a step reaches a connection lives once**, in
+   `payprobe_common/connection_resolution.py`; the orchestrator and the
+   registry's coverage index both call it. Never write the rule a second
+   time.
 8. **Secrets never round-trip in plaintext.** SecretBox encrypts at rest,
    APIs mask, the vault page never reveals. Don't "fix" masking. Outside a
    dev `PAYPROBE_ENV` the services that store secrets refuse to start
@@ -288,7 +296,7 @@ in `docs/adr/`.
 
 - `docs/ATLAS.md` — architecture with reasoning + roadmap (the companion to
   this file).
-- `docs/adr/` — twenty-one ADRs; 0001 (fleet), 0004 (networks) and 0006 (NATS)
+- `docs/adr/` — twenty-two ADRs; 0001 (fleet), 0004 (networks) and 0006 (NATS)
   are fully implemented, 0002 (proxy tap/intercept/stub) through stage 2 with
   only TLS deferred (now specced as 0008, proposed), 0005 (insight service)
   built as advise-only, 0007 (playground) backend built, portal page written
@@ -360,8 +368,17 @@ in `docs/adr/`.
   `/security/checks` + `/findings` API, `examples/security/` recipes, the
   portal Runs + Findings tabs with the Start form) built on
   `feat/adr-0021-phase-2` 2026-12-27, backend green (worker 1064, orchestrator
-  + report 761) and the host `npm run build` verified clean; only the
-  running-stack click-through is owed; statuses in the files are kept truthful.
+  + report 761) and the host `npm run build` verified clean, only the
+  running-stack click-through owed, 0022 (service registry: a thin `Service`
+  record in scenario-service, membership as the one field `service` on the
+  connection, interfaces and covering scenarios derived by the run's own
+  step-resolution rule in `payprobe_common/connection_resolution.py`, empty
+  on a fresh installation, no model tool) **Accepted** 2026-12-27, phase 1
+  (store, routes, coverage index, the Services page with the assignment
+  panel, the Service field in the connection editor and the four wizards)
+  built the same day, merged 2026-12-27 (PR #30), host click-through owed,
+  phase 2 (run stamp, status per service, run by
+  service, read tools) next; statuses in the files are kept truthful.
 - `.claude/skills/payprobe-run-and-operate`, `payprobe-config-and-flags` and
   `payprobe-agents` — operator-grade API/env-flag/agent reference, kept current.
 - `docs/history/` — finished build specs, plans and working notes (accurate at

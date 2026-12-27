@@ -29,6 +29,8 @@ export interface IsoWizardForm {
   direction: IsoDirection | null;
   name: string;
   description: string;
+  /** Registered service this connection belongs to (ADR-0022); "" = none. */
+  service: string;
   host: string;
   port: number | null;
   connectTimeoutSec: number;
@@ -54,6 +56,7 @@ export function blankIsoWizard(): IsoWizardForm {
     direction: null,
     name: "",
     description: "",
+    service: "",
     host: "",
     port: null,
     connectTimeoutSec: base.connectTimeoutSec,
@@ -554,6 +557,7 @@ export function toConnection(f: IsoWizardForm): Connection {
   c.protocol = "iso8583";
   c.mode = inbound ? "inbound" : "outbound";
   if (f.description.trim()) c.description = f.description.trim();
+  if (f.service) c.service = f.service;
   c.host = f.host.trim() || (inbound ? "0.0.0.0" : "");
   c.port = Number(f.port ?? 0);
   c.connectTimeoutSec = f.connectTimeoutSec;

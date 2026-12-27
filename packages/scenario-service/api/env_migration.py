@@ -39,6 +39,7 @@ NON_ADAPTER_KEYS = frozenset(
         "description",
         "disabled",
         "default",
+        "service",
     }
 )
 

@@ -42,6 +42,12 @@ except ModuleNotFoundError:  # pragma: no cover — running from the package dir
             sys.path.insert(0, str(_cand))
             break
     from payprobe_common import link_framing as _lf
+from payprobe_common.connection_resolution import UNKNOWN_SERVICE_PHRASE
+from payprobe_common.connection_resolution import conn_type_key as _conn_type_key
+
+#: A service name as the service registry keys it (ADR-0022). Mirrored from
+#: ``service_store.NAME_RE``; a connection names its service with it.
+_SERVICE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,62}$")
 
 _ALLOWED_PROTOCOLS = {"iso8583", "header_echo"}
 # The framing vocabulary (length encodings, modes, presets, link-level strings)
@@ -128,6 +134,24 @@ class ConnectionDraft(BaseModel):
     #: stripped from the worker-shaped config: the orchestrator reads it off
     #: the resolved adapter config to enforce the refusal.
     external: bool = False
+    #: The service this connection belongs to (ADR-0022): the ``name`` of a
+    #: record in the service registry, or empty. One name, so a connection
+    #: belongs to one service at most. Outbound = an interface of the service
+    #: PayProbe calls; inbound = PayProbe stands in for the service. Registry
+    #: metadata, not adapter config: every site that turns a connection into a
+    #: worker configuration strips it. The store refuses a name the registry
+    #: does not hold (``ConnectionStore.service_exists``).
+    service: str = ""
+
+    @field_validator("service")
+    @classmethod
+    def _service_name(cls, v: str) -> str:
+        if v and not _SERVICE_NAME_RE.match(v):
+            raise ValueError(
+                "service must be a service name: lower-case letters, digits and "
+                "'-', 2 to 63 characters, starting with a letter or digit"
+            )
+        return v
 
     @field_validator("port")
     @classmethod
@@ -243,10 +267,11 @@ def type_key(adapter: str, protocol: str) -> str:
     distinct *types* a step targets — so they get separate default slots. Every
     other adapter is its own type.
     """
-    a = (adapter or "tcp").lower()
-    if a == "tcp":
-        return f"tcp/{(protocol or 'iso8583').lower()}"
-    return a
+    return _conn_type_key(adapter, protocol)
+
+
+class UnknownService(ValueError):
+    """A connection named a service the registry does not hold."""
 
 
 class ConnectionStore:
@@ -260,6 +285,14 @@ class ConnectionStore:
         #: credentials; encryption happens only at the file boundary.
         self._box = secret_box or default_box
         self._connections: dict[str, dict] = {}
+        #: Bumped on every write. The service registry index (ADR-0022) is
+        #: rebuilt when it changes.
+        self.revision = 0
+        #: Set by the app to ``ServiceStore.exists``: a save that names a
+        #: service the registry does not hold is refused, whichever door it
+        #: came through (route, assistant tool, pack install). ``None`` (a
+        #: store used alone, in tests) checks nothing.
+        self.service_exists = None
         self._load()
 
     # -- persistence ---------------------------------------------------------
@@ -275,6 +308,7 @@ class ConnectionStore:
             reencrypt_on_load(self._box, raw, self._save, "connections")
 
     def _save(self) -> None:
+        self.revision += 1
         if not self._path:
             return
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -312,6 +346,14 @@ class ConnectionStore:
             ) == tk:
                 return Connection(name=n, **doc)
         return None
+
+    def in_service(self, service: str) -> list[Connection]:
+        """The connections that name ``service`` (ADR-0022)."""
+        return [
+            Connection(name=n, **doc)
+            for n, doc in sorted(self._connections.items())
+            if doc.get("service") == service
+        ]
 
     def defaults(self) -> list[Connection]:
         """Every connection currently flagged as a type default."""
@@ -376,6 +418,11 @@ class ConnectionStore:
         # or they'd override an inherited value at resolve time.
         doc = draft.model_dump(exclude_unset=True)
         doc.pop("name", None)  # name is the key, never a body field
+        service = doc.get("service")
+        if service and self.service_exists is not None and not self.service_exists(service):
+            raise UnknownService(f"no service '{service}' {UNKNOWN_SERVICE_PHRASE}")
+        if not service:
+            doc.pop("service", None)  # keep records sparse: empty = no membership
         with self._lock:
             existing = self._connections.get(key)
             # An edit that doesn't mention ``default`` must not silently un-set it;

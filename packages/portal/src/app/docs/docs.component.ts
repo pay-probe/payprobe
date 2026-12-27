@@ -983,6 +983,12 @@ export class DocsComponent {
 
   private readonly howtoCards: DocCard[] = [
     {
+      title: "Register the systems you test",
+      icon: "layers",
+      route: "/services",
+      desc: "Services: who owns a system, which connections reach it in each environment, which scenarios cover it. The page has its own guide.",
+    },
+    {
       title: "Configure a connection",
       icon: "send",
       route: "/connections",

@@ -72,4 +72,12 @@ describe("nats wizard model", () => {
     expect(toConnection(f).mode).toBe("inbound");
     expect(cfg["jetstream"]).toBeUndefined();
   });
+
+  it("carries the picked service on the connection, not in the adapter config (ADR-0022)", () => {
+    const f = form({ name: "auth bus", servers: "n1:4222" });
+    expect(toConnection(f).service).toBeFalsy();
+    const picked = toConnection({ ...f, service: "card-switch" });
+    expect(picked.service).toBe("card-switch");
+    expect("service" in toAdapterConfig(picked)).toBeFalse();
+  });
 });

@@ -97,6 +97,7 @@ from payprobe_common.crypto import secret_index as _secret_index
 from payprobe_common.crypto import unmask_doc as _unmask_doc
 from payprobe_common.redact import redact_payload as _redact_payload
 from payprobe_common.redact import redact_text as _redact_text
+from payprobe_common import connection_resolution as _resolution
 from payprobe_common.iso8583 import definition_encoding as _iso_definition_encoding
 from payprobe_common.iso8583 import resolve_encoding as _iso_resolve_encoding
 from payprobe_common.iso8583 import wire_encoding_from_config as _iso_wire_encoding_from_config
@@ -918,38 +919,15 @@ _DEFAULT_CONNECTION_RESOLUTION = os.environ.get(
     "PAYPROBE_DEFAULT_CONNECTION_RESOLUTION", "1"
 ).lower() not in ("0", "false", "no")
 
-#: Connection metadata keys that are not worker adapter config.
-_NON_ADAPTER_KEYS = {"name", "environments", "environment_overrides", "default"}
+#: Connection metadata keys that are not worker adapter config. ``service``
+#: (ADR-0022) is registry membership: the worker never sees it.
+_NON_ADAPTER_KEYS = {"name", "environments", "environment_overrides", "default", "service"}
 
-
-def _conn_type_key(adapter: str | None, protocol: str | None) -> str:
-    """Adapter-type grouping key (mirrors scenario-service ``type_key``): the TCP
-    adapter's two wire protocols are distinct types; every other adapter is one."""
-    a = (adapter or "tcp").lower()
-    if a == "tcp":
-        return f"tcp/{(protocol or 'iso8583').lower()}"
-    return a
-
-
-def _target_type_key(target: str | None) -> str:
-    """The adapter type a bare catalog target resolves to (mirrors the worker
-    registry families + the portal's ``targetFamily``)."""
-    t = (target or "").lower()
-    if t in ("hsm", "hsm_tcp"):
-        return "tcp/header_echo"
-    if t == "grpc":
-        return "grpc"
-    if t in ("http", "rest_pay"):
-        return "http"
-    if t.startswith("db_probe"):
-        return t
-    if t == "payshield":
-        return "payshield"
-    if t in ("nats", "kafka"):
-        # broker families (ADR-0006, ADR-0015) default to their own connection
-        # type; before 2026-12-02 an unbound nats step fell through to ISO 8583.
-        return t
-    return "tcp/iso8583"  # tcp_iso8583, switch, acquirer, tcp, …
+#: Which connection a step reaches is decided once, in
+#: ``payprobe_common.connection_resolution`` (ADR-0022 Decision 10): the run
+#: and the service registry index call the same functions.
+_conn_type_key = _resolution.conn_type_key
+_target_type_key = _resolution.target_type_key
 
 
 def _connection_effective(doc: dict, env_name: str | None) -> dict:
@@ -986,10 +964,10 @@ async def _attach_connections(
     # only the connections a step actually selects — never pull every saved
     # connection into the run (that would make warmup try to reach every host).
     referenced = {
-        (step.get("config") or {}).get("connection")
+        _resolution.step_pick(step)
         for sc in scenarios
         for step in sc.get("steps", [])
-        if step.get("kind", "action") == "action" and (step.get("config") or {}).get("connection")
+        if _resolution.step_pick(step)
     }
     # With default-connection resolution on we must run even when no step names a
     # connection (unbound steps still resolve to a type default).
@@ -1011,9 +989,7 @@ async def _attach_connections(
             adapters.setdefault(name, base)  # legacy: explicit env adapter wins
     for sc in scenarios:
         for step in sc.get("steps", []):
-            if step.get("kind", "action") != "action":
-                continue
-            chosen = (step.get("config") or {}).get("connection")
+            chosen = _resolution.step_pick(step)
             if chosen:
                 # keep the catalog target so the report can show both the step
                 # type and the connection it ran against
@@ -1024,18 +1000,12 @@ async def _attach_connections(
     # DEFAULT connection for its adapter type. No default for the type → leave the
     # step as-is, so it still hits the environment's inline adapter (fallback).
     if _DEFAULT_CONNECTION_RESOLUTION:
-        defaults_by_type: dict[str, dict] = {}
-        for doc in conns:
-            if doc.get("default") and doc.get("name"):
-                defaults_by_type[_conn_type_key(doc.get("adapter"), doc.get("protocol"))] = doc
+        defaults_by_type = _resolution.defaults_by_type(conns)
         if defaults_by_type:
             for sc in scenarios:
                 for step in sc.get("steps", []):
-                    if step.get("kind", "action") != "action":
-                        continue
-                    if (step.get("config") or {}).get("connection"):
-                        continue  # already bound above
-                    doc = defaults_by_type.get(_target_type_key(step.get("target")))
+                    # not an action, already bound above, or no default: skip
+                    doc = _resolution.default_for(step, defaults_by_type)
                     if not doc:
                         continue
                     name = doc["name"]
@@ -1046,7 +1016,8 @@ async def _attach_connections(
 
 # Connection-doc keys that are registry metadata, not worker adapter config.
 _SKIP_CONN_KEYS = {"name", "mode", "listen_port", "environments",
-                   "environment_overrides", "description", "disabled", "default"}
+                   "environment_overrides", "description", "disabled", "default",
+                   "service"}
 
 
 async def _load_groups_index() -> dict[str, dict]:
@@ -1407,15 +1378,9 @@ async def _interpolate_env_vars(env: dict) -> dict:
     return _interp(env, variables)
 
 
-def _call_ids(scenario: dict) -> set[str]:
-    """Scenario ids referenced by this scenario's ``call`` nodes."""
-    out: set[str] = set()
-    for s in scenario.get("steps", []):
-        if s.get("kind") == "call":
-            sid = (s.get("config") or {}).get("scenario_id")
-            if sid:
-                out.add(sid)
-    return out
+#: Scenario ids referenced by a scenario's ``call`` nodes (shared with the
+#: service registry index, ADR-0022).
+_call_ids = _resolution.call_ids
 
 
 async def _attach_subflows(scenarios: list[dict]) -> None:
@@ -3991,7 +3956,7 @@ async def _participant_listen_config(flow: dict, port: int | None) -> dict:
             doc = None
         if isinstance(doc, dict):
             skip = {"name", "mode", "listen_port", "environments", "environment_overrides",
-                    "description", "host", "port"}
+                    "description", "host", "port", "service"}
             config = {k: v for k, v in doc.items() if k not in skip}
             config["protocol"] = doc.get("protocol", "iso8583")
             config["host"] = doc.get("host") or "127.0.0.1"
