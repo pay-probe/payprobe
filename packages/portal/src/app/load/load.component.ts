@@ -844,6 +844,7 @@ class ActiveRun {
         border: 1px solid var(--pp-border, #e6e8ee);
         border-radius: 9px;
         background: var(--pp-surface, #fff);
+        color: var(--pp-text, #1c2333);
         cursor: pointer;
         font: inherit;
         font-weight: 500;

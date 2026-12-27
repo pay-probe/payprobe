@@ -22,6 +22,8 @@
   --color-info: #6ea0ff;
 
   --brand-hover: #8a7bff;
+  /* brand indigo is too dark for text on dark surfaces */
+  --pp-primary: var(--brand-hover);
 
   --surface-code: #05070b;
   --code-text: #c9d1d9;
@@ -189,6 +191,17 @@
   --brand-active: var(--indigo-800);
   --text-on-brand: var(--on-brand);
   --bg-muted: var(--bg-subtle);
+
+  /* --pp-* names used by the Load, Kafka, NATS and Agents pages. Without these
+     the pages fall back to light-only hex values and ignore dark mode. */
+  --pp-surface: var(--bg-surface);
+  --pp-surface-2: var(--bg-subtle);
+  --pp-border: var(--border);
+  --pp-text: var(--text-primary);
+  --pp-text-muted: var(--text-muted);
+  --pp-primary: var(--brand);
+  --pp-warn: var(--color-warning);
+  --pp-font-mono: var(--font-mono);
 
   /* half-step spacing + extra radii used by DS components */
   --space-1-5: 6px;
