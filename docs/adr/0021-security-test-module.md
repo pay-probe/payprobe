@@ -915,6 +915,30 @@ scenarios as they are, inside the fences.
     `portal/e2e` was not run: its package is not installed here. The
     page has no "start a run" control: the Runs tab is phase 2, and a run of
     this phase starts with `POST /security/runs`.*
+    *Found on the owner's first use, 2026-12-27. With the setting off
+    nothing in the portal said the module exists: Settings, System now has
+    a read-only "Optional modules" row with the state and the setting to
+    change. The Authorisations page did not say what to do first: a
+    "Next" strip (`security-path.component.ts`, logic in `pathSteps` of
+    `security.model.ts`) shows the four steps to a run with the one that
+    is this person's to do; the record form
+    (`security-record-form.component.ts`) offers the hosts of the
+    environment's tcp and http connections as picks and suggests the
+    environment, the name and the owner; each record has a line that says
+    what it waits for, "Copy as new" and, for an approved record, the API
+    call that starts a run. The page reads and suggests; it saves nothing
+    by itself and no rule moved to it. Same headless click-through, in dev
+    mode with dev claims; the texts of a trusted installation were looked
+    at with the state answer patched in the browser, not on a stack with
+    real sign-in. `security.model.spec.ts` holds 13 cases for the steps,
+    the line under a record and the offered hosts; the portal has no test
+    runner installed, so they were run once with a small shim (13 passed),
+    not by CI. Known gap: the strip says "ready" for an environment whose
+    `mode` is `mock`, and the run is then refused ("runs in mock mode");
+    the overview does not carry the mode. A "Start a run" form on the
+    page was offered and the owner decided on 2026-12-27 to leave it for
+    phase 2, with the Runs and Findings pages: until then the path ends at
+    the API call the page shows.*
 12. [x] Docs in the same PR: `CLAUDE.md` (a new invariant), ATLAS section 7,
     `SECURITY.md`, the configuration reference, `deploy/.env.example` and
     `infra/docker/.env.example` (there is none at the repository root), the

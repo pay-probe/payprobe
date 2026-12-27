@@ -3,7 +3,6 @@ import {
   Component,
   EventEmitter,
   Input,
-  OnInit,
   Output,
   computed,
   inject,
@@ -13,47 +12,52 @@ import { FormsModule } from "@angular/forms";
 import { RouterLink } from "@angular/router";
 
 import { AgChipComponent } from "../agents/chip.component";
+import { RuntimeConfigService } from "../shared/runtime-config.service";
 import { UiService } from "../shared/ui.service";
 import { IconComponent } from "../shared/ui/icon.component";
-import { TestDataService } from "../test-data/test-data.service";
 import { SecurityApiService } from "./security-api.service";
 import {
+  RecordSeed,
+  SecurityRecordFormComponent,
+} from "./security-record-form.component";
+import {
   AuthRecord,
-  ChipMeta,
   OverviewEnvironment,
   RECORD_STATE_META,
-  RecordDraft,
+  RecordNext,
   RecordState,
   RecordTarget,
   SecurityState,
+  StopState,
   TECHNIQUE_LABEL,
   ago,
-  classMeta,
-  localInputValue,
-  parseTarget,
+  recordNext,
   refusalText,
+  startCall,
   targetLabel,
   when,
 } from "./security.model";
 import { SECURITY_STYLES } from "./security.styles";
 
-const DEFAULT_LIMITS = { max_rps: 5, max_requests: 1000, max_duration_s: 300 };
-const DEFAULT_DAYS = 7;
-
-interface TargetRow {
-  scheme: string;
-  address: string;
-}
+/** What the page's path asks the list to do. */
+export type RecordsAsk = { kind: "new" } | { kind: "show"; state: RecordState };
 
 /**
- * Authorisations: the records that allow a security run, and the form that
- * creates a draft. Every rule is the server's: a refusal is shown in its own
- * words under the row or the form it belongs to.
+ * Authorisations: the records that allow a security run. Under every record
+ * one line says what it waits for or what it allows, so the list itself tells
+ * what to do. The form that creates a draft is its own component. Every rule
+ * is the server's: a refusal is shown in its own words under its row.
  */
 @Component({
   selector: "app-security-records",
   standalone: true,
-  imports: [FormsModule, RouterLink, IconComponent, AgChipComponent],
+  imports: [
+    FormsModule,
+    RouterLink,
+    IconComponent,
+    AgChipComponent,
+    SecurityRecordFormComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="bar">
@@ -103,289 +107,18 @@ interface TargetRow {
       }
     </div>
 
-    <!-- ---------------------------------------------------- the form -->
     @if (creating()) {
-      <section class="card" aria-label="New authorisation record">
-        <div class="card__head">
-          <h3>New authorisation record</h3>
-          <app-ag-chip tone="info" icon="pencil" [hint]="stateMeta.draft.hint"
-            >Draft</app-ag-chip
-          >
-          <span class="spacer"></span>
-          <span class="muted"
-            >Saved as a draft. It allows nothing until a second person approves
-            it.</span
-          >
-        </div>
-
-        <div class="form">
-          <label class="f">
-            <span>Name</span>
-            <input
-              [(ngModel)]="name"
-              maxlength="200"
-              placeholder="Acquirer host, January test window"
-            />
-          </label>
-          <label class="f">
-            <span>Owner</span>
-            <input
-              [(ngModel)]="owner"
-              maxlength="200"
-              placeholder="The team that owns the target"
-            />
-            <small>The team or person who answers for the systems named.</small>
-          </label>
-          <label class="f">
-            <span>Environment</span>
-            <select [(ngModel)]="environment">
-              <option value="" disabled>Pick an environment</option>
-              @for (e of environments; track e.name) {
-                <option
-                  [value]="e.name"
-                  [disabled]="e.classification === 'production'"
-                >
-                  {{ e.label }} ({{ cls(e).label }})
-                </option>
-              }
-            </select>
-            @if (!environments.length) {
-              <small
-                >No environment in the registry. Create one on the
-                <a routerLink="/environments">Environments</a> page.</small
-              >
-            } @else if (picked(); as p) {
-              @if (p.classification !== "test") {
-                <small class="warn"
-                  >{{ p.label }} is unclassified. The draft can be saved.
-                  Approval is refused until an admin classifies it as test on
-                  the
-                  <a routerLink="/environments">Environments</a> page.</small
-                >
-              }
-            }
-          </label>
-          <label class="f">
-            <span>Valid until</span>
-            <input
-              type="datetime-local"
-              [(ngModel)]="notAfter"
-              [max]="latest"
-            />
-            <small
-              >Your local time. At most {{ ceilings.record_max_days }} days from
-              now. After it, nothing starts under the record.</small
-            >
-          </label>
-        </div>
-
-        <div class="block">
-          <div class="block__head">
-            <strong>Targets</strong>
-            <span class="muted"
-              >The exact hosts and ports a run may connect to. No wildcard, no
-              range.</span
-            >
-          </div>
-          @for (t of targets(); track $index; let i = $index) {
-            <div class="target">
-              <select
-                [ngModel]="t.scheme"
-                (ngModelChange)="setTarget(i, { scheme: $event })"
-                [attr.aria-label]="'Protocol of target ' + (i + 1)"
-              >
-                @for (s of schemes; track s) {
-                  <option [value]="s">{{ s }}</option>
-                }
-              </select>
-              <input
-                class="mono"
-                [ngModel]="t.address"
-                (ngModelChange)="setTarget(i, { address: $event })"
-                placeholder="host.test.example:8583"
-                [attr.aria-label]="'Host and port of target ' + (i + 1)"
-                [class.bad]="t.address && !parsed(t)"
-              />
-              <button
-                class="btn btn--ghost"
-                [disabled]="targets().length === 1"
-                title="Remove this target"
-                (click)="removeTarget(i)"
-              >
-                <pp-icon name="x" [size]="14" />
-              </button>
-              @if (t.address && !parsed(t)) {
-                <small class="warn target__msg"
-                  >Write it as host:port, for example 127.0.0.1:8583.</small
-                >
-              }
-            </div>
-          }
-          <div>
-            <button class="btn" (click)="addTarget()">
-              <pp-icon name="plus" [size]="14" /> Add a target
-            </button>
-          </div>
-          <p class="note">
-            <pp-icon name="info" [size]="14" />
-            <span
-              >Approval resolves each host once and freezes its addresses. A
-              host of a payment provider is refused, its sandbox too.
-              @if (untrusted) {
-                This installation is in dev mode, so only this machine
-                (127.0.0.1, localhost) can be approved.
-              }
-            </span>
-          </p>
-        </div>
-
-        <div class="block">
-          <div class="block__head">
-            <strong>Limits per run</strong>
-            <span class="muted"
-              >A run stops by itself when it reaches one of them.</span
-            >
-          </div>
-          <div class="form form--3">
-            <label class="f" [class.changed]="maxRps !== defaults.max_rps">
-              <span>Requests per second</span>
-              <input
-                type="number"
-                min="1"
-                [max]="ceilings.max_rps"
-                [(ngModel)]="maxRps"
-              />
-              <small
-                >1 to {{ ceilings.max_rps }}. Default
-                {{ defaults.max_rps }}.</small
-              >
-            </label>
-            <label
-              class="f"
-              [class.changed]="maxRequests !== defaults.max_requests"
-            >
-              <span>Requests in total</span>
-              <input
-                type="number"
-                min="1"
-                [max]="ceilings.max_requests"
-                [(ngModel)]="maxRequests"
-              />
-              <small
-                >1 to {{ ceilings.max_requests }}. Default
-                {{ defaults.max_requests }}.</small
-              >
-            </label>
-            <label
-              class="f"
-              [class.changed]="maxDuration !== defaults.max_duration_s"
-            >
-              <span>Duration, seconds</span>
-              <input
-                type="number"
-                min="1"
-                [max]="ceilings.max_duration_s"
-                [(ngModel)]="maxDuration"
-              />
-              <small
-                >1 to {{ ceilings.max_duration_s }}. Default
-                {{ defaults.max_duration_s }}.</small
-              >
-            </label>
-          </div>
-        </div>
-
-        <div class="block">
-          <div class="block__head">
-            <strong>Test card ranges</strong>
-            <span class="muted"
-              >{{ ranges().length }} picked. A run stops before it sends a card
-              number outside them.</span
-            >
-          </div>
-          @if (binRanges().length) {
-            <div class="picks">
-              @for (b of binRanges(); track b.name) {
-                <label class="pick">
-                  <input
-                    type="checkbox"
-                    [checked]="ranges().includes(b.name)"
-                    (change)="toggleRange(b.name)"
-                  />
-                  <span>
-                    <span class="name">{{ b.name }}</span>
-                    <span class="sub mono"
-                      >BIN {{ b.bin }}, {{ b.length }} digits{{
-                        b.brand ? ", " + b.brand : ""
-                      }}</span
-                    >
-                  </span>
-                </label>
-              }
-            </div>
-          } @else {
-            <p class="note">
-              <pp-icon name="info" [size]="14" />
-              <span
-                >No BIN range is registered. Register your test ranges under
-                <a routerLink="/test-data">Test data</a>. With no range picked,
-                a run stops at the first card number it would send.</span
-              >
-            </p>
-          }
-        </div>
-
-        <details class="fold">
-          <summary>
-            <pp-icon name="zap" [size]="14" /> Techniques
-            <span class="muted">{{ techniques().length }} picked</span>
-          </summary>
-          <p class="note">
-            <pp-icon name="info" [size]="14" />
-            <span
-              >No attack technique is built in this release. A run under this
-              record sends the saved scenarios as they are, inside the fences
-              above. Picking a technique here allows it for the day it exists,
-              for as long as the record is valid.</span
-            >
-          </p>
-          <div class="picks">
-            @for (t of allTechniques; track t) {
-              <label class="pick">
-                <input
-                  type="checkbox"
-                  [checked]="techniques().includes(t)"
-                  (change)="toggleTechnique(t)"
-                />
-                <span>{{ label(t) }}</span>
-              </label>
-            }
-          </div>
-        </details>
-
-        @if (formError()) {
-          <p class="note note--bad" role="alert">
-            <pp-icon name="alert-circle" [size]="14" />
-            <span>{{ formError() }}</span>
-          </p>
-        }
-        <div class="actions">
-          <button class="btn" [disabled]="busy()" (click)="creating.set(false)">
-            Cancel
-          </button>
-          <button
-            class="btn btn--primary"
-            [disabled]="busy() || !!missing()"
-            [title]="missing() || ''"
-            (click)="save()"
-          >
-            Save draft
-          </button>
-          @if (missing()) {
-            <span class="muted">{{ missing() }}</span>
-          }
-        </div>
-      </section>
+      <!-- a new seed makes a new form: the form reads its seed once -->
+      @for (s of [seed()]; track s) {
+        <app-security-record-form
+          [environments]="environments"
+          [state]="state"
+          [records]="records"
+          [seed]="s"
+          (saved)="onSaved($event)"
+          (cancelled)="creating.set(false)"
+        />
+      }
     }
 
     <!-- ---------------------------------------------------- the list -->
@@ -486,13 +219,73 @@ interface TargetRow {
                   </button>
                 </td>
               </tr>
-              @if (r.status === "draft" && approveBlock(r)) {
+              @if (next(r); as n) {
                 <tr class="follow">
                   <td colspan="7">
-                    <span class="note">
-                      <pp-icon name="info" [size]="14" />
-                      <span>Waits for approval. {{ approveBlock(r) }}.</span>
+                    <span class="next" [attr.data-tone]="n.tone">
+                      <pp-icon [name]="n.icon" [size]="14" />
+                      <span>{{ n.text }}</span>
+                      @switch (n.action) {
+                        @case ("environments") {
+                          <a class="btn btn--ghost" routerLink="/environments"
+                            >Open Environments</a
+                          >
+                        }
+                        @case ("users") {
+                          <a class="btn btn--ghost" routerLink="/users"
+                            >Open Users</a
+                          >
+                        }
+                        @case ("copy") {
+                          <button
+                            class="btn btn--ghost"
+                            [disabled]="!canCreate"
+                            [title]="
+                              canCreate
+                                ? 'Open the form with the values of this record'
+                                : 'Only an admin or an operator creates a record'
+                            "
+                            (click)="copyAsNew(r)"
+                          >
+                            <pp-icon name="copy" [size]="14" /> Copy as new
+                          </button>
+                        }
+                        @case ("api") {
+                          <button
+                            class="btn btn--ghost"
+                            (click)="
+                              callId.set(callId() === r.id ? null : r.id)
+                            "
+                          >
+                            {{
+                              callId() === r.id
+                                ? "Hide the call"
+                                : "Show the call"
+                            }}
+                          </button>
+                        }
+                      }
                     </span>
+                    @if (callId() === r.id) {
+                      <div class="call">
+                        <pre class="mono">{{ call(r) }}</pre>
+                        <div class="call__side">
+                          <button class="btn" (click)="copy(call(r))">
+                            <pp-icon name="copy" [size]="14" /> Copy
+                          </button>
+                          <span class="muted"
+                            >Put the ids of saved scenarios that use the hosts
+                            of this record (open a scenario from the Scenarios
+                            page: its id is the last part of the address).
+                            <code>$TOKEN</code> is the sign-in token of the
+                            person who starts: an admin or operator{{
+                              untrusted ? "" : ", not " + r.approved_by
+                            }}. A run that would connect anywhere else is
+                            refused before it connects.</span
+                          >
+                        </div>
+                      </div>
+                    }
                   </td>
                 </tr>
               }
@@ -616,9 +409,25 @@ interface TargetRow {
     } @else if (!creating()) {
       <div class="empty">
         <strong>No authorisation record yet.</strong>
-        Nothing can be attacked without one. An admin or an operator creates a
-        draft with New record, and a second person with the security role
-        approves it.
+        Nothing can be attacked without one. A record names the exact hosts a
+        run may connect to, and a person with the security role approves it.
+        <span class="empty__act">
+          <button
+            class="btn btn--primary"
+            [disabled]="!canCreate"
+            [title]="
+              canCreate ? '' : 'Only an admin or an operator creates a record'
+            "
+            (click)="open()"
+          >
+            <pp-icon name="plus" [size]="14" /> New record
+          </button>
+          @if (!canCreate) {
+            <span class="muted"
+              >Only an admin or an operator creates a record.</span
+            >
+          }
+        </span>
       </div>
     }
   `,
@@ -643,75 +452,70 @@ interface TargetRow {
       .spacer {
         flex: 1;
       }
-      .form {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 12px 16px;
-      }
-      .form--3 {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-      }
-      .block {
+      .next {
         display: flex;
-        flex-direction: column;
-        gap: 8px;
-        padding-top: 12px;
-        border-top: 1px solid var(--border);
-      }
-      .block__head {
-        display: flex;
-        align-items: baseline;
-        gap: 10px;
-        flex-wrap: wrap;
-        font-size: 13px;
-      }
-      .target {
-        display: grid;
-        grid-template-columns: 110px minmax(0, 420px) max-content;
-        gap: 8px;
         align-items: center;
-      }
-      .target__msg {
-        grid-column: 2 / -1;
-      }
-      input.bad {
-        border-color: var(--color-danger);
-      }
-      .warn {
-        color: var(--color-warning);
-      }
-      small.warn {
-        font-size: 12px;
-        line-height: 1.4;
-      }
-      .changed {
-        padding-left: 8px;
-        border-left: 3px solid var(--brand);
-      }
-      .picks {
-        display: grid;
-        grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-        gap: 6px 14px;
-      }
-      .pick {
-        display: flex;
-        align-items: flex-start;
         gap: 8px;
-        font-size: 13px;
-        cursor: pointer;
+        flex-wrap: wrap;
+        font-size: 12.5px;
+        line-height: 1.45;
+        color: var(--text-secondary);
+        padding: 6px 10px;
+        border-radius: var(--radius-md, 8px);
+        background: var(--bg-muted);
       }
-      .pick input {
-        margin-top: 3px;
-      }
-      .pick .sub {
-        display: block;
+      .next > pp-icon {
+        flex: none;
         color: var(--text-muted);
       }
-      .actions {
+      .next > span {
+        flex: 1 1 320px;
+      }
+      .next[data-tone="brand"] {
+        background: color-mix(in srgb, var(--brand) 8%, transparent);
+        color: var(--text-primary);
+      }
+      .next[data-tone="brand"] > pp-icon {
+        color: var(--brand);
+      }
+      .next[data-tone="success"] > pp-icon {
+        color: var(--color-success);
+      }
+      .next[data-tone="warning"] {
+        background: color-mix(in srgb, var(--color-warning) 9%, transparent);
+      }
+      .next[data-tone="warning"] > pp-icon {
+        color: var(--color-warning);
+      }
+      .next[data-tone="info"] > pp-icon {
+        color: var(--color-info, var(--brand));
+      }
+      .call {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(200px, 320px);
+        gap: 12px;
+        margin-top: 8px;
+      }
+      .call pre {
+        margin: 0;
+        padding: 10px 12px;
+        border-radius: var(--radius-md, 8px);
+        background: var(--bg-muted);
+        overflow-x: auto;
+        white-space: pre;
+      }
+      .call__side {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 6px;
+      }
+      .empty__act {
         display: flex;
         align-items: center;
-        gap: 8px;
-        flex-wrap: wrap;
+        justify-content: center;
+        gap: 10px;
+        margin-top: 12px;
       }
       .line {
         display: block;
@@ -760,22 +564,18 @@ interface TargetRow {
         overflow-wrap: anywhere;
       }
       @media (max-width: 900px) {
-        .form,
-        .form--3,
-        .facts {
+        .facts,
+        .call {
           grid-template-columns: 1fr;
-        }
-        .target {
-          grid-template-columns: 90px minmax(0, 1fr) max-content;
         }
       }
     `,
   ],
 })
-export class SecurityRecordsComponent implements OnInit {
+export class SecurityRecordsComponent {
   private readonly api = inject(SecurityApiService);
   private readonly ui = inject(UiService);
-  private readonly testData = inject(TestDataService);
+  private readonly cfg = inject(RuntimeConfigService);
 
   private readonly rows = signal<AuthRecord[]>([]);
   @Input() set recordList(value: AuthRecord[]) {
@@ -789,11 +589,29 @@ export class SecurityRecordsComponent implements OnInit {
   @Input() roles: string[] = [];
   @Input() username = "";
   @Input() now = Date.now();
+  @Input() stopped: StopState | null = null;
+  /** Users who hold the security role, or null when that is not known. */
+  @Input() approvers: string[] | null = null;
   private readonly env = signal("");
   /** The environment filter lives in the URL (`?env=`), owned by the page. */
   @Input() set environmentFilter(value: string) {
     this.env.set(value ?? "");
   }
+  /**
+   * An ask from the page's path ("New record", "Show the drafts"). Handled
+   * once: the page takes it back when `asked` fires.
+   */
+  @Input() set ask(a: RecordsAsk | null) {
+    if (!a) return;
+    if (a.kind === "new") this.open();
+    else {
+      this.stateFilter.set(a.state);
+      const first = this.rows().find((r) => r.state === a.state);
+      if (a.state === "approved" && first) this.callId.set(first.id);
+    }
+    queueMicrotask(() => this.asked.emit());
+  }
+  @Output() readonly asked = new EventEmitter<void>();
   @Output() readonly pickEnv = new EventEmitter<string>();
   /** A record was created, approved or revoked: the page reads again. */
   @Output() readonly changed = new EventEmitter<void>();
@@ -804,9 +622,11 @@ export class SecurityRecordsComponent implements OnInit {
   readonly creating = signal(false);
   readonly busy = signal(false);
   readonly openId = signal<string | null>(null);
-  readonly formError = signal("");
+  /** What the form starts from: an environment, or a record to copy. */
+  readonly seed = signal<RecordSeed>({});
+  /** The approved record whose start call is shown. */
+  readonly callId = signal<string | null>(null);
   readonly refusal = signal<{ id: string; text: string } | null>(null);
-  readonly binRanges = this.testData.binRanges;
 
   readonly stateMeta = RECORD_STATE_META;
   readonly states: RecordState[] = [
@@ -816,20 +636,6 @@ export class SecurityRecordsComponent implements OnInit {
     "expired",
     "revoked",
   ];
-  readonly defaults = DEFAULT_LIMITS;
-
-  // the draft being typed
-  name = "";
-  owner = "";
-  environment = "";
-  notAfter = localInputValue(DEFAULT_DAYS);
-  latest = localInputValue(30);
-  maxRps = DEFAULT_LIMITS.max_rps;
-  maxRequests = DEFAULT_LIMITS.max_requests;
-  maxDuration = DEFAULT_LIMITS.max_duration_s;
-  readonly targets = signal<TargetRow[]>([{ scheme: "tcp", address: "" }]);
-  readonly ranges = signal<string[]>([]);
-  readonly techniques = signal<string[]>([]);
 
   readonly filterEnvs = computed(() =>
     [...new Set(this.rows().map((r) => r.environment))].sort(),
@@ -851,26 +657,6 @@ export class SecurityRecordsComponent implements OnInit {
     );
   });
 
-  ngOnInit(): void {
-    this.testData.reloadBinRanges();
-  }
-
-  get ceilings(): SecurityState["ceilings"] {
-    return (
-      this.state?.ceilings ?? {
-        max_rps: 50,
-        max_requests: 20000,
-        max_duration_s: 1800,
-        record_max_days: 30,
-      }
-    );
-  }
-  get schemes(): string[] {
-    return this.state?.schemes ?? ["tcp", "http", "https"];
-  }
-  get allTechniques(): string[] {
-    return this.state?.techniques ?? [];
-  }
   get untrusted(): boolean {
     return !!this.state?.untrusted;
   }
@@ -885,12 +671,6 @@ export class SecurityRecordsComponent implements OnInit {
     return wanted.some((r) => this.roles.includes(r));
   }
 
-  cls(e: OverviewEnvironment): ChipMeta {
-    return classMeta(e.classification);
-  }
-  picked(): OverviewEnvironment | undefined {
-    return this.environments.find((e) => e.name === this.environment);
-  }
   label(technique: string): string {
     return TECHNIQUE_LABEL[technique] ?? technique;
   }
@@ -899,9 +679,6 @@ export class SecurityRecordsComponent implements OnInit {
   }
   target(t: RecordTarget): string {
     return targetLabel(t);
-  }
-  parsed(t: TargetRow): RecordTarget | null {
-    return parseTarget(t.scheme, t.address);
   }
   rel(iso: string | null | undefined): string {
     return ago(iso, this.now);
@@ -919,106 +696,55 @@ export class SecurityRecordsComponent implements OnInit {
     return "";
   }
 
-  /** What the form still needs, in words, or "" when it can be saved. */
-  missing(): string {
-    if (!this.name.trim()) return "Give the record a name";
-    if (!this.owner.trim()) return "Name the owner of the target";
-    if (!this.environment) return "Pick an environment";
-    const rows = this.targets().filter((t) => t.address.trim());
-    if (!rows.length) return "Add at least one target";
-    if (rows.some((t) => !this.parsed(t)))
-      return "A target is not written as host:port";
-    if (!this.notAfter) return "Set until when the record is valid";
-    return "";
+  /** The line under a record: what it waits for, or what it allows. */
+  next(r: AuthRecord): RecordNext {
+    return recordNext(r, {
+      environments: this.environments,
+      stopped: this.stopped,
+      untrusted: this.untrusted,
+      roles: this.roles,
+      username: this.username,
+      approvers: this.approvers,
+    });
   }
 
-  open(): void {
-    this.name = "";
-    this.owner = "";
-    this.environment =
-      this.environments.find((e) => e.name === this.env())?.classification ===
-      "production"
-        ? ""
-        : this.env();
-    this.notAfter = localInputValue(
-      Math.min(DEFAULT_DAYS, this.ceilings.record_max_days),
+  /** The start call with a full address (behind nginx the base is a path). */
+  call(r: AuthRecord): string {
+    const base = this.cfg.runApiBase;
+    return startCall(
+      /^https?:\/\//.test(base) ? base : `${location.origin}${base}`,
+      r.id,
     );
-    this.latest = localInputValue(this.ceilings.record_max_days);
-    this.maxRps = DEFAULT_LIMITS.max_rps;
-    this.maxRequests = DEFAULT_LIMITS.max_requests;
-    this.maxDuration = DEFAULT_LIMITS.max_duration_s;
-    this.targets.set([{ scheme: this.schemes[0] ?? "tcp", address: "" }]);
-    this.ranges.set([]);
-    this.techniques.set([]);
-    this.formError.set("");
-    this.testData.reloadBinRanges();
+  }
+
+  copy(text: string): void {
+    navigator.clipboard?.writeText(text).then(
+      () => this.ui.toast("success", "Copied."),
+      () => this.ui.toast("error", "The browser refused to copy."),
+    );
+  }
+
+  /** Open the form, for the environment of the filter if there is one. */
+  open(): void {
+    this.seed.set({ environment: this.env() });
     this.creating.set(true);
   }
 
-  addTarget(): void {
-    this.targets.update((l) => [
-      ...l,
-      { scheme: l[l.length - 1]?.scheme ?? "tcp", address: "" },
-    ]);
-  }
-  removeTarget(index: number): void {
-    this.targets.update((l) => l.filter((_, i) => i !== index));
-  }
-  setTarget(index: number, patch: Partial<TargetRow>): void {
-    this.targets.update((l) =>
-      l.map((t, i) => (i === index ? { ...t, ...patch } : t)),
-    );
-  }
-  toggleRange(name: string): void {
-    this.ranges.update((l) =>
-      l.includes(name) ? l.filter((n) => n !== name) : [...l, name],
-    );
-  }
-  toggleTechnique(name: string): void {
-    this.techniques.update((l) =>
-      l.includes(name) ? l.filter((n) => n !== name) : [...l, name],
-    );
-  }
-  toggle(id: string): void {
-    this.openId.update((open) => (open === id ? null : id));
+  /** Open the form with the values of a record that is over. */
+  copyAsNew(r: AuthRecord): void {
+    this.seed.set({ from: r });
+    this.creating.set(true);
   }
 
-  save(): void {
-    if (this.missing() || this.busy()) return;
-    const draft: RecordDraft = {
-      name: this.name.trim(),
-      owner: this.owner.trim(),
-      environment: this.environment,
-      targets: this.targets()
-        .map((t) => this.parsed(t))
-        .filter((t): t is RecordTarget => t !== null),
-      techniques: this.techniques(),
-      test_card_ranges: this.ranges(),
-      not_after: new Date(this.notAfter).toISOString(),
-      limits: {
-        max_rps: Number(this.maxRps),
-        max_requests: Number(this.maxRequests),
-        max_duration_s: Number(this.maxDuration),
-      },
-    };
-    this.busy.set(true);
-    this.formError.set("");
-    this.api.createRecord(draft).subscribe({
-      next: (r) => {
-        this.busy.set(false);
-        this.creating.set(false);
-        this.openId.set(r.id);
-        this.ui.toast(
-          "success",
-          `Draft "${r.name}" saved. It waits for approval.`,
-        );
-        this.changed.emit();
-      },
-      error: (err) => {
-        this.busy.set(false);
-        this.formError.set(refusalText(err, "The record was not saved"));
-      },
-    });
+  onSaved(r: AuthRecord): void {
+    this.creating.set(false);
+    this.openId.set(r.id);
+    this.ui.toast("success", `Draft "${r.name}" saved. It waits for approval.`);
+    this.changed.emit();
+  }
+
+  toggle(id: string): void {
+    this.openId.update((open) => (open === id ? null : id));
   }
 
   async approve(r: AuthRecord): Promise<void> {

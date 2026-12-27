@@ -23,6 +23,14 @@ import { SECURITY_STYLES } from "./security.styles";
         </summary>
         <ol class="guide">
           <li>
+            The strip <strong>"Next"</strong> at the top shows the four steps to
+            a security run: mark a test environment, create a record, get it
+            approved, start a run. One step is yours to do now, with its button.
+            A step marked <strong>Blocked</strong> says who can do it and where.
+            The line under the steps says what your roles allow. Roles are read
+            when you sign in: after a role change, sign out and sign in again.
+          </li>
+          <li>
             This group attacks your own test systems to find what a real
             attacker would find. It opens no connection without a signed
             authorisation, and it scans nothing: it reads the environments of
@@ -67,6 +75,22 @@ import { SECURITY_STYLES } from "./security.styles";
           the two-person rule
         </summary>
         <ol class="guide">
+          <li>
+            <strong>New record</strong> opens a form in four parts. It fills
+            what the registry already knows: the only test environment, a
+            suggested name, the owner of the last record, and the hosts of the
+            environment's tcp and http connections as boxes to tick. A host the
+            registry does not hold is added by hand. Nothing is saved until you
+            press Save draft, and the line above the button says what the record
+            will allow.
+          </li>
+          <li>
+            The line under each record says what it waits for or what it allows.
+            An expired or revoked record offers
+            <strong>Copy as new</strong>. An approved record offers
+            <strong>Show the call</strong>: the API call that starts a run under
+            it (this release has no Start button).
+          </li>
           <li>
             A record says who allowed which hosts to be attacked, with which
             techniques, how fast and until when. An <code>admin</code> or

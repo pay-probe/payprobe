@@ -13,6 +13,7 @@ import { ActivatedRoute, Router, RouterLink } from "@angular/router";
 import { combineLatest, debounceTime } from "rxjs";
 
 import { AuthService } from "../auth/auth.service";
+import { UsersService } from "../auth/users.service";
 import { PagePoll, PollHealth } from "../shared/poll-health";
 import { RuntimeConfigService } from "../shared/runtime-config.service";
 import { UiService } from "../shared/ui.service";
@@ -23,15 +24,21 @@ import { SecurityApiService } from "./security-api.service";
 import { SecurityAuditComponent } from "./security-audit.component";
 import { SecurityGuideComponent } from "./security-guide.component";
 import { SecurityOverviewComponent } from "./security-overview.component";
-import { SecurityRecordsComponent } from "./security-records.component";
+import { SecurityPathComponent } from "./security-path.component";
+import {
+  RecordsAsk,
+  SecurityRecordsComponent,
+} from "./security-records.component";
 import {
   AuthRecord,
   Overview,
   SecurityState,
   SecurityTab,
+  StepAction,
   TAB_META,
   TAB_ORDER,
   ago,
+  pathSteps,
   refusalText,
   tabLink,
   tabOf,
@@ -65,6 +72,7 @@ const POLL_MS = 15_000;
     SecurityRecordsComponent,
     SecurityAuditComponent,
     SecurityGuideComponent,
+    SecurityPathComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -193,6 +201,16 @@ const POLL_MS = 15_000;
           }
         }
 
+        @if (tab() !== "audit" && state() && overview()) {
+          <app-security-path
+            [steps]="steps()"
+            [roles]="roles()"
+            [username]="username()"
+            [busy]="busy()"
+            (act)="step($event)"
+          />
+        }
+
         @switch (tab()) {
           @case ("overview") {
             <app-security-guide topic="overview" />
@@ -213,6 +231,10 @@ const POLL_MS = 15_000;
               [roles]="roles()"
               [username]="username()"
               [now]="now()"
+              [stopped]="state()?.stopped ?? null"
+              [approvers]="approvers()"
+              [ask]="ask()"
+              (asked)="ask.set(null)"
               [environmentFilter]="envFilter()"
               (pickEnv)="setEnv($event)"
               (changed)="reload()"
@@ -377,6 +399,7 @@ export class SecurityComponent implements OnInit, OnDestroy {
   private readonly api = inject(SecurityApiService);
   private readonly ui = inject(UiService);
   private readonly auth = inject(AuthService);
+  private readonly users = inject(UsersService);
   private readonly cfg = inject(RuntimeConfigService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -399,6 +422,24 @@ export class SecurityComponent implements OnInit, OnDestroy {
   readonly username = computed(() => this.auth.user()?.username ?? "");
   readonly canResume = computed(() => this.roles().includes("security"));
   readonly base = computed(() => this.cfg.runApiBase);
+
+  /** Users who hold the security role. Null: this person may not list users. */
+  readonly approvers = signal<string[] | null>(null);
+  /** An ask to the records list. The list takes it once and hands it back. */
+  readonly ask = signal<RecordsAsk | null>(null);
+
+  /** The four steps to a security run, with what this person does next. */
+  readonly steps = computed(() =>
+    pathSteps({
+      environments: this.overview()?.environments ?? [],
+      records: this.records(),
+      stopped: this.state()?.stopped ?? null,
+      untrusted: !!this.state()?.untrusted,
+      roles: this.roles(),
+      username: this.username(),
+      approvers: this.approvers(),
+    }),
+  );
 
   /** The three cards of the page menu, each with its headline number. */
   readonly tabs = computed(() => {
@@ -459,6 +500,55 @@ export class SecurityComponent implements OnInit, OnDestroy {
 
   ngOnInit(): void {
     this.poll.start();
+    this.loadApprovers();
+  }
+
+  /**
+   * Who could approve, so the page can name them. Only an admin may list
+   * users; for anyone else the page says "a person with the security role".
+   */
+  private loadApprovers(): void {
+    if (!this.roles().includes("admin")) return;
+    this.users.list().subscribe({
+      next: (list) =>
+        this.approvers.set(
+          (list ?? [])
+            .filter((u) => (u.roles ?? []).includes("security"))
+            .map((u) => u.username),
+        ),
+      error: () => this.approvers.set(null),
+    });
+  }
+
+  /** The button of the path's current step. */
+  step(action: StepAction): void {
+    switch (action) {
+      case "environments":
+        void this.router.navigate(["/environments"]);
+        break;
+      case "users":
+        void this.router.navigate(["/users"]);
+        break;
+      case "resume":
+        void this.resume();
+        break;
+      case "new-record":
+        this.askRecords({ kind: "new" });
+        break;
+      case "show-drafts":
+        this.askRecords({ kind: "show", state: "draft" });
+        break;
+      case "show-approved":
+        this.askRecords({ kind: "show", state: "approved" });
+        break;
+    }
+  }
+
+  /** Go to the Authorisations tab and hand the list an ask. */
+  private askRecords(ask: RecordsAsk): void {
+    void this.router
+      .navigate(tabLink("authorisations"), { queryParamsHandling: "merge" })
+      .then(() => this.ask.set(ask));
   }
 
   ngOnDestroy(): void {
@@ -473,6 +563,7 @@ export class SecurityComponent implements OnInit, OnDestroy {
   /** Read everything again now (after an act on this page). */
   reload(): void {
     this.tick();
+    this.loadApprovers();
   }
 
   setEnv(env: string): void {

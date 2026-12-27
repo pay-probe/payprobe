@@ -28,6 +28,16 @@ export class SecurityApiService {
     return `${this.cfg.runApiBase}/security`;
   }
 
+  /**
+   * The connections of the registry, as stored (masked). Read to offer the
+   * hosts a record would name; nothing here is sent to a target.
+   */
+  connections(): Observable<Record<string, unknown>[]> {
+    return this.http.get<Record<string, unknown>[]>(
+      `${this.cfg.scenarioApiBase}/connections`,
+    );
+  }
+
   state(): Observable<SecurityState> {
     return this.http.get<SecurityState>(`${this.base}/state`);
   }
