@@ -45,6 +45,7 @@ import { SECURITY_STYLES } from "./security.styles";
                 <th>Environment</th>
                 <th>Class</th>
                 <th>Authorisations</th>
+                <th>Findings</th>
                 <th>Last security run</th>
                 <th>Can a run start?</th>
               </tr>
@@ -93,6 +94,35 @@ import { SECURITY_STYLES } from "./security.styles";
                         }}
                         for approval</span
                       >
+                    }
+                  </td>
+                  <td>
+                    @if (
+                      e.findings &&
+                      (e.findings.open ||
+                        e.findings.fixed ||
+                        e.findings.accepted)
+                    ) {
+                      @if (e.findings.open) {
+                        <a
+                          [routerLink]="findingsLink"
+                          [queryParams]="{ env: e.name }"
+                        >
+                          <app-ag-chip tone="danger" icon="alert-circle"
+                            >{{ e.findings.open }} open</app-ag-chip
+                          >
+                        </a>
+                      } @else {
+                        <app-ag-chip tone="success" icon="check"
+                          >clear</app-ag-chip
+                        >
+                      }
+                      <span class="sub"
+                        >{{ e.findings.fixed }} fixed,
+                        {{ e.findings.accepted }} accepted</span
+                      >
+                    } @else {
+                      <span class="muted">—</span>
                     }
                   </td>
                   <td>
@@ -167,6 +197,7 @@ export class SecurityOverviewComponent {
   @Input() now = Date.now();
 
   readonly recordsLink = tabLink("authorisations");
+  readonly findingsLink = tabLink("findings");
 
   cls(e: OverviewEnvironment): ChipMeta {
     return classMeta(e.classification);

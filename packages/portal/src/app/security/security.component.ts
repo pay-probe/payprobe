@@ -22,9 +22,11 @@ import { PageHeaderComponent } from "../shared/ui/page-header.component";
 import { StaleChipComponent } from "../shared/ui/stale-chip.component";
 import { SecurityApiService } from "./security-api.service";
 import { SecurityAuditComponent } from "./security-audit.component";
+import { SecurityFindingsComponent } from "./security-findings.component";
 import { SecurityGuideComponent } from "./security-guide.component";
 import { SecurityOverviewComponent } from "./security-overview.component";
 import { SecurityPathComponent } from "./security-path.component";
+import { SecurityRunsComponent } from "./security-runs.component";
 import {
   RecordsAsk,
   SecurityRecordsComponent,
@@ -70,6 +72,8 @@ const POLL_MS = 15_000;
     IconComponent,
     SecurityOverviewComponent,
     SecurityRecordsComponent,
+    SecurityRunsComponent,
+    SecurityFindingsComponent,
     SecurityAuditComponent,
     SecurityGuideComponent,
     SecurityPathComponent,
@@ -201,7 +205,11 @@ const POLL_MS = 15_000;
           }
         }
 
-        @if (tab() !== "audit" && state() && overview()) {
+        @if (
+          (tab() === "overview" || tab() === "authorisations") &&
+          state() &&
+          overview()
+        ) {
           <app-security-path
             [steps]="steps()"
             [roles]="roles()"
@@ -240,6 +248,25 @@ const POLL_MS = 15_000;
               (changed)="reload()"
             />
           }
+          @case ("runs") {
+            <app-security-guide topic="runs" />
+            <app-security-runs
+              [records]="records()"
+              [state]="state()"
+              [canStart]="canStart()"
+              [beat]="beat()"
+              [now]="now()"
+              (changed)="reload()"
+            />
+          }
+          @case ("findings") {
+            <app-security-guide topic="findings" />
+            <app-security-findings
+              [canAccept]="canResume()"
+              [beat]="beat()"
+              [now]="now()"
+            />
+          }
           @case ("audit") {
             <app-security-guide topic="audit" />
             <app-security-audit [beat]="beat()" [now]="now()" />
@@ -270,7 +297,7 @@ const POLL_MS = 15_000;
       /* the three jobs: the page's own menu (the Agents page pattern) */
       .jobs {
         display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
+        grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
         gap: 10px;
       }
       .job {
@@ -421,6 +448,12 @@ export class SecurityComponent implements OnInit, OnDestroy {
   readonly roles = computed(() => this.auth.user()?.roles ?? []);
   readonly username = computed(() => this.auth.user()?.username ?? "");
   readonly canResume = computed(() => this.roles().includes("security"));
+  readonly canStart = computed(
+    () =>
+      this.roles().includes("admin") ||
+      this.roles().includes("operator") ||
+      !!this.state()?.untrusted,
+  );
   readonly base = computed(() => this.cfg.runApiBase);
 
   /** Users who hold the security role. Null: this person may not list users. */
@@ -450,6 +483,7 @@ export class SecurityComponent implements OnInit, OnDestroy {
     const valid = records.filter((r) => r.state === "approved").length;
     const drafts = records.filter((r) => r.state === "draft").length;
     const rows = this.auditRows();
+    const openFindings = envs.reduce((n, e) => n + (e.findings?.open ?? 0), 0);
     const facts: Record<
       SecurityTab,
       { value: string; unit: string; sub: string; alert: boolean }
@@ -469,6 +503,18 @@ export class SecurityComponent implements OnInit, OnDestroy {
           ? `${drafts} ${drafts === 1 ? "draft waits" : "drafts wait"} for approval`
           : "",
         alert: drafts > 0,
+      },
+      runs: {
+        value: String(running),
+        unit: running === 1 ? "running" : "running",
+        sub: valid ? "" : "no approved record yet",
+        alert: false,
+      },
+      findings: {
+        value: String(openFindings),
+        unit: openFindings === 1 ? "open" : "open",
+        sub: openFindings ? "block the Go/No-Go" : "",
+        alert: openFindings > 0,
       },
       audit: {
         value: rows === null ? "…" : String(rows),
