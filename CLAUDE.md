@@ -357,10 +357,11 @@ in `docs/adr/`.
   host click-through with two real users owed, phase 2 (the first four checks
   mac_tamper / webhook_forgery / cross_tenant / data_leak, the findings ledger
   with retest and risk-acceptance, the `security` gate folded into certify, the
-  `/security/checks` + `/findings` API, `examples/security/` recipes) built on
+  `/security/checks` + `/findings` API, `examples/security/` recipes, the
+  portal Runs + Findings tabs with the Start form) built on
   `feat/adr-0021-phase-2` 2026-12-27, backend green (worker 1064, orchestrator
-  + report 761); the portal Runs/Findings tabs, the Start form and the host
-  `npm run build` click-through are owed; statuses in the files are kept truthful.
+  + report 761) and the host `npm run build` verified clean; only the
+  running-stack click-through is owed; statuses in the files are kept truthful.
 - `.claude/skills/payprobe-run-and-operate`, `payprobe-config-and-flags` and
   `payprobe-agents` — operator-grade API/env-flag/agent reference, kept current.
 - `docs/history/` — finished build specs, plans and working notes (accurate at
