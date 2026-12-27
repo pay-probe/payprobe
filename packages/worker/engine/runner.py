@@ -27,8 +27,14 @@ from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
-from payprobe_common.redact import redact_at
-from payprobe_common.security_scope import STEP_KINDS, ScopeError, require_technique
+from payprobe_common import security_scope
+from payprobe_common.redact import redact_at, sensitive_paths
+from payprobe_common.security_scope import (
+    STEP_KINDS,
+    ScopeError,
+    active_attacks,
+    require_technique,
+)
 
 from ..adapters.base.base_adapter import StepResult
 from .code_runner import run_code
@@ -130,6 +136,13 @@ def _compare(left: Any, operator: str, right: Any) -> bool:
             return right in left  # type: ignore[operator]
         except TypeError:
             return str(right) in str(left)
+    if operator == "not_contains":
+        if left is None:
+            return True
+        try:
+            return right not in left  # type: ignore[operator]
+        except TypeError:
+            return str(right) not in str(left)
     if operator == "matches":
         try:
             return re.search(str(right), str(left)) is not None
@@ -200,6 +213,112 @@ def _build_trace(
     return lines
 
 
+#: the reserved payload key the runner uses to carry a step's active attack
+#: techniques to its adapter (ADR-0021 phase 2). An adapter reads and removes
+#: it; it never reaches the wire.
+SECURITY_ATTACKS_KEY = "__security_attacks__"
+
+
+def _assertion_dicts(assertions: Any) -> list[dict]:
+    """Normalise assertion results (adapter objects or plain dicts) to
+    ``{field, operator, passed}`` dicts, for the verdict helper."""
+    out: list[dict] = []
+    for a in assertions or []:
+        if isinstance(a, dict):
+            out.append(
+                {
+                    "field": a.get("field", ""),
+                    "operator": a.get("operator", ""),
+                    "passed": a.get("passed", True),
+                }
+            )
+        else:
+            out.append(
+                {
+                    "field": getattr(a, "field", ""),
+                    "operator": getattr(a, "operator", ""),
+                    "passed": getattr(a, "passed", True),
+                }
+            )
+    return out
+
+
+def _security_verdict(
+    check: dict, target: str, *, response: Any, assertions: Any, errored: bool
+) -> dict:
+    """Decide a security check-case from a finished step (ADR-0021 phase 2).
+
+    ``safe`` — the control held: the step's assertions all passed and, when the
+    check scans the response, nothing sensitive was in it. ``unsafe`` — a
+    control-assertion failed or the response leaked. ``error`` — the step did
+    not produce a usable response, so the case is undecided (it never opens or
+    closes a finding).
+
+    The detail names field paths only, never values: it becomes a permanent
+    finding row (invariant #8)."""
+    cid = str(check.get("id") or "")
+    case = str(check.get("case") or cid)
+    base = {"check": cid, "case": case, "target": target}
+    if errored:
+        return {**base, "verdict": "error", "detail": {"reason": "the step did not complete"}}
+    leaked: list[str] = sensitive_paths(response) if check.get("scan_response") else []
+    failed = [a for a in _assertion_dicts(assertions) if not a["passed"]]
+    if leaked:
+        return {
+            **base,
+            "verdict": "unsafe",
+            "detail": {"leaked_at": leaked, "note": "a response returned sensitive data"},
+        }
+    if failed:
+        return {
+            **base,
+            "verdict": "unsafe",
+            "detail": {
+                "failed_controls": [
+                    {"field": a["field"], "operator": a["operator"]} for a in failed
+                ]
+            },
+        }
+    return {**base, "verdict": "safe", "detail": {}}
+
+
+def _eval_http_assertions(response: Any, rules: list[dict]) -> list[dict]:
+    """Evaluate a security check's assertions against an HTTP node response
+    (``{status_code, headers, body, ...}``), returning ``{field, operator,
+    expected, actual, passed}`` dicts. Field paths are dotted (``body.pan``)."""
+    out: list[dict] = []
+    for rule in rules or []:
+        field = rule.get("field", "")
+        operator = rule.get("operator", "eq")
+        expected = rule.get("expected")
+        actual = _resolve_path(response, field)
+        out.append(
+            {
+                "field": field,
+                "operator": operator,
+                "expected": expected,
+                "actual": actual,
+                "passed": _compare(actual, operator, expected),
+            }
+        )
+    return out
+
+
+def _resolve_path(obj: Any, path: str) -> Any:
+    cur = obj
+    for part in str(path).split("."):
+        if isinstance(cur, dict):
+            cur = cur.get(part)
+        elif isinstance(cur, list):
+            try:
+                cur = cur[int(part)]
+            except (ValueError, IndexError):
+                return None
+        else:
+            return None
+    return cur
+
+
 @dataclass
 class StepOutcome:
     step_id: str
@@ -226,6 +345,11 @@ class StepOutcome:
     #: ``{"route": "error_port"|"stop"|"next"|"break"|"ignore",
     #: "status": <original failed/error>}``. ``None`` on the legacy route.
     failure_route: dict | None = None
+    #: Set when the step carried a security ``check`` block (ADR-0021 phase 2):
+    #: ``{"check", "case", "verdict": "safe"|"unsafe"|"error", "target",
+    #: "detail"}``. The orchestrator turns ``unsafe`` into a finding. The detail
+    #: names field paths only, never values (invariant #8).
+    security_check: dict | None = None
 
 
 def _sub_failure(sub_result: ScenarioResult) -> str:
@@ -1195,8 +1319,11 @@ class GraphExecutor:
         if refusal:
             method = str(cfg.get("method", "GET")).upper()
             return await self._refuse_step(step, refusal, "http", method, scenario_id, phase)
+        attacks = active_attacks(step, self.security_scope)
+        check_block = step.get("check") if isinstance(step.get("check"), dict) else None
         start = time.monotonic()
-        res = await run_http(cfg, context, self.security_scope)
+        with security_scope.applying(attacks):
+            res = await run_http(cfg, context, self.security_scope)
         duration = int((time.monotonic() - start) * 1000)
         context[step["id"]] = {"request": res.request, "response": res.response}
         outcome = StepOutcome(
@@ -1209,6 +1336,18 @@ class GraphExecutor:
             response=res.response,
             error=res.error,
         )
+        if check_block:
+            # a security check on an http step: evaluate its control-assertions
+            # against the response and decide the verdict (ADR-0021 phase 2).
+            asserts = _eval_http_assertions(res.response, step.get("assertions") or [])
+            outcome.assertions = asserts
+            outcome.security_check = _security_verdict(
+                check_block,
+                "http",
+                response=res.response,
+                assertions=asserts,
+                errored=bool(res.error and not res.response),
+            )
         await self._emit(outcome, scenario_id, phase)
         return outcome
 
@@ -1392,10 +1531,16 @@ class GraphExecutor:
             return outcome
 
         started_at_ms = int(time.time() * 1000)
+        # a security run: which built attacks this step applies, bound to the
+        # step for the duration of the dispatch (ADR-0021 phase 2). require_technique
+        # ran in _security_refusal above, so only allowed techniques reach here.
+        attacks = active_attacks(step, self.security_scope)
+        check_block = step.get("check") if isinstance(step.get("check"), dict) else None
         try:
             # the executor (engine) holds the adapter instance and evaluates the
             # scenario's assertions against the response via adapter.assert_response
-            sr: StepResult = await execute_step(target, action, payload, assertion_rules)
+            with security_scope.applying(attacks):
+                sr: StepResult = await execute_step(target, action, payload, assertion_rules)
         except Exception as exc:  # adapter blew up  # noqa: BLE001 - deliberate catch-all
             outcome = StepOutcome(
                 step_id=step_id,
@@ -1417,6 +1562,14 @@ class GraphExecutor:
                     {"level": "error", "msg": f"{type(exc).__name__}: {exc}"},
                 ],
             )
+            if check_block:
+                outcome.security_check = {
+                    "check": str(check_block.get("id") or ""),
+                    "case": str(check_block.get("case") or check_block.get("id") or ""),
+                    "target": display_target,
+                    "verdict": "error",
+                    "detail": {"reason": "the step did not complete"},
+                }
             await self._emit(outcome, scenario_id, phase)
             return outcome
 
@@ -1450,6 +1603,14 @@ class GraphExecutor:
             trace=_build_trace(display_target, action, sr, status, override_env),
             environment_override=override_env,
         )
+        if check_block:
+            outcome.security_check = _security_verdict(
+                check_block,
+                display_target,
+                response=sr.response_payload,
+                assertions=sr.assertions,
+                errored=bool(sr.error and not sr.response_payload),
+            )
         await self._emit(outcome, scenario_id, phase)
         return outcome
 

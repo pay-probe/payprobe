@@ -486,6 +486,33 @@ def redact_payload(payload: Any) -> Any:
     return _redact(payload, 0, None)
 
 
+def sensitive_paths(payload: Any) -> list[str]:
+    """Field paths in ``payload`` that hold a value the redactor would mask or
+    remove — a full PAN, PIN, PIN block, CVV, track data, an HSM command or a
+    key in the clear. The data-leak check of a security run (ADR-0021) uses this
+    to say *where* a response leaked, never the value. Computed by comparing the
+    payload with its redacted copy: a path differs exactly where something
+    sensitive was present. Never raises."""
+    out: list[str] = []
+    try:
+        _diff_paths(payload, redact_payload(payload), "", out)
+    except Exception:  # noqa: BLE001 - a scan must never raise into a run
+        return out
+    return sorted(set(out))
+
+
+def _diff_paths(orig: Any, red: Any, path: str, out: list[str]) -> None:
+    if isinstance(orig, dict) and isinstance(red, dict):
+        for k in orig:
+            child = f"{path}.{k}" if path else str(k)
+            _diff_paths(orig.get(k), red.get(k), child, out)
+    elif isinstance(orig, list) and isinstance(red, list) and len(orig) == len(red):
+        for i, (a, b) in enumerate(zip(orig, red)):
+            _diff_paths(a, b, f"{path}[{i}]", out)
+    elif orig != red:
+        out.append(path or "(root)")
+
+
 # -- finding card numbers (the outbound check of a security run) --------------
 
 #: DEs that carry a card number: the PAN, the extended PAN and the two tracks.

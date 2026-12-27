@@ -131,6 +131,10 @@ class BaseAdapter(ABC):
                 "present": lambda a, e: a is not None,
                 "absent": lambda a, e: a is None,
                 "contains": lambda a, e: e in str(a),
+                # the response must NOT carry the expected substring (ADR-0021:
+                # a data-leak check asserts a field it sent is not echoed back).
+                # A missing field passes: absence cannot leak.
+                "not_contains": lambda a, e: a is None or str(e) not in str(a),
             }
             return ops[operator](actual, expected)
         except (TypeError, KeyError):

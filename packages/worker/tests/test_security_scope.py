@@ -438,11 +438,20 @@ def test_an_attack_option_needs_a_scope_that_lists_its_technique():
     with pytest.raises(ScopeError) as exc:
         ss.require_technique(step, verified(techniques=["frame_fuzz"]))
     assert exc.value.reason == "scope_required"
-    # listed: the check passes, and the phase that builds the attack takes over
-    with pytest.raises(ScopeError) as exc:
-        ss.require_technique(step, verified())
-    assert exc.value.reason == "not_implemented"
+    # listed and built (ADR-0021 phase 2): the check passes and the worker
+    # applies the attack. active_attacks then reports the technique.
+    ss.require_technique(step, verified())
+    assert ss.active_attacks(step, verified()) == {"mac_tamper"}
     ss.require_technique({"id": "s2"}, None)  # no attack option: nothing to check
+
+
+def test_a_listed_but_unbuilt_technique_is_refused_not_implemented(monkeypatch):
+    # an option whose technique is not yet built is never ignored silently
+    monkeypatch.setattr(ss, "BUILT_TECHNIQUES", frozenset())
+    with pytest.raises(ScopeError) as exc:
+        ss.require_technique({"id": "s1", "tamper_after_mac": True}, verified())
+    assert exc.value.reason == "not_implemented"
+    assert ss.active_attacks({"id": "s1", "tamper_after_mac": True}, verified()) == set()
 
 
 def test_attack_options_are_found_anywhere_in_a_document():

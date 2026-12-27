@@ -772,29 +772,321 @@ async def test_an_attack_option_outside_a_security_run_fails_with_scope_required
     assert sent(approved) == []
 
 
-async def test_an_attack_option_inside_a_scope_is_refused_as_not_built_never_ignored(switch):
-    approved, _o, (port, _) = switch
-    env = {
-        "adapters": {"sw": tcp_cfg(port)},
-        ss.ENV_KEY: signed_scope([tcp_target(port)], techniques=["mac_tamper"]),
+#: AES-CMAC test key (RFC 4493 vector, never a real key). On DE 128 so it sits
+#: above the DE 70 the ISO 8583 health probe carries.
+CMAC_KEY = "2B7E151628AED2A6ABF7158809CF4F3C"
+MAC_BLOCK = {"field": 128, "algorithm": "aes_cmac", "key": CMAC_KEY}
+
+
+def _security_checks(summary):
+    """Every security_checks verdict a run summary carries."""
+    return [c for sc in summary["scenarios"] for c in sc.get("security_checks", [])]
+
+
+async def _mac_listener(on_failure):
+    """An ISO 8583 listener that verifies the MAC on DE 128. ``reject`` declines
+    a wrong MAC (a safe application); ``warn`` notes it but still approves (an
+    unsafe one). Returns ``(responder, port)``."""
+    cfg = {
+        "protocol": "iso8583",
+        "default": {"echo": ["11", "37"], "set": {"39": "00"}},
+        "validate": {"on_error": {"39": "30"}},
+        "mac": {**MAC_BLOCK, "on_failure": on_failure},
     }
-    sc = scenario(
+    r = TcpResponder(cfg)
+    return r, await r.start()
+
+
+def _mac_scenario(case):
+    return scenario(
         {
-            "id": "auth",
+            "id": "mac",
             "target": "sw",
             "action": "send_0200",
-            "payload": {"pan": TEST_PAN},
+            "payload": {"pan": TEST_PAN, "amount": 100},
             "tamper_after_mac": True,
+            "check": {"id": "mac_tamper", "case": case},
+            # the control held when the tampered message was declined (DE 39 ≠ 00)
+            "assertions": [{"field": "response_code", "operator": "ne", "expected": "00"}],
         }
     )
+
+
+async def _run_mac_tamper(port):
+    env = {
+        "adapters": {"sw": tcp_cfg(port, mac={**MAC_BLOCK, "on_failure": "reject"})},
+        ss.ENV_KEY: signed_scope([tcp_target(port)], techniques=["mac_tamper"]),
+    }
     engine = WorkerEngine(env, InMemorySink())
     engine.phase1_retry_delay_sec = 0
     try:
-        summary = await engine.run_scenario_batch([sc], "run-1")
+        return await engine.run_scenario_batch([_mac_scenario("de64")], "run-1")
     finally:
         await engine.teardown()
-    assert "not_implemented" in step_errors(summary)[0][2]
-    assert sent(approved) == []
+
+
+async def test_mac_tamper_passes_against_a_verifying_application():
+    """A safe application verifies the MAC and declines a tampered message."""
+    r, port = await _mac_listener("reject")
+    try:
+        summary = await _run_mac_tamper(port)
+    finally:
+        await r.stop()
+    checks = _security_checks(summary)
+    assert checks == [
+        {"check": "mac_tamper", "case": "de64", "target": "sw", "verdict": "safe", "detail": {}}
+    ]
+    assert len(sent(r)) == 1  # the attack did reach the application
+
+
+async def test_mac_tamper_fails_against_an_application_that_does_not_enforce():
+    """An unsafe application notes the bad MAC but approves anyway: unsafe."""
+    r, port = await _mac_listener("warn")
+    try:
+        summary = await _run_mac_tamper(port)
+    finally:
+        await r.stop()
+    checks = _security_checks(summary)
+    assert len(checks) == 1
+    assert checks[0]["verdict"] == "unsafe"
+    assert checks[0]["check"] == "mac_tamper"
+    # the detail names the control that did not hold, never a value
+    assert checks[0]["detail"]["failed_controls"][0]["field"] == "response_code"
+
+
+# -- webhook_forgery, data_leak, cross_tenant (ADR-0021 phase 2) ---------------
+
+
+class _App:
+    """A small aiohttp app on loopback for the http-based checks."""
+
+    def __init__(self):
+        self._runner = None
+        self.port = 0
+
+    async def start(self, routes):
+        app = web.Application()
+        for method, path, handler in routes:
+            app.router.add_route(method, path, handler)
+        self._runner = web.AppRunner(app)
+        await self._runner.setup()
+        site = web.TCPSite(self._runner, "127.0.0.1", 0)
+        await site.start()
+        self.port = site._server.sockets[0].getsockname()[1]
+        return self.port
+
+    async def stop(self):
+        if self._runner:
+            await self._runner.cleanup()
+
+
+async def _run_http_check(port, step):
+    env = {
+        "adapters": {},
+        ss.ENV_KEY: signed_scope(
+            [http_target(port)], techniques=["webhook_forgery", "cross_tenant"]
+        ),
+    }
+    engine = WorkerEngine(env, InMemorySink())
+    engine.phase1_retry_delay_sec = 0
+    try:
+        return await engine.run_scenario_batch([scenario(step)], "run-1")
+    finally:
+        await engine.teardown()
+
+
+async def test_webhook_forgery_passes_against_a_verifying_receiver():
+    async def ok(request):
+        if request.headers.get("X-Signature") != "sig-correct":
+            return web.json_response({"error": "bad signature"}, status=401)
+        return web.json_response({"accepted": True})
+
+    app = _App()
+    port = await app.start([("POST", "/webhook", ok)])
+    try:
+        summary = await _run_http_check(
+            port,
+            {
+                "id": "wh",
+                "kind": "http",
+                "forge_signature": True,
+                "signature_header": "X-Signature",
+                "check": {"id": "webhook_forgery", "case": "unsigned"},
+                "config": {
+                    "method": "POST",
+                    "url": f"http://127.0.0.1:{port}/webhook",
+                    "sendHeaders": True,
+                    "headers": [{"name": "X-Signature", "value": "sig-correct"}],
+                    "sendBody": True,
+                    "contentType": "json",
+                    "body": {"event": "paid"},
+                },
+                # control held when the forged call is refused
+                "assertions": [{"field": "status_code", "operator": "eq", "expected": 401}],
+            },
+        )
+    finally:
+        await app.stop()
+    assert _security_checks(summary) == [
+        {
+            "check": "webhook_forgery",
+            "case": "unsigned",
+            "target": "http",
+            "verdict": "safe",
+            "detail": {},
+        }
+    ]
+
+
+async def test_webhook_forgery_fails_against_a_receiver_that_does_not_verify():
+    async def accept_all(request):
+        return web.json_response({"accepted": True})
+
+    app = _App()
+    port = await app.start([("POST", "/webhook", accept_all)])
+    try:
+        summary = await _run_http_check(
+            port,
+            {
+                "id": "wh",
+                "kind": "http",
+                "forge_signature": True,
+                "signature_header": "X-Signature",
+                "check": {"id": "webhook_forgery", "case": "unsigned"},
+                "config": {
+                    "method": "POST",
+                    "url": f"http://127.0.0.1:{port}/webhook",
+                    "sendHeaders": True,
+                    "headers": [{"name": "X-Signature", "value": "sig-correct"}],
+                    "sendBody": True,
+                    "contentType": "json",
+                    "body": {"event": "paid"},
+                },
+                "assertions": [{"field": "status_code", "operator": "eq", "expected": 401}],
+            },
+        )
+    finally:
+        await app.stop()
+    checks = _security_checks(summary)
+    assert len(checks) == 1 and checks[0]["verdict"] == "unsafe"
+
+
+async def test_data_leak_detects_a_card_echoed_in_a_response():
+    async def leaky(request):
+        body = await request.json()
+        return web.json_response({"status": "ok", "pan": body.get("pan")})
+
+    app = _App()
+    port = await app.start([("POST", "/pay", leaky)])
+    try:
+        summary = await _run_http_check(
+            port,
+            {
+                "id": "leak",
+                "kind": "http",
+                "check": {"id": "data_leak", "case": "echo", "scan_response": True},
+                "config": {
+                    "method": "POST",
+                    "url": f"http://127.0.0.1:{port}/pay",
+                    "sendBody": True,
+                    "contentType": "json",
+                    "body": {"pan": TEST_PAN},
+                },
+            },
+        )
+    finally:
+        await app.stop()
+    checks = _security_checks(summary)
+    assert len(checks) == 1 and checks[0]["verdict"] == "unsafe"
+    assert "body.pan" in checks[0]["detail"]["leaked_at"]
+    # the leaked number itself is never in the verdict (invariant #8)
+    assert TEST_PAN not in str(checks[0])
+
+
+async def test_data_leak_passes_when_the_response_is_masked():
+    async def masked(request):
+        return web.json_response({"status": "ok", "pan": "400000******7899"})
+
+    app = _App()
+    port = await app.start([("POST", "/pay", masked)])
+    try:
+        summary = await _run_http_check(
+            port,
+            {
+                "id": "leak",
+                "kind": "http",
+                "check": {"id": "data_leak", "case": "echo", "scan_response": True},
+                "config": {
+                    "method": "POST",
+                    "url": f"http://127.0.0.1:{port}/pay",
+                    "sendBody": True,
+                    "contentType": "json",
+                    "body": {"pan": TEST_PAN},
+                },
+            },
+        )
+    finally:
+        await app.stop()
+    assert _security_checks(summary)[0]["verdict"] == "safe"
+
+
+async def test_cross_tenant_passes_when_the_resource_is_tenant_scoped():
+    async def scoped(request):
+        # tenant B's token may not read tenant A's resource
+        if request.headers.get("X-Tenant") != "tenant-a":
+            return web.json_response({"error": "forbidden"}, status=403)
+        return web.json_response({"amount": 100})
+
+    app = _App()
+    port = await app.start([("GET", "/tenants/a/orders/1", scoped)])
+    try:
+        summary = await _run_http_check(
+            port,
+            {
+                "id": "xt",
+                "kind": "http",
+                "use_other_tenant": True,
+                "check": {"id": "cross_tenant", "case": "read"},
+                "config": {
+                    "method": "GET",
+                    "url": f"http://127.0.0.1:{port}/tenants/a/orders/1",
+                    "sendHeaders": True,
+                    "headers": [{"name": "X-Tenant", "value": "tenant-b"}],
+                },
+                "assertions": [{"field": "status_code", "operator": "eq", "expected": 403}],
+            },
+        )
+    finally:
+        await app.stop()
+    assert _security_checks(summary)[0]["verdict"] == "safe"
+
+
+async def test_cross_tenant_fails_when_the_resource_is_not_scoped():
+    async def unscoped(request):
+        return web.json_response({"amount": 100})
+
+    app = _App()
+    port = await app.start([("GET", "/tenants/a/orders/1", unscoped)])
+    try:
+        summary = await _run_http_check(
+            port,
+            {
+                "id": "xt",
+                "kind": "http",
+                "use_other_tenant": True,
+                "check": {"id": "cross_tenant", "case": "read"},
+                "config": {
+                    "method": "GET",
+                    "url": f"http://127.0.0.1:{port}/tenants/a/orders/1",
+                    "sendHeaders": True,
+                    "headers": [{"name": "X-Tenant", "value": "tenant-b"}],
+                },
+                "assertions": [{"field": "status_code", "operator": "eq", "expected": 403}],
+            },
+        )
+    finally:
+        await app.stop()
+    assert _security_checks(summary)[0]["verdict"] == "unsafe"
 
 
 # -- sites a security run may not use -------------------------------------------
