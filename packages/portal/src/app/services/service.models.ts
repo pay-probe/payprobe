@@ -391,6 +391,127 @@ export function ago(iso: string | null | undefined, now = Date.now()): string {
   return `${Math.floor(h / 24)}d ago`;
 }
 
+// -- the status board (orchestrator `/services/status`, Decision 15) ---------
+
+/** Worst last, as the orchestrator orders them (`run_store.SERVICE_VERDICTS`). */
+export const VERDICTS = ["passed", "blocked", "error", "failed"] as const;
+export type ServiceVerdict = (typeof VERDICTS)[number];
+
+/** One row of the board: the run that finished last in one environment and
+ *  reached the service. */
+export interface ServiceStatusRow {
+  service: string;
+  environment: string;
+  run_id: string;
+  verdict: string;
+  finished_at: string | null;
+}
+
+/** The services a run reached, as the run record stamps them. */
+export type RunServices = Record<string, { scenario_ids?: string[] }>;
+
+/** The board grouped by service name, environments in name order. */
+export function statusByService(
+  rows: readonly ServiceStatusRow[],
+): Map<string, ServiceStatusRow[]> {
+  const out = new Map<string, ServiceStatusRow[]>();
+  for (const r of rows) {
+    const list = out.get(r.service);
+    if (list) list.push(r);
+    else out.set(r.service, [r]);
+  }
+  for (const list of out.values())
+    list.sort((a, b) => a.environment.localeCompare(b.environment));
+  return out;
+}
+
+/** How bad a verdict is: 0 for passed, higher is worse. A verdict this page
+ *  does not know ranks with `error`, the way the orchestrator files one. */
+export function verdictRank(v: string): number {
+  const i = (VERDICTS as readonly string[]).indexOf(v);
+  return i < 0 ? VERDICTS.indexOf("error") : i;
+}
+
+export function verdictTone(v: string): BadgeTone {
+  switch (v) {
+    case "passed":
+      return "success";
+    case "blocked":
+      return "warning";
+    default:
+      return "danger";
+  }
+}
+
+export function verdictIcon(v: string): string {
+  switch (v) {
+    case "passed":
+      return "check-circle";
+    case "blocked":
+      return "minus";
+    case "failed":
+      return "x";
+    default:
+      return "alert-circle";
+  }
+}
+
+/** What a verdict means, for a tooltip. */
+export function verdictHint(v: string): string {
+  switch (v) {
+    case "passed":
+      return "every scenario that reached the service passed";
+    case "blocked":
+      return "a scenario that reaches the service did not run: a component it needs was unhealthy";
+    case "failed":
+      return "a scenario that reached the service failed";
+    default:
+      return "a scenario that reaches the service ended in an error";
+  }
+}
+
+/** The tooltip of one chip: "uat: failed 3h ago. A scenario ... Run 1a2b3c4d." */
+export function statusTitle(r: ServiceStatusRow, now = Date.now()): string {
+  const when = ago(r.finished_at, now);
+  return (
+    `${r.environment}: ${r.verdict}${when ? " " + when : ""}. ` +
+    `Last run that reached the service: ${verdictHint(r.verdict)}. ` +
+    `Run ${r.run_id.slice(0, 8)}.`
+  );
+}
+
+/** The chips a narrow row has room for, worst first so that a failure is
+ *  never the one left out, and how many are not shown. */
+export function compactStatus(
+  rows: readonly ServiceStatusRow[],
+  max: number,
+): { shown: ServiceStatusRow[]; hidden: number } {
+  const sorted = [...rows].sort(
+    (a, b) =>
+      verdictRank(b.verdict) - verdictRank(a.verdict) ||
+      a.environment.localeCompare(b.environment),
+  );
+  return {
+    shown: sorted.slice(0, max),
+    hidden: Math.max(0, sorted.length - max),
+  };
+}
+
+/** Why "Run" is not offered for a service, or "". */
+export function runBlocker(
+  scenarios: number,
+  environments: readonly unknown[] | null,
+  environment: string,
+): string {
+  if (scenarios === 0)
+    return "No scenario covers this service, so there is nothing to run.";
+  if (environments === null) return "Loading the environments.";
+  if (!environments.length)
+    return "The orchestrator lists no environment to run against.";
+  if (!environment) return "Pick the environment to run against.";
+  return "";
+}
+
 export interface ListFilter {
   query: string;
   owner: string;

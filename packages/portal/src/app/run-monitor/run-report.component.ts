@@ -82,6 +82,18 @@ import { AgentVerdictsComponent } from "../agents/agent-verdicts.component";
           }}</span>
           <span class="muted">env: {{ detail()!.environment || "—" }}</span>
           <span class="muted">{{ detail()!.scenario_count }} case(s)</span>
+          @if (services().length) {
+            <span
+              class="muted rr__services"
+              title="The registered services this run reached (Services page). A step reaches a service when it uses one of its connections."
+              >services:
+              @for (s of services(); track s.name) {
+                <a class="rr__service" [routerLink]="['/services', s.name]"
+                  >{{ s.name }} ({{ s.scenarios }})</a
+                >
+              }
+            </span>
+          }
           @if (detail()!.started_at) {
             <span class="muted"
               >started {{ detail()!.started_at | date: "medium" }}</span
@@ -675,6 +687,19 @@ import { AgentVerdictsComponent } from "../agents/agent-verdicts.component";
         align-items: center;
         flex-wrap: wrap;
         margin-bottom: 1rem;
+      }
+      .rr__services {
+        display: inline-flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 4px 8px;
+      }
+      .rr__service {
+        color: var(--color-brand, #4a6fa5);
+        text-decoration: none;
+      }
+      .rr__service:hover {
+        text-decoration: underline;
       }
       .reg {
         border: 1px solid var(--color-border);
@@ -1363,6 +1388,14 @@ export class RunReportComponent implements OnInit {
   );
   readonly fixed = computed(() =>
     (this.compare()?.changes ?? []).filter((c) => c.kind === "fixed"),
+  );
+
+  /** The registered services the run reached (ADR-0022), with how many of
+   *  its scenarios reached each. */
+  readonly services = computed(() =>
+    Object.entries(this.detail()?.services ?? {})
+      .map(([name, v]) => ({ name, scenarios: v?.scenario_ids?.length ?? 0 }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
   );
 
   readonly durationMs = computed(() => {

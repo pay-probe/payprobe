@@ -94,6 +94,10 @@ export interface CreateRunRequest {
   scenario_ids?: string[];
   project_id?: string;
   set_id?: string;
+  /** Run every scenario that covers this registered service (ADR-0022).
+   *  A selector of its own: the orchestrator answers 400 when another one
+   *  (`scenarios`, `scenario_ids`, `project_id`, `set_id`) comes with it. */
+  service?: string;
   label?: string;
   debug?: boolean;
   breakpoints?: string[];
@@ -350,4 +354,7 @@ export interface RunDetail {
   started_at: string | null;
   completed_at: string | null;
   summary: RunSummary | null;
+  /** The registered services the run reached (ADR-0022), by name. Empty for
+   *  a run that reached none and for runs older than the stamp. */
+  services?: Record<string, { scenario_ids?: string[] }>;
 }

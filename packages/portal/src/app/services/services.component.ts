@@ -21,10 +21,13 @@ import { PageHeaderComponent } from "../shared/ui/page-header.component";
 import { ServiceAssignComponent } from "./service-assign.component";
 import { ServiceFormComponent, describeError } from "./service-form.component";
 import { ServiceGuideComponent } from "./service-guide.component";
+import { ServiceRunComponent } from "./service-run.component";
+import { ServiceStatusComponent } from "./service-status.component";
 import {
   LIFECYCLES,
   ServiceDetail,
   ServiceScenario,
+  ServiceStatusRow,
   TIERS,
   ago,
   filterActive,
@@ -37,6 +40,9 @@ import {
 } from "./service.models";
 import { ServicesService } from "./services.service";
 import { SERVICES_STYLES } from "./services.styles";
+
+/** One shared empty list, so a row with no result never re-renders. */
+const NO_STATUS: ServiceStatusRow[] = [];
 
 /** What the right pane shows. */
 type Pane = "none" | "view" | "edit" | "new" | "assign";
@@ -60,6 +66,8 @@ type Pane = "none" | "view" | "edit" | "new" | "assign";
     ServiceFormComponent,
     ServiceAssignComponent,
     ServiceGuideComponent,
+    ServiceRunComponent,
+    ServiceStatusComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
@@ -198,6 +206,19 @@ type Pane = "none" | "view" | "edit" | "new" | "assign";
             </button>
           </div>
 
+          @if (svc.boardError() && svc.services().length) {
+            <p class="list-note" role="status">
+              <pp-icon name="info" [size]="13" />
+              <span
+                >Last results are not {{ svc.board() ? "refreshed" : "shown" }}.
+                {{ svc.boardError() }}</span
+              >
+              <button class="linkbtn" (click)="svc.reloadBoard()">
+                Try again
+              </button>
+            </p>
+          }
+
           @for (s of svc.filtered(); track s.name) {
             <button
               class="row"
@@ -242,6 +263,12 @@ type Pane = "none" | "view" | "edit" | "new" | "assign";
                       <span class="chip chip--warn">{{ g }}</span>
                     }
                   </span>
+                }
+                @if (statusRows(s.name).length) {
+                  <app-service-status
+                    [compact]="true"
+                    [rows]="statusRows(s.name)"
+                  />
                 }
               </div>
             </button>
@@ -396,6 +423,54 @@ type Pane = "none" | "view" | "edit" | "new" | "assign";
                       Clear these first. Nothing is cascaded.
                     </div>
                   }
+
+                  <!-- last result per environment, and run -->
+                  <div class="sec">
+                    <div class="sec__head sec__head--wrap">
+                      <pp-icon name="activity" [size]="16" /> Last result per
+                      environment
+                      @if (svc.board()) {
+                        <span class="sec__n">{{
+                          statusRows(d.name).length
+                        }}</span>
+                      }
+                      <span class="spacer"></span>
+                      <app-service-run
+                        [service]="d.name"
+                        [label]="d.title || d.name"
+                        [scenarios]="d.scenarios.length"
+                        [unsupported]="svc.boardMissing()"
+                      />
+                    </div>
+                    @if (statusRows(d.name).length) {
+                      <app-service-status [rows]="statusRows(d.name)" />
+                      @if (svc.boardError(); as be) {
+                        <p class="muted note">
+                          Not refreshed. {{ be }}
+                          <button class="linkbtn" (click)="svc.reloadBoard()">
+                            Try again
+                          </button>
+                        </p>
+                      }
+                    } @else if (svc.boardError(); as be) {
+                      <p class="empty">
+                        The last results are not shown. {{ be }}
+                        <button class="linkbtn" (click)="svc.reloadBoard()">
+                          Try again
+                        </button>
+                      </p>
+                    } @else if (svc.board() === null) {
+                      <p class="muted note">Loading…</p>
+                    } @else {
+                      <p class="empty">
+                        No run has reached this service yet. A result is filed
+                        when a run that names an environment finishes and one of
+                        its scenarios reached a connection of this service.
+                        Debug runs, cancelled runs and runs with an inline
+                        environment file nothing.
+                      </p>
+                    }
+                  </div>
 
                   <!-- interfaces -->
                   <div class="sec">
@@ -731,6 +806,28 @@ type Pane = "none" | "view" | "edit" | "new" | "assign";
       }
       .row__name,
       .row__sub,
+      .list-note {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin: 0;
+        padding: 0.4rem 0.75rem;
+        border-bottom: 1px solid var(--color-border);
+        font-size: 0.74rem;
+        line-height: 1.4;
+        color: var(--color-muted);
+      }
+      .list-note span {
+        flex: 1;
+      }
+      .note {
+        margin: 0.4rem 0 0;
+        font-size: 0.76rem;
+      }
+      .sec__head--wrap {
+        flex-wrap: wrap;
+        align-items: flex-start;
+      }
       .row__gaps {
         display: inline-flex;
         align-items: center;
@@ -987,6 +1084,11 @@ export class ServicesComponent implements OnInit {
       this.pane.set("none");
       this.router.navigate(["/services", name]);
     }
+  }
+
+  /** The board rows of one service, one per environment. */
+  statusRows(name: string): ServiceStatusRow[] {
+    return this.svc.statusOf().get(name) ?? NO_STATUS;
   }
 
   headline(d: ServiceDetail): string {

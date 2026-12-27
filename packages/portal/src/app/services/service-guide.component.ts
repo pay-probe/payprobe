@@ -83,6 +83,32 @@ import { SERVICES_STYLES } from "./services.styles";
           </ul>
         </div>
         <div>
+          <h4>Results and running</h4>
+          <ul>
+            <li>
+              A <strong>result chip</strong> is one environment: the verdict of
+              the run that finished last there and reached the service. It opens
+              that run's report.
+            </li>
+            <li>
+              The verdict is the <strong>worst</strong> of the run's scenarios
+              that reached the service: failed, then error, then blocked, then
+              passed.
+            </li>
+            <li>
+              A result is filed when a run that
+              <strong>names an environment</strong> finishes. Debug runs,
+              cancelled runs, security runs and runs with an inline environment
+              file nothing.
+            </li>
+            <li>
+              <strong>Run</strong> starts one run of every scenario that covers
+              the service, against the environment you pick. Every signed-in
+              user can start it. The scenarios are read when the run starts.
+            </li>
+          </ul>
+        </div>
+        <div>
           <h4>Limits you should know</h4>
           <ul>
             <li>
@@ -93,6 +119,12 @@ import { SERVICES_STYLES } from "./services.styles";
               The list is a <strong>forecast</strong>. A run can differ when
               default-connection resolution is switched off, or when the
               environment defines an adapter of its own for the step.
+            </li>
+            <li>
+              Coverage marked <span class="chip">via call</span> is a forecast
+              only. A run does not wire the steps of a called sub-scenario to
+              the connection they pick, so such a run can file
+              <strong>no result</strong> for the service.
             </li>
             <li>
               <strong>Owner is information.</strong> It restricts nothing: every
