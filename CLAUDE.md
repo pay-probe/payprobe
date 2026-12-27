@@ -354,9 +354,13 @@ in `docs/adr/`.
   signed scope and its guard at every dial site, stop-all, the audit chain,
   the Security menu group with Overview, Authorisations and Audit) built the
   same day behind `PAYPROBE_SECURITY_MODULE`, merged 2026-12-27 (PR #29),
-  host click-through with two real users owed, no attack built, phase 2
-  (first four checks, findings, the gate, the Runs tab with Start) next;
-  statuses in the files are kept truthful.
+  host click-through with two real users owed, phase 2 (the first four checks
+  mac_tamper / webhook_forgery / cross_tenant / data_leak, the findings ledger
+  with retest and risk-acceptance, the `security` gate folded into certify, the
+  `/security/checks` + `/findings` API, `examples/security/` recipes) built on
+  `feat/adr-0021-phase-2` 2026-12-27, backend green (worker 1064, orchestrator
+  + report 761); the portal Runs/Findings tabs, the Start form and the host
+  `npm run build` click-through are owed; statuses in the files are kept truthful.
 - `.claude/skills/payprobe-run-and-operate`, `payprobe-config-and-flags` and
   `payprobe-agents` — operator-grade API/env-flag/agent reference, kept current.
 - `docs/history/` — finished build specs, plans and working notes (accurate at

@@ -1,0 +1,24 @@
+{
+  "id": "security-cross-tenant",
+  "name": "Check 6 — one tenant reads another tenant's resource",
+  "description": "Request tenant A's resource while presenting tenant B's identity. A safe application scopes the read to the caller's tenant and refuses (HTTP 403); an unsafe one returns A's data. use_other_tenant marks the step as a cross-tenant attempt and runs only inside a security run whose record lists the cross_tenant technique. Set the URL to tenant A's resource and the identity header/token to tenant B's.",
+  "tags": ["security", "cross_tenant", "example"],
+  "test_class": "e2e",
+  "steps": [
+    {
+      "id": "cross-tenant-read",
+      "kind": "http",
+      "use_other_tenant": true,
+      "check": { "id": "cross_tenant", "case": "read" },
+      "config": {
+        "method": "GET",
+        "url": "http://your-test-app.internal/tenants/tenant-a/orders/1",
+        "sendHeaders": true,
+        "headers": [{ "name": "X-Tenant", "value": "tenant-b" }]
+      },
+      "assertions": [
+        { "field": "status_code", "operator": "eq", "expected": 403 }
+      ]
+    }
+  ]
+}

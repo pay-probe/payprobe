@@ -1,0 +1,21 @@
+{
+  "id": "security-mac-tamper",
+  "name": "Check 1 — MAC not verified",
+  "description": "Send a 0200 whose MAC on DE 128 is deliberately wrong. A safe application verifies the MAC and declines (DE 39 != 00); an unsafe one approves. The attack option tamper_after_mac runs only inside a security run whose record lists the mac_tamper technique. Point 'target' at your ISO 8583 connection (one with a mac block on DE 128).",
+  "tags": ["security", "mac_tamper", "example"],
+  "test_class": "e2e",
+  "steps": [
+    {
+      "id": "tampered-auth",
+      "kind": "action",
+      "target": "switch",
+      "action": "send_0200",
+      "payload": { "pan": "4000001234567899", "amount": 100 },
+      "tamper_after_mac": true,
+      "check": { "id": "mac_tamper", "case": "de128" },
+      "assertions": [
+        { "field": "response_code", "operator": "ne", "expected": "00" }
+      ]
+    }
+  ]
+}

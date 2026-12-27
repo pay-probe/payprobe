@@ -1,0 +1,14 @@
+{
+  "description": "UNSAFE application for the mac_tamper check: an ISO 8583 responder that notes a bad MAC but approves the message anyway (on_failure: warn). The tampered message is approved with DE 39 = 00, so the check fails and a finding opens. Test key only.",
+  "host": "0.0.0.0",
+  "port": 7011,
+  "protocol": "iso8583",
+  "framing": { "length_prefix_bytes": 2, "length_byte_order": "big", "encoding": "ascii" },
+  "mac": {
+    "field": 128,
+    "algorithm": "aes_cmac",
+    "key": "2B7E151628AED2A6ABF7158809CF4F3C",
+    "on_failure": "warn"
+  },
+  "default": { "echo": ["11", "37"], "set": { "39": "00" } }
+}
