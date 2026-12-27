@@ -4,6 +4,7 @@ These exercise the *config* surface the general assistant drives, with no LLM or
 network involved: the loop hands the registry a tool name + args, the registry
 mutates real (in-memory) stores, and the journal can undo every write.
 """
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -23,6 +24,9 @@ from api.format_store import FormatStore
 from api.network_flow_store import NetworkFlowStore
 from api.participant_flow_store import ParticipantFlowStore
 from api.participant_group_store import ParticipantGroupStore
+from api.service_index import ServiceIndex
+from api.service_store import ServiceStore
+from api.store import SQLiteScenarioStore
 from api.table_store import TableStore
 from api.variable_store import VariableStore
 
@@ -39,8 +43,27 @@ def _ctx(**kw) -> ToolContext:
         network_flows=NetworkFlowStore(":memory:"),
         participant_flows=ParticipantFlowStore(":memory:"),
         participant_groups=ParticipantGroupStore(":memory:"),
+        # the delete guard reads the registry's index (ADR-0022)
+        services=ServiceStore(":memory:"),
+        service_index=ServiceIndex(),
+        store=SQLiteScenarioStore(":memory:"),
     )
+    kw.setdefault("run_async", asyncio.run)
     return ToolContext(stores=stores, journal=ChangeJournal(), **kw)
+
+
+def _scenario(ctx: ToolContext, name: str, steps: list[dict]) -> str:
+    from models.scenario import ScenarioDraft
+
+    draft = ScenarioDraft.model_validate({"name": name, "steps": steps})
+    return asyncio.run(ctx.stores.store.create(draft)).id
+
+
+def _step(step_id: str, target: str = "tcp_iso8583", connection: str | None = None) -> dict:
+    step = {"id": step_id, "kind": "action", "target": target, "action": "send"}
+    if connection:
+        step["config"] = {"connection": connection}
+    return step
 
 
 # -- registry shape -----------------------------------------------------------
@@ -116,12 +139,86 @@ def test_invalid_connection_config_rejected():
     assert out["ok"] is False and out["guardrail"] is False
 
 
-def test_delete_connection_blocked_when_referenced():
-    ctx = _ctx(referenced_connections={"switch"})
+def test_delete_connection_blocked_while_a_step_picks_it():
+    ctx = _ctx()
+    dispatch(ctx, "upsert_connection", {"name": "switch", "config": {"port": 5000}})
+    _scenario(ctx, "Purchase", [_step("s1", connection="switch")])
+    out = dispatch(ctx, "delete_connection", {"name": "switch"})
+    assert out["ok"] is False and out["guardrail"] is True
+    assert "1 scenario(s): 'Purchase'" in out["error"]
+    assert ctx.stores.connections.get("switch") is not None  # not deleted
+    # refused before the delete was journalled: only the upsert is on record
+    assert [r.tool for r in ctx.journal.records] == ["upsert_connection"]
+
+
+def test_delete_connection_blocked_while_it_is_the_default_of_a_bare_step():
+    """ADR-0022 defect 2. The old guard searched the scenario text for the
+    quoted name, so a connection used only as the default of its type looked
+    unused and a model could delete it."""
+    ctx = _ctx()
+    dispatch(ctx, "upsert_connection",
+             {"name": "sw_default", "config": {"port": 5000, "default": True}})
+    _scenario(ctx, "Bare purchase", [_step("s1")])  # names no connection anywhere
+    out = dispatch(ctx, "delete_connection", {"name": "sw_default"})
+    assert out["ok"] is False and out["guardrail"] is True
+    assert "'Bare purchase' (as the default of its type)" in out["error"]
+    assert ctx.stores.connections.get("sw_default") is not None
+
+
+def test_delete_connection_blocked_while_a_step_picks_a_group_it_is_in():
+    from api.participant_group_store import ParticipantGroupDraft
+
+    ctx = _ctx()
+    dispatch(ctx, "upsert_connection", {"name": "iss_a", "config": {"port": 7101}})
+    ctx.stores.participant_groups.create(ParticipantGroupDraft(
+        name="issuers", members=[{"connection": "iss_a"}]))
+    _scenario(ctx, "Via the group", [_step("s1", connection="issuers")])
+    out = dispatch(ctx, "delete_connection", {"name": "iss_a"})
+    assert out["ok"] is False and out["guardrail"] is True and "Via the group" in out["error"]
+
+
+def test_a_name_that_only_appears_as_text_no_longer_blocks_the_delete():
+    """What the text search caught and the index does not, on purpose. A bare
+    step whose ``target`` spells a connection's name does not reach that
+    connection: the run wires a pick, a group or the type default, never a
+    target (``orchestrator/tests/test_service_runs.py``). The same for a name
+    inside a payload."""
+    ctx = _ctx()
+    dispatch(ctx, "upsert_connection", {"name": "legacy_sw", "config": {"port": 5000}})
+    _scenario(ctx, "Names it as a target", [
+        _step("s1", target="legacy_sw"),
+        {**_step("s2", target="http"), "payload": {"note": "legacy_sw"}},
+    ])
+    out = dispatch(ctx, "delete_connection", {"name": "legacy_sw"})
+    assert out["ok"], out
+
+
+def test_a_refused_delete_names_five_scenarios_and_counts_the_rest():
+    ctx = _ctx()
+    dispatch(ctx, "upsert_connection", {"name": "switch", "config": {"port": 5000}})
+    for i in range(7):
+        _scenario(ctx, f"Case {i}", [_step("s1", connection="switch")])
+    out = dispatch(ctx, "delete_connection", {"name": "switch"})
+    assert "7 scenario(s)" in out["error"] and "and 2 more" in out["error"]
+    assert out["error"].count("'Case ") == 5
+
+
+def test_delete_connection_is_refused_when_the_index_cannot_be_read():
+    """A guard that cannot see refuses. Without the bridge to the event loop
+    the in-process backend cannot read the scenario side of the index."""
+    ctx = _ctx(run_async=None)
     dispatch(ctx, "upsert_connection", {"name": "switch", "config": {"port": 5000}})
     out = dispatch(ctx, "delete_connection", {"name": "switch"})
     assert out["ok"] is False and out["guardrail"] is True
-    assert ctx.stores.connections.get("switch") is not None  # not deleted
+    assert "cannot check" in out["error"] and "nothing was deleted" in out["error"]
+    assert ctx.stores.connections.get("switch") is not None
+
+
+def test_the_context_takes_no_caller_supplied_reference_set():
+    """The guard has one source, the backend. A caller cannot switch it off
+    by handing in an empty set, which is what agent-hub did until 2026-12-27."""
+    with pytest.raises(TypeError):
+        _ctx(referenced_connections=set())
 
 
 def test_delete_connection_revert_restores():

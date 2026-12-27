@@ -246,11 +246,16 @@ def test_a_store_used_alone_checks_the_name_only_when_wired():
 # -- the change journal still restores (CLAUDE.md invariant 2) ---------------------------
 
 
-def _tool_ctx():
-    """A tool context over the app's stores, as the in-process assistant builds it."""
+def _tool_ctx(client):
+    """A tool context over the app's stores, as the in-process assistant
+    builds it: sync handlers, with a bridge to the app's event loop."""
     from api.agent_tools import ChangeJournal, ToolContext
 
-    return ToolContext(stores=app.state, journal=ChangeJournal())
+    async def _run(coro):
+        return await coro
+
+    return ToolContext(stores=app.state, journal=ChangeJournal(),
+                       run_async=lambda coro: client.portal.call(_run, coro))
 
 
 def test_a_revert_brings_back_the_membership_while_the_service_exists(client):
@@ -258,7 +263,7 @@ def test_a_revert_brings_back_the_membership_while_the_service_exists(client):
 
     svc(client, "switch")
     conn(client, "acq", service="switch", port=7000)
-    ctx = _tool_ctx()
+    ctx = _tool_ctx(client)
     assert dispatch(ctx, "upsert_connection", {"name": "acq", "config": {"adapter": "tcp", "port": 7001}})["ok"]
     assert client.get("/connections/acq").json()["service"] == ""  # the write replaced it
 
@@ -273,7 +278,7 @@ def test_a_revert_still_restores_a_connection_whose_service_was_deleted_since(cl
     svc(client, "switch")
     conn(client, "acq", service="switch", port=7000)
     conn(client, "gone", service="switch", port=7100)
-    ctx = _tool_ctx()
+    ctx = _tool_ctx(client)
     # a journalled update and a journalled delete, both with `before` naming the service
     assert dispatch(ctx, "upsert_connection", {"name": "acq", "config": {"adapter": "tcp", "port": 7001}})["ok"]
     assert dispatch(ctx, "delete_connection", {"name": "gone"})["ok"]
@@ -410,6 +415,98 @@ def test_a_call_node_covers_what_its_sub_scenario_covers(client):
     assert hsm[top]["connections"] == ["hsm_cmd"]
     switch = covering(client, "switch")
     assert switch[top]["via"] == "direct" and leaf not in switch and middle not in switch
+
+
+# -- phase 2: which scenarios reach a connection (defect 2) ------------------------------
+
+
+def usage(client, name: str) -> dict[str, list[str]]:
+    r = client.get(f"/connections/{name}/usage")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["connection"] == name and body["total"] == len(body["scenarios"])
+    return {u["name"]: u["how"] for u in body["scenarios"]}
+
+
+def test_the_usage_of_a_connection_follows_the_rule_of_a_run(client):
+    conn(client, "u_default", adapter="grpc", host="ledger.test", port=9090, default=True)
+    conn(client, "u_member", adapter="tcp", host="a.test", port=1)
+    conn(client, "u_idle", adapter="tcp", host="b.test", port=2)
+    group = client.post("/participant-groups", json={
+        "name": "u-group", "members": [{"connection": "u_member"}]})
+    assert group.status_code == 201, group.text
+    scenario(client, "U bare", [action("s1", target="grpc")])
+    scenario(client, "U both", [action("s1", target="grpc"),
+                                action("s2", target="grpc", connection="u_default")])
+    scenario(client, "U group", [action("s1", connection="u-group")])
+    leaf = scenario(client, "U leaf", [action("s1", connection="u_member")])
+    scenario(client, "U parent", [{"id": "c1", "kind": "call", "config": {"scenario_id": leaf}}])
+
+    # no service names any of these connections: the view does not need one
+    assert usage(client, "u_default") == {"U bare": ["default"], "U both": ["default", "pick"]}
+    # a group it is a member of, and a direct pick. The parent that only calls
+    # the leaf is not listed: the leaf is, and it is the one to repoint.
+    assert usage(client, "u_member") == {"U group": ["group"], "U leaf": ["pick"]}
+    assert usage(client, "u_idle") == {}
+    assert client.get("/connections/u_ghost/usage").status_code == 404
+
+
+def test_the_tool_layer_reads_the_registry_the_way_the_routes_answer(client, monkeypatch):
+    """ADR-0022 Decision 22: `list_services` and `get_service`. The in-process
+    backend calls the functions the routes call, so a model and the portal
+    read one answer."""
+    from api import agent_tools
+    from api.agent_tools import dispatch
+
+    board = {"rows": None, "asked": []}
+
+    def orchestrator(path):
+        board["asked"].append(path)
+        if board["rows"] is None:
+            raise ToolError("orchestrator unreachable at http://orchestrator:8100")
+        return board["rows"]
+
+    monkeypatch.setattr(agent_tools, "_run_api_get", orchestrator)
+
+    svc(client, "t-switch", title="Card switch", owner="payments", tier="critical")
+    svc(client, "t-other", tier="low")
+    conn(client, "t_sw", adapter="tcp", host="sw.test", port=5000, service="t-switch")
+    scenario(client, "T auth", [action("s1", connection="t_sw")])
+    ctx = _tool_ctx(client)
+
+    listed = dispatch(ctx, "list_services", {"tier": "critical"})
+    assert listed["ok"], listed
+    assert listed["result"] == client.get("/services", params={"tier": "critical"}).json()
+    assert [s["name"] for s in listed["result"]["services"]] == ["t-switch"]
+    bad = dispatch(ctx, "list_services", {"tier": "urgent"})
+    assert bad["ok"] is False and "tier must be one of" in bad["error"]
+
+    got = dispatch(ctx, "get_service", {"name": "t-switch"})
+    assert got["ok"], got
+    record = dict(got["result"])
+    # the status board is the orchestrator's: not reachable in this test, and
+    # the tool says so instead of failing the read
+    assert record.pop("status") is None and "could not be read" in record.pop("status_note")
+    assert record == client.get("/services/t-switch").json()
+    assert [s["name"] for s in record["scenarios"]] == ["T auth"]
+    board["rows"] = [{"service": "t-switch", "environment": "uat", "run_id": "r1",
+                      "verdict": "passed", "finished_at": "2026-12-27T10:00:00+00:00"}]
+    with_board = dispatch(ctx, "get_service", {"name": "t-switch"})["result"]
+    assert with_board["status"] == board["rows"] and "status_note" not in with_board
+    assert board["asked"][-1] == "/services/status?service=t-switch"
+    missing = dispatch(ctx, "get_service", {"name": "t-ghost"})
+    assert missing["ok"] is False and "no service 't-ghost'" in missing["error"]
+    assert ctx.journal.records == []  # reads journal nothing
+
+
+def test_no_tool_writes_a_service():
+    """T5: a model reads the registry, a person writes it. A model that may
+    write a connection sets its `service` through the journalled connection
+    tool, and the store refuses an unknown name."""
+    from payprobe_common import agent_toolkit as tk
+
+    about_services = {name: spec.tier for name, spec in tk.REGISTRY.items() if "service" in name}
+    assert about_services == {"list_services": "read", "get_service": "read"}
 
 
 def test_scenarios_that_call_each_other_do_not_hang_the_index():

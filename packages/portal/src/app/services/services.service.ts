@@ -8,8 +8,10 @@ import {
   ServiceDetail,
   ServiceList,
   ServiceRecord,
+  ServiceStatusRow,
   applyFilter,
   blankFilter,
+  statusByService,
 } from "./service.models";
 
 /**
@@ -18,6 +20,10 @@ import {
  * `list` is a local cache kept in sync by `reload()`; writes hit the API and
  * then refresh it. The list filter lives here, in the root injector, so it
  * survives leaving the page and coming back.
+ *
+ * The status board comes from the orchestrator (`/services/status`,
+ * Decision 15), a different service. It is read on its own: the list shows
+ * without it when the orchestrator does not answer.
  */
 @Injectable({ providedIn: "root" })
 export class ServicesService {
@@ -33,6 +39,16 @@ export class ServicesService {
   readonly loading = signal(false);
   /** Why the last list read failed, or "". */
   readonly error = signal("");
+
+  /** The status board, or null until the orchestrator has answered once. */
+  readonly board = signal<ServiceStatusRow[] | null>(null);
+  /** Why the last board read failed, or "". */
+  readonly boardError = signal("");
+  /** True when the orchestrator has no board route: it is older than
+   *  ADR-0022 phase 2 and would ignore `service` on a run request. */
+  readonly boardMissing = signal(false);
+  /** Service name to its rows, one per environment. */
+  readonly statusOf = computed(() => statusByService(this.board() ?? []));
 
   readonly filter = signal<ListFilter>(blankFilter());
   readonly services = computed(() => this.list()?.services ?? []);
@@ -53,6 +69,7 @@ export class ServicesService {
   }
 
   reload(): void {
+    this.reloadBoard();
     this.loading.set(true);
     this.http.get<ServiceList>(this.base).subscribe({
       next: (l) => {
@@ -69,6 +86,29 @@ export class ServicesService {
         this.loading.set(false);
       },
     });
+  }
+
+  reloadBoard(): void {
+    this.http
+      .get<ServiceStatusRow[]>(`${this.cfg.runApiBase}/services/status`)
+      .subscribe({
+        next: (rows) => {
+          this.board.set(Array.isArray(rows) ? rows : []);
+          this.boardError.set("");
+          this.boardMissing.set(false);
+        },
+        error: (e) => {
+          // keep the rows already shown: a failed refresh hides nothing
+          this.boardMissing.set(e?.status === 404);
+          this.boardError.set(
+            e?.status === 0
+              ? "The orchestrator did not answer."
+              : e?.status === 404
+                ? "This orchestrator has no status board (it is older than the page)."
+                : `The status board could not be read (HTTP ${e?.status ?? "?"}).`,
+          );
+        },
+      });
   }
 
   get(name: string): Observable<ServiceDetail> {

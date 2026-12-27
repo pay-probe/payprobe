@@ -200,6 +200,43 @@ def test_full_mode_write_outside_the_write_scope_is_refused(client):
     assert "backdoor" not in be.connections and hb["journal"] == []
 
 
+def test_a_full_mode_agent_cannot_delete_a_connection_a_scenario_still_reaches():
+    """CLAUDE.md invariant 6, for hub agents. Until 2026-12-27 the guard was
+    a set the caller handed to the tool context, and the hub handed none: an
+    agent in full mode with the tool could delete any connection. The guard
+    now asks the registry's index through the backend (ADR-0022), so no
+    caller can leave it out."""
+    be = FakeBackend()
+    be.usage = {"switch": [{"id": "sc-1", "name": "Purchase", "how": ["default"]}]}
+    scope = tk.ToolScope(
+        allow=frozenset({"delete_connection"}), mode="full", projects=("*",), environments=("*",)
+    )
+
+    def delete():
+        return tk.scoped_dispatch(
+            tk.ToolContext(backend=be), scope, "delete_connection", {"name": "switch"}
+        )
+
+    out = delete()
+    assert out["ok"] is False and out["guardrail"] is True
+    assert "'Purchase' (as the default of its type)" in out["error"]
+    assert "switch" in be.connections
+
+    # the registry does not answer: refused, not waved through
+    be.usage, be.usage_error = {}, "HTTP 0 http://scenario-service:8000: connection error"
+    out = delete()
+    assert out["ok"] is False and out["guardrail"] is True and "cannot check" in out["error"]
+    assert "switch" in be.connections
+    assert not any(c[0] == "delete_connection" for c in be.calls)
+
+    # nothing reaches it: the delete goes through and is journalled
+    be.usage_error = None
+    ctx = tk.ToolContext(backend=be)
+    out = tk.scoped_dispatch(ctx, scope, "delete_connection", {"name": "switch"})
+    assert out["ok"], out
+    assert "switch" not in be.connections and len(ctx.journal.records) == 1
+
+
 # -- 3. size and shape ------------------------------------------------------------------
 
 

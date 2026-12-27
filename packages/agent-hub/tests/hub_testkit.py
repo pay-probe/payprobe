@@ -132,6 +132,20 @@ class FakeBackend:
         self.calls.append(("delete_connection", name))
         self.connections.pop(name, None)
 
+    #: connection name -> scenarios the registry's index says reach it; a
+    #: test sets ``usage_error`` to make the read fail (ADR-0022)
+    usage: dict = {}
+    usage_error: str | None = None
+
+    def connection_usage(self, name: str) -> dict | None:
+        self.calls.append(("connection_usage", name))
+        if self.usage_error:
+            raise RuntimeError(self.usage_error)
+        if name not in self.connections:
+            return None
+        uses = list(self.usage.get(name, []))
+        return {"connection": name, "scenarios": uses, "total": len(uses)}
+
     def get_table(self, name: str) -> dict | None:
         return self.tables.get(name)
 

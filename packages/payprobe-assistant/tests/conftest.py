@@ -6,6 +6,7 @@ packages' ``tests`` dirs (no cross-package module-name clash).
 """
 import os
 import sys
+import urllib.parse
 from pathlib import Path
 
 # The caller gate fails closed outside dev/test; unit tests drive endpoints
@@ -47,6 +48,14 @@ class FakeBackend:
             "builtin_demo": {"id": "builtin_demo", "builtin": True,
                              "label": "Builtin", "steps": []}}
         self.scenarios: dict[str, dict] = {}
+        #: connection name -> scenarios the registry's index says reach it
+        self.usage: dict[str, list[dict]] = {}
+        #: False = a scenario-service from before ADR-0022 phase 2 (no route)
+        self.usage_route = True
+        self.services: dict[str, dict] = {}
+        self.status_rows: list[dict] = []
+        #: every (method, url) the tool layer asked for
+        self.seen: list[tuple[str, str]] = []
         self.environments: dict[str, dict] = {
             "mock": {"name": "mock", "description": "Full mock", "source": "bundled"}}
         self.network_flows: dict[str, dict] = {}
@@ -56,6 +65,31 @@ class FakeBackend:
 
     def __call__(self, method: str, url: str, body=None, raw: bool = False):
         p = _path(url)
+        self.seen.append((method, url))
+
+        # ADR-0022: the status board is the orchestrator's, the registry is
+        # scenario-service's. Both paths start with /services, so the fake
+        # tells them apart by the base URL, as the deployment does.
+        if url.startswith(rest.RUN_API + "/services/status") and method == "GET":
+            want = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("service")
+            return [r for r in self.status_rows if not want or r["service"] == want[0]]
+        if p.split("?")[0] == "/services" and method == "GET":
+            return {"services": list(self.services.values()), "total": len(self.services),
+                    "unassigned_connections": 0, "owners": [], "tags": [],
+                    "query": urllib.parse.urlsplit(url).query}
+        if p.startswith("/services/") and method == "GET":
+            name = urllib.parse.unquote(p.split("/", 2)[2])
+            if name not in self.services:
+                raise RuntimeError(f"HTTP 404 {url}: no service '{name}'")
+            return dict(self.services[name])
+        if p.startswith("/connections/") and p.endswith("/usage") and method == "GET":
+            name = urllib.parse.unquote(p.split("/")[2])
+            if not self.usage_route:
+                raise RuntimeError(f'HTTP 404 {url}: {{"detail":"Not Found"}}')
+            if name not in self.connections:
+                raise RuntimeError(f"HTTP 404 {url}: no connection '{name}'")
+            uses = self.usage.get(name, [])
+            return {"connection": name, "scenarios": uses, "total": len(uses)}
 
         if p == "/connections" and method == "GET":
             # like the real service since ADR-0021: secrets masked

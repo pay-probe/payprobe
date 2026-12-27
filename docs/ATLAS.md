@@ -135,6 +135,16 @@ This area burned the most iterations; the current model is the third design.
   `orchestrator/tests/test_service_registry_wiring.py` holds them equal. A
   second copy of the rule would let the Services page promise a coverage the
   run does not deliver.
+- **The index forecasts, the run records.** A run is stamped with the
+  services it reached, read from the wired run and not from the index, so
+  the record holds for the flags and the inline adapters of that run. The
+  stamp is a column of its own (`runs.services`) and not part of the
+  summary: a sign-off hashes the summary, and a registry change must not
+  move a hash. The status board (`service_status`, one row per service and
+  environment) is a projection of finished runs: it keeps the run that
+  finished last and nothing edits it. Known gap: a run does not wire the
+  steps of a `call` sub-scenario to the connection they pick, so the index's
+  `via call` promises more than a run delivers (ADR-0022 item 23).
 
 ## 5. Simulators, chaos, and the verdict machinery
 
@@ -176,7 +186,7 @@ streaming SSE, sessions).
 
 Its architecture is the repo's best pattern and worth copying:
 
-- **One toolkit** (`payprobe_common/agent_toolkit.py`): 34 tools (23 read / 11 write) declared
+- **One toolkit** (`payprobe_common/agent_toolkit.py`): 49 tools (35 read / 11 write / 3 execute, counted 2026-12-27) declared
   once — name, read/write tier, JSON schema, handler — against a `Backend`
   protocol of primitive resource ops. Two backends: stores (in-process in
   scenario-service) and REST (standalone `payprobe-assistant`). Both
@@ -733,8 +743,10 @@ files), 0022 service registry (Accepted 2026-12-27, phase 1 built the same
 day: a thin `Service` record in scenario-service, membership as the one
 field `service` on the connection, interfaces and covering scenarios derived
 by the run's own step-resolution rule, a Services page with the assignment
-panel; the registry is empty on a fresh installation; the run stamp, the
-status per service and run-by-service are phase 2). The finished build specs of the major
+panel; the registry is empty on a fresh installation; phase 2 built the same
+day on `feat/adr-0022-phase-2`: the run stamp, run by service, the status
+board per service and environment, read tools for models, the connection
+delete guard on the index; impact, builds and provenance are phase 3). The finished build specs of the major
 subsystems live in `docs/history/`, in the order they landed;
 `docs/history/PROGRESS.md` and `docs/history/project-review.md` capture the
 mid-project hardening pass. The

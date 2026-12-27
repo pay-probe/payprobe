@@ -1,16 +1,24 @@
 import {
+  ServiceStatusRow,
   ServiceSummary,
   applyFilter,
   blankDraft,
   blankFilter,
   bodyOf,
   changedFields,
+  compactStatus,
   draftOf,
   draftProblems,
   gaps,
   linkProblem,
   parseTags,
+  runBlocker,
+  statusByService,
+  statusTitle,
   suggestName,
+  verdictIcon,
+  verdictRank,
+  verdictTone,
 } from "./service.models";
 
 /** The Services page (ADR-0022): what the form refuses before the registry
@@ -138,5 +146,80 @@ describe("service models", () => {
     expect(names({ tag: "pci" })).toEqual(["a"]);
     expect(names({ query: "ledger core" })).toEqual(["b"]);
     expect(names({ query: "nothing-like-this" })).toEqual([]);
+  });
+
+  // -- the status board (ADR-0022 Decision 15) -------------------------------
+  const st = (over: Partial<ServiceStatusRow>): ServiceStatusRow => ({
+    service: "card-switch",
+    environment: "uat",
+    run_id: "1a2b3c4d5e6f",
+    verdict: "passed",
+    finished_at: "2026-12-27T10:00:00+00:00",
+    ...over,
+  });
+
+  it("groups the board by service, environments in name order", () => {
+    const board = statusByService([
+      st({ environment: "uat" }),
+      st({ service: "fraud-api", environment: "sit" }),
+      st({ environment: "sit" }),
+    ]);
+    expect([...board.keys()]).toEqual(["card-switch", "fraud-api"]);
+    expect(board.get("card-switch")!.map((r) => r.environment)).toEqual([
+      "sit",
+      "uat",
+    ]);
+    expect(board.get("no-such-service")).toBeUndefined();
+  });
+
+  it("ranks verdicts as the orchestrator does, an unknown one with error", () => {
+    const ranks = ["passed", "blocked", "error", "failed"].map(verdictRank);
+    expect(ranks).toEqual([0, 1, 2, 3]);
+    expect(verdictRank("something-new")).toBe(verdictRank("error"));
+  });
+
+  it("gives every verdict a tone and an icon of its own shape", () => {
+    expect(verdictTone("passed")).toBe("success");
+    expect(verdictTone("blocked")).toBe("warning");
+    expect(verdictTone("failed")).toBe("danger");
+    expect(verdictTone("error")).toBe("danger");
+    expect(verdictTone("something-new")).toBe("danger");
+    const icons = ["passed", "blocked", "error", "failed"].map(verdictIcon);
+    expect(new Set(icons).size).toBe(4); // never color alone
+  });
+
+  it("keeps the worst verdict in a narrow row and counts the rest", () => {
+    const rows = [
+      st({ environment: "a", verdict: "passed" }),
+      st({ environment: "b", verdict: "passed" }),
+      st({ environment: "c", verdict: "passed" }),
+      st({ environment: "d", verdict: "failed" }),
+      st({ environment: "e", verdict: "blocked" }),
+    ];
+    const short = compactStatus(rows, 3);
+    expect(short.shown.map((r) => r.environment)).toEqual(["d", "e", "a"]);
+    expect(short.hidden).toBe(2);
+    expect(compactStatus(rows.slice(0, 2), 3).hidden).toBe(0);
+    expect(rows.map((r) => r.environment).join("")).toBe("abcde"); // input untouched
+  });
+
+  it("says environment, verdict, age and run in a chip's tooltip", () => {
+    const now = new Date("2026-12-27T13:00:00+00:00").getTime();
+    const title = statusTitle(st({ verdict: "failed" }), now);
+    expect(title).toContain("uat: failed 3h ago.");
+    expect(title).toContain("Run 1a2b3c4d.");
+    // a row with no finish time still reads as a sentence
+    expect(statusTitle(st({ finished_at: null }), now)).toContain(
+      "uat: passed. ",
+    );
+  });
+
+  it("says why a service cannot be run", () => {
+    const envs = [{ name: "uat" }];
+    expect(runBlocker(0, envs, "uat")).toContain("No scenario covers");
+    expect(runBlocker(3, null, "")).toContain("Loading");
+    expect(runBlocker(3, [], "")).toContain("no environment");
+    expect(runBlocker(3, envs, "")).toContain("Pick the environment");
+    expect(runBlocker(3, envs, "uat")).toBe("");
   });
 });

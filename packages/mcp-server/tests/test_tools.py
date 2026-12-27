@@ -809,3 +809,63 @@ def test_human_acts_are_not_mcp_tools():
     global pause are a person's act in the portal, never an MCP tool."""
     for name in ("decide_approval", "revert_heartbeat", "set_agent_pause"):
         assert not hasattr(tools, name)
+
+
+# -- service registry (ADR-0022) -----------------------------------------------------
+
+
+def test_list_services_reads_the_registry_with_its_filters(calls):
+    tools.list_services()
+    assert calls[-1][:2] == ("GET", f"{tools.SCENARIO_API}/services")
+    tools.list_services(tier="critical", q="card switch")
+    assert calls[-1][1] == f"{tools.SCENARIO_API}/services?tier=critical&q=card+switch"
+
+
+def test_get_service_joins_the_record_and_the_status_board(monkeypatch):
+    seen = []
+
+    def fake(method, url, body=None, **kw):
+        seen.append((method, url))
+        if url.startswith(tools.RUN_API):
+            return [{"service": "a/b", "environment": "uat", "verdict": "passed", "run_id": "r1"}]
+        return {"name": "a/b", "interfaces": [], "scenarios": []}
+
+    monkeypatch.setattr(tools, "_request", fake)
+    svc = tools.get_service("a/b")
+    assert svc["status"][0]["verdict"] == "passed"
+    # the registry is scenario-service's, the board is the orchestrator's
+    assert seen == [("GET", f"{tools.SCENARIO_API}/services/a%2Fb"),
+                    ("GET", f"{tools.RUN_API}/services/status?service=a%2Fb")]
+
+
+def test_get_service_still_answers_when_the_board_cannot_be_read(monkeypatch):
+    def fake(method, url, body=None, **kw):
+        if url.startswith(tools.RUN_API):
+            raise RuntimeError("orchestrator unreachable")
+        return {"name": "card-switch"}
+
+    monkeypatch.setattr(tools, "_request", fake)
+    svc = tools.get_service("card-switch")
+    assert svc["status"] is None and "could not be read" in svc["status_note"]
+
+
+def test_run_scenario_by_service(calls):
+    tools.run_scenario(environment_name="uat", service="card-switch")
+    method, url, body = calls[-1][:3]
+    assert (method, url) == ("POST", f"{tools.RUN_API}/runs")
+    assert body == {"environment_name": "uat", "service": "card-switch"}
+    tools.run_scenario(scenario_ids=["a"])
+    assert "service" not in calls[-1][2]
+
+
+def test_no_mcp_tool_writes_a_service():
+    """ADR-0022 T5: the registry is read by models and written by people."""
+    import inspect
+
+    from mcp_server import registry
+
+    in_registry = {name: hints for name, _title, hints in registry.TOOL_SPECS if "service" in name}
+    assert set(in_registry) == {"list_services", "get_service"}
+    assert all(h.get("readOnlyHint") for h in in_registry.values())
+    functions = {n for n, fn in vars(tools).items() if inspect.isfunction(fn) and "service" in n}
+    assert {n for n in functions if not n.startswith("_")} == {"list_services", "get_service"}

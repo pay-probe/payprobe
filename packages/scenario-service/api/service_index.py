@@ -7,6 +7,11 @@ rule the orchestrator applies when it builds a run): its pick, a group's
 members, or the default connection of its type. A ``call`` node adds whatever
 its sub-scenario covers, marked ``via: "call"``.
 
+The same pass keeps a second view, by connection: which scenarios reach a
+connection through their own steps, and how. The delete guard of the tool
+layer reads it (``GET /connections/{name}/usage``), so a connection with no
+service is in it too.
+
 Limits, stated where a reader would assume otherwise:
 
 * The index is a forecast. It assumes default-connection resolution is on and
@@ -14,6 +19,10 @@ Limits, stated where a reader would assume otherwise:
   is the orchestrator's record.
 * An ``http`` node dials the URL typed into the node. It reaches no
   connection, so it covers no service.
+* ``via: "call"`` is what the editor shows, not what a run does today. The
+  orchestrator wires a scenario's own steps only: a step inside a called
+  sub-scenario keeps its catalog target (ADR-0022, defect 3). The run's
+  stamp says what was reached.
 * The cache lives in this process. The scenario side is checked against the
   database on every read (one aggregate statement), the file-backed
   registries by their in-process revision. Two scenario-service processes
@@ -29,6 +38,11 @@ from typing import Any
 from payprobe_common import connection_resolution as resolution
 
 
+#: How a step reaches a connection, as bits of one mask per scenario.
+_PICK, _GROUP, _DEFAULT = 1, 2, 4
+_WAYS = {_PICK: "pick", _GROUP: "group", _DEFAULT: "default"}
+
+
 @dataclass
 class ServiceCoverage:
     """The built index."""
@@ -36,6 +50,11 @@ class ServiceCoverage:
     #: service name -> scenarios that cover it, sorted by scenario name. Each
     #: entry: ``{id, name, test_class, project_id, tags, via, connections}``.
     by_service: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    #: connection name -> scenarios whose own steps reach it, in no order.
+    #: Each entry: ``(scenario id, scenario name, ways)``; ``ways`` is a bit
+    #: mask of :data:`_WAYS`. Kept raw: the build visits every step of every
+    #: scenario, a reader asks for one connection (:meth:`for_connection`).
+    by_connection: dict[str, list[tuple[str, str, int]]] = field(default_factory=dict)
     #: Active scenarios read.
     scenarios: int = 0
     #: Wall time of the build, milliseconds.
@@ -46,6 +65,18 @@ class ServiceCoverage:
 
     def count(self, name: str) -> int:
         return len(self.by_service.get(name, ()))
+
+    def for_connection(self, name: str) -> list[dict[str, Any]]:
+        """The scenarios whose own steps reach ``name``, sorted by scenario
+        name: ``{id, name, how}``. ``how`` lists the ways, from ``pick`` (a
+        step names it), ``group`` (a step names a group it is a member of)
+        and ``default`` (a step with no pick resolves to it)."""
+        rows = sorted(self.by_connection.get(name, ()), key=lambda r: (r[1].lower(), r[0]))
+        return [
+            {"id": sid, "name": title,
+             "how": sorted(label for bit, label in _WAYS.items() if ways & bit)}
+            for sid, title, ways in rows
+        ]
 
 
 def build_coverage(
@@ -61,15 +92,23 @@ def build_coverage(
     )
     direct: dict[str, set[str]] = {}
     calls: dict[str, set[str]] = {}
+    by_connection: dict[str, list[tuple[str, str, int]]] = {}
     for row in scenarios:
         doc = row["document"]
-        reached: set[str] = set()
+        ways: dict[str, int] = {}
         for step in doc.get("steps") or []:
-            reached.update(
-                resolution.step_connections(step, connections, groups, defaults=defaults)
-            )
-        direct[row["id"]] = reached
+            names = resolution.step_connections(step, connections, groups, defaults=defaults)
+            if not names:
+                continue
+            pick = (step.get("config") or {}).get("connection")
+            how = _DEFAULT if not pick else _PICK if names == [pick] else _GROUP
+            for name in names:
+                ways[name] = ways.get(name, 0) | how
+        direct[row["id"]] = set(ways)
         calls[row["id"]] = resolution.call_ids(doc)
+        title = doc.get("name", "")
+        for name, mask in ways.items():
+            by_connection.setdefault(name, []).append((row["id"], title, mask))
 
     def reach(sid: str, seen: set[str]) -> set[str]:
         """Connections reached by ``sid`` and by everything it calls."""
@@ -111,6 +150,7 @@ def build_coverage(
         entries.sort(key=lambda e: (e["name"].lower(), e["id"]))
     return ServiceCoverage(
         by_service=by_service,
+        by_connection=by_connection,
         scenarios=len(scenarios),
         build_ms=round((time.perf_counter() - started) * 1000, 2),
     )

@@ -1919,26 +1919,6 @@ class AgentRevertRequest(BaseModel):
     session_id: str
 
 
-async def _referenced_connection_names(store, conns) -> set[str]:
-    """Connection names a scenario currently references (best-effort), so the
-    delete guardrail can protect in-use connections. Matches the quoted name
-    anywhere in the serialized scenario (target, config.connection, …)."""
-    names = {c.name for c in conns.list()}
-    if not names:
-        return set()
-    referenced: set[str] = set()
-    try:
-        for summ in await store.list():
-            sc = await store.get(summ.id)
-            blob = json.dumps(sc.model_dump(), default=str)
-            for n in names:
-                if f'"{n}"' in blob:
-                    referenced.add(n)
-    except Exception:  # never let the guardrail scan break a chat turn
-        pass
-    return referenced
-
-
 @router.post("/agent/chat", operation_id="agentChat")
 async def agent_chat(req: AgentChatRequest, request: Request) -> dict:
     """Multi-turn config assistant. The model reads and (in ``full`` mode) writes
@@ -1955,12 +1935,10 @@ async def agent_chat(req: AgentChatRequest, request: Request) -> dict:
     if not llm_ready(llm):
         return not_configured_reply()
     app = request.app
-    referenced = await _referenced_connection_names(app.state.store, app.state.connections)
     # bridge sync tool handlers to the async scenario store on this event loop
     loop = asyncio.get_running_loop()
     run_async = lambda coro: asyncio.run_coroutine_threadsafe(coro, loop).result()
-    ctx = ToolContext(stores=app.state, journal=ChangeJournal(),
-                      referenced_connections=referenced, run_async=run_async)
+    ctx = ToolContext(stores=app.state, journal=ChangeJournal(), run_async=run_async)
     tiers = ("read",) if req.mode == "advisor" else ("read", "write", "execute")
     msgs = [{"role": m.role, "content": m.content} for m in req.messages]
     # the loop does blocking provider HTTP — keep the event loop free
@@ -1992,11 +1970,8 @@ async def agent_chat_stream(req: AgentChatRequest, request: Request) -> Streamin
         if not llm_ready(llm):
             yield f'data: {json.dumps({"type": "final", **not_configured_reply()})}\n\n'
             return
-        referenced = await _referenced_connection_names(
-            app.state.store, app.state.connections)
         run_async = lambda coro: asyncio.run_coroutine_threadsafe(coro, loop).result()
-        ctx = ToolContext(stores=app.state, journal=ChangeJournal(),
-                          referenced_connections=referenced, run_async=run_async)
+        ctx = ToolContext(stores=app.state, journal=ChangeJournal(), run_async=run_async)
         tiers = ("read",) if req.mode == "advisor" else ("read", "write", "execute")
         msgs = [{"role": m.role, "content": m.content} for m in req.messages]
         q: asyncio.Queue = asyncio.Queue()

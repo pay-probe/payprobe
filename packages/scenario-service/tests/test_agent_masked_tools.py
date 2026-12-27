@@ -5,6 +5,7 @@ the clear `before`: restore has to write it back.
 
 Every secret here is a made-up canary string.
 """
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -17,6 +18,9 @@ from api.format_store import FormatStore
 from api.network_flow_store import NetworkFlowStore
 from api.participant_flow_store import ParticipantFlowStore
 from api.participant_group_store import ParticipantGroupStore
+from api.service_index import ServiceIndex
+from api.service_store import ServiceStore
+from api.store import SQLiteScenarioStore
 from api.table_store import TableStore
 from api.variable_store import VariableStore
 from payprobe_common.agent_toolkit import mask_secrets
@@ -39,13 +43,17 @@ def _ctx() -> ToolContext:
         network_flows=NetworkFlowStore(":memory:"),
         participant_flows=ParticipantFlowStore(":memory:"),
         participant_groups=ParticipantGroupStore(":memory:"),
+        # the delete guard reads the registry's index (ADR-0022)
+        services=ServiceStore(":memory:"),
+        service_index=ServiceIndex(),
+        store=SQLiteScenarioStore(":memory:"),
     )
     stores.connections.upsert("acq", ConnectionDraft(
         adapter="http", base_url="http://acq.test", api_key=SECRET,
         auth={"username": "probe", "password": PASSWORD}))
     stores.environments.upsert("uat", EnvironmentDraft(
         name="UAT", adapters={"acq": {"adapter": "http", "api_key": ENV_SECRET}}))
-    return ToolContext(stores=stores, journal=ChangeJournal())
+    return ToolContext(stores=stores, journal=ChangeJournal(), run_async=asyncio.run)
 
 
 def _stored(ctx) -> dict:

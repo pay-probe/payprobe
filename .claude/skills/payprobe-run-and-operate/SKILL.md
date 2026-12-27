@@ -641,7 +641,7 @@ and need the same auth as the other `/formats` calls.
   an inline `mac.key` in clear text. Only the export file drops it. Use a
   `${key.NAME}` reference.
 
-## Service registry (ADR-0022, phase 1, 2026-12-27)
+## Service registry (ADR-0022, phases 1 and 2, 2026-12-27)
 
 - What it is: who each system under test is (owner, tier, lifecycle, what it
   depends on). Portal: **Services**, top level, `/services` and
@@ -667,9 +667,48 @@ and need the same auth as the other `/formats` calls.
   connection or a group, or that the connection is the default of its type.
   An `http` node with a typed URL never counts.
 - The scenario list is a forecast (default flags, no inline environment
-  adapters). No run is stamped with services yet (phase 2).
-- No MCP or agent tool reads or writes a service. A tool that saves a
-  connection can set `service`; the store refuses an unknown name.
+  adapters). The record is the run stamp: `GET /runs/{id}` on the
+  orchestrator returns `services`, `{service: {scenario_ids, build,
+  source}}`, read from the wired run. `{}` = the run reached no registered
+  service, the registry was unreachable at run build, or the run is older
+  than the stamp. Security runs and load runs are not stamped.
+- Run a service: `POST /runs` with `{"service": "<name>",
+  "environment_name": "<env>"}`. 400 with another selector (`scenarios`,
+  `scenario_ids`, `project_id`, `set_id`) or when no scenario covers it,
+  404 for an unknown name, 502 when the registry cannot be read. It never
+  falls back to another selection. Works in `POST /schedules` (resolved at
+  each firing), in MCP `run_scenario(service=...)` and in a workflow `run`
+  node. Portal: the Run control on the service detail.
+- Status board: `GET /services/status?service=&environment=` on the
+  orchestrator, rows `{service, environment, run_id, verdict, finished_at}`.
+  Verdict = the worst of the run's scenarios that reached the service:
+  `failed` > `error` > `blocked` > `passed`.
+- "No chip for my run": the run must name an environment
+  (`environment_name`, no inline `environment`), reach a connection of the
+  service, and be none of cancelled, debug, security, load. A service
+  covered only `via call` often gets no row: a run does not wire
+  sub-scenario steps to the connection they pick (ADR-0022 item 23).
+- "Chips missing on the whole page": the board comes from the orchestrator;
+  the page says so under the list head. An orchestrator older than phase 2
+  answers 404 there, and the page keeps Run off.
+- Update order: orchestrator before the portal, the MCP server and
+  agent-hub. An orchestrator from before phase 2 **ignores** `service` on
+  `POST /runs` and runs the bundled examples against the named environment.
+  Before a downgrade remove `service` from schedules and workflow `run`
+  nodes. The run database needs no step by hand in either direction.
+- A stale chip: rows are keyed by service and environment name and are
+  never removed. A deleted environment, or a service registered again under
+  an old name, keeps the old row until a new run replaces it. The table is
+  `service_status` in the run database (`RUN_DB`).
+- `GET /connections/{name}/usage` (scenario-service): the scenarios that
+  reach a connection and how (`pick`, `group`, `default`). The assistant's
+  and the agents' `delete_connection` refuse while it lists any, and when it
+  cannot be read. `DELETE /connections/{name}` itself and the MCP tool
+  `delete_connection` do not ask (ADR-0022 item 24).
+- Models read services with `list_services` and `get_service` (assistant,
+  agents, MCP); `get_service` adds the board rows as `status`. No tool
+  writes a service. A tool that saves a connection can set `service`; the
+  store refuses an unknown name.
 
 ## Provenance and maintenance
 

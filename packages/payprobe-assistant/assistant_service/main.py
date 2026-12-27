@@ -41,7 +41,6 @@ from .tools import (
     ChangeJournal,
     ToolContext,
     dispatch,
-    referenced_connection_names,
     restore_journal,
     restore_one,
 )
@@ -180,8 +179,7 @@ async def chat(req: ChatRequest, request: Request) -> dict:
     llm = await run_in_threadpool(resolve_llm)
     if not llm_ready(llm):
         return not_configured_reply()
-    referenced = await run_in_threadpool(referenced_connection_names)
-    ctx = ToolContext(journal=ChangeJournal(), referenced_connections=referenced)
+    ctx = ToolContext(journal=ChangeJournal())
     msgs = [{"role": m.role, "content": m.content} for m in req.messages]
     kw = _mode_kwargs(req.mode)
     result = await run_in_threadpool(
@@ -210,8 +208,7 @@ async def chat_stream(req: ChatRequest, request: Request) -> StreamingResponse:
         if not llm_ready(llm):
             yield f'data: {json.dumps({"type": "final", **not_configured_reply()})}\n\n'
             return
-        referenced = await run_in_threadpool(referenced_connection_names)
-        ctx = ToolContext(journal=ChangeJournal(), referenced_connections=referenced)
+        ctx = ToolContext(journal=ChangeJournal())
         msgs = [{"role": m.role, "content": m.content} for m in req.messages]
         kw = _mode_kwargs(req.mode)
         q: asyncio.Queue = asyncio.Queue()
@@ -274,8 +271,7 @@ async def apply_plan(req: ApplyRequest, request: Request) -> dict:
     Same journalled, guardrailed dispatch path as full-mode writes (invariant:
     the registry is the bouncer — a stale or hallucinated plan item fails the
     same way a bad live call would). Only write-tier tools are accepted."""
-    referenced = await run_in_threadpool(referenced_connection_names)
-    ctx = ToolContext(journal=ChangeJournal(), referenced_connections=referenced)
+    ctx = ToolContext(journal=ChangeJournal())
     results = [
         await run_in_threadpool(dispatch, ctx, a.tool, a.args, ("write",))
         for a in req.actions

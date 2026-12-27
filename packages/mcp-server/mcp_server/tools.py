@@ -112,6 +112,43 @@ def list_connections() -> list[dict]:
     return _request("GET", f"{SCENARIO_API}/connections")
 
 
+def list_services(owner: str | None = None, tier: str | None = None,
+                  lifecycle: str | None = None, tag: str | None = None,
+                  q: str | None = None) -> dict:
+    """The registered services: the systems under test (a switch, an issuer
+    host, a fraud API), ADR-0022. Returns ``{services, total,
+    unassigned_connections, owners, tags}``. Each service has owner, tier
+    (``critical`` / ``standard`` / ``low``), lifecycle, tags and counts:
+    ``interfaces`` (outbound connections PayProbe calls), ``stand_ins``
+    (inbound connections PayProbe listens on in its place), ``scenarios``
+    (scenarios that cover it) and ``used_by``. The filters combine with AND;
+    ``q`` matches words in name, title, description, owner and tags. A service
+    holds no address and no secret. Read-only: no MCP tool writes a service."""
+    params = {k: v for k, v in (("owner", owner), ("tier", tier), ("lifecycle", lifecycle),
+                                ("tag", tag), ("q", q)) if v}
+    qs = f"?{urllib.parse.urlencode(params)}" if params else ""
+    return _request("GET", f"{SCENARIO_API}/services{qs}")
+
+
+def get_service(name: str) -> dict:
+    """One registered service: its record, its ``interfaces`` (the connections
+    that name it, with adapter type, role and display address), the
+    ``scenarios`` that cover it (``via`` is ``direct`` or ``call``), what it
+    depends on and what depends on it. ``status`` is added from the
+    orchestrator: per environment, the verdict of the last finished run that
+    covered the service (``passed``, ``blocked``, ``error`` or ``failed``)
+    with its run id. Coverage is a forecast from the registry; ``status`` is
+    what runs recorded. To run what covers it: ``run_scenario(service=name)``."""
+    seg = urllib.parse.quote(name, safe="")
+    svc = _request("GET", f"{SCENARIO_API}/services/{seg}")
+    try:
+        svc["status"] = _request("GET", f"{RUN_API}/services/status?service={seg}")
+    except Exception as exc:  # noqa: BLE001 - the record is still an answer
+        svc["status"] = None
+        svc["status_note"] = f"the status board could not be read: {exc}"
+    return svc
+
+
 def get_connection(name: str) -> dict:
     """One saved connection by name (adapter, host/port, protocol-specific keys
     like response_timeout_sec, keepalive, environment_overrides, ...). Secret
@@ -316,15 +353,22 @@ def run_scenario(environment_name: str = "mock",
                  scenario_ids: list[str] | None = None,
                  scenarios: list[dict] | None = None,
                  label: str | None = None, debug: bool = False,
-                 fixtures: dict[str, list[str]] | None = None) -> dict:
+                 fixtures: dict[str, list[str]] | None = None,
+                 service: str | None = None) -> dict:
     """Start a run against an environment (default: mock). Provide saved
-    ``scenario_ids`` or inline ``scenarios``. Pass ``debug=True`` to start a
+    ``scenario_ids``, inline ``scenarios``, or ``service``: the name of a
+    registered service (see :func:`list_services`), which runs every scenario
+    that covers it. ``service`` is a selector of its own: with
+    ``scenario_ids`` or ``scenarios`` beside it the orchestrator answers 400.
+    Pass ``debug=True`` to start a
     step-through run you then drive with the ``debug_*`` tools. ``fixtures``
     (``{"before": [scenario ids], "after": [scenario ids]}``, ADR-0012) names
     saved scenarios to run once around the whole run (seed / verify / purge);
     the orchestrator refuses them unless PAYPROBE_RUN_FIXTURES is on. Returns
     ``{run_id, status}``."""
     body: dict = {"environment_name": environment_name}
+    if service:
+        body["service"] = service
     if scenario_ids:
         body["scenario_ids"] = scenario_ids
     if scenarios:

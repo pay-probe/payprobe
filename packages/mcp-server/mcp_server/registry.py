@@ -85,6 +85,10 @@ TOOL_GROUPS: list[tuple[str, list[tuple[str, str, dict]]]] = [
         ("resolve_environment", "Resolve environment", READ),
         ("run_trend", "Run trend", READ),
     ]),
+    ("Services", [
+        ("list_services", "List services", READ),
+        ("get_service", "Get service", READ),
+    ]),
     ("Connections", [
         ("get_connection", "Get connection", READ),
         ("save_connection", "Save connection", UPSERT),

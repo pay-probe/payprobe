@@ -31,7 +31,7 @@ export interface McpCatalog {
 }
 
 export const MCP_CATALOG: McpCatalog = {
-  "toolCount": 255,
+  "toolCount": 257,
   "groups": [
     {
       "name": "Discovery",
@@ -214,6 +214,21 @@ export const MCP_CATALOG: McpCatalog = {
         {
           "name": "run_trend",
           "title": "Run trend",
+          "kind": "read"
+        }
+      ]
+    },
+    {
+      "name": "Services",
+      "tools": [
+        {
+          "name": "list_services",
+          "title": "List services",
+          "kind": "read"
+        },
+        {
+          "name": "get_service",
+          "title": "Get service",
           "kind": "read"
         }
       ]

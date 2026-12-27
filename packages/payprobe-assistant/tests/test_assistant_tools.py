@@ -107,12 +107,50 @@ def test_an_older_scenario_service_without_material_routes_still_journals(backen
     assert ctx.journal.dump()[0]["before"]["port"] == 7000  # not "did not exist"
 
 
-def test_delete_connection_referenced_guardrail(backend):
+def test_delete_connection_refused_while_the_index_names_a_scenario(backend):
+    """ADR-0022: the guard asks the registry's index, one read, instead of
+    downloading every scenario and searching its text."""
     backend.connections["sw"] = {"port": 1}
-    ctx = _ctx(referenced_connections={"sw"})
+    backend.usage["sw"] = [{"id": "sc_1", "name": "Purchase", "how": ["pick"]},
+                           {"id": "sc_2", "name": "Bare", "how": ["default"]}]
+    ctx = _ctx()
     out = dispatch(ctx, "delete_connection", {"name": "sw"})
     assert out["ok"] is False and out["guardrail"] is True
-    assert "sw" in backend.connections
+    assert "2 scenario(s): 'Purchase', 'Bare' (as the default of its type)" in out["error"]
+    assert "sw" in backend.connections and ctx.journal.records == []
+    reads = [url for method, url in backend.seen if method == "GET"]
+    assert reads[-1].endswith("/connections/sw/usage")
+    assert not any("/scenarios" in url for url in reads)  # no scan of the scenarios
+
+
+def test_delete_connection_refused_when_the_registry_cannot_say(backend, monkeypatch):
+    """Fail closed: an older scenario-service without the usage route, or one
+    that does not answer, leaves the connection where it is."""
+    backend.connections["sw"] = {"port": 1}
+    backend.usage_route = False
+    out = dispatch(_ctx(), "delete_connection", {"name": "sw"})
+    assert out["ok"] is False and out["guardrail"] is True
+    assert "cannot check" in out["error"] and "sw" in backend.connections
+
+    backend.usage_route = True
+
+    def down(method, url, body=None, raw=False):
+        if url.endswith("/usage"):
+            raise RuntimeError(f"HTTP 0 {url}: connection error")
+        return backend(method, url, body, raw)
+
+    monkeypatch.setattr(tools.rest, "request", down)
+    out = dispatch(_ctx(), "delete_connection", {"name": "sw"})
+    assert out["ok"] is False and out["guardrail"] is True
+    assert "connection error" in out["error"] and "sw" in backend.connections
+
+
+def test_a_connection_name_goes_into_the_usage_url_as_one_segment(backend):
+    backend.connections["a/b c"] = {"port": 1}
+    usage = tools.RestBackend().connection_usage("a/b c")
+    assert usage == {"connection": "a/b c", "scenarios": [], "total": 0}
+    assert backend.seen[-1][1].endswith("/connections/a%2Fb%20c/usage")
+    assert tools.RestBackend().connection_usage("ghost") is None  # a 404 is "no answer"
 
 
 def test_delete_builtin_starter_flow_guardrail(backend):
@@ -150,11 +188,67 @@ def test_create_scenario_rejects_invalid(backend):
     assert backend.scenarios == {}
 
 
-def test_referenced_connection_names_scans_scenarios(backend):
-    backend.connections["sw"] = {"port": 1}
-    backend.scenarios["sc_1"] = {"id": "sc_1", "name": "x",
-                                 "steps": [{"target": "sw"}]}
-    assert "sw" in tools.referenced_connection_names()
+def test_the_text_search_of_scenarios_is_gone():
+    """It read every scenario on every chat turn and missed a connection used
+    as the default of its type (ADR-0022 defect 2)."""
+    assert not hasattr(tools, "referenced_connection_names")
+    import pytest
+
+    with pytest.raises(TypeError):
+        ToolContext(referenced_connections=set())
+
+
+# -- service registry read tools (ADR-0022 Decision 22) ----------------------------
+
+
+def test_list_services_passes_its_filters_to_the_registry(backend):
+    backend.services["card-switch"] = {"name": "card-switch", "tier": "critical"}
+    out = dispatch(_ctx(), "list_services", {"tier": "critical", "q": "card switch", "limit": 5})
+    assert out["ok"] and out["result"]["services"][0]["name"] == "card-switch"
+    # only the documented filters travel, encoded
+    assert out["result"]["query"] == "tier=critical&q=card+switch"
+    assert dispatch(_ctx(), "list_services", {})["result"]["query"] == ""
+
+
+def test_get_service_adds_the_status_board_from_the_orchestrator(backend):
+    backend.services["card-switch"] = {"name": "card-switch", "interfaces": [], "scenarios": []}
+    backend.status_rows = [
+        {"service": "card-switch", "environment": "uat", "run_id": "r1",
+         "verdict": "failed", "finished_at": "2026-12-27T10:00:00+00:00"},
+        {"service": "other", "environment": "uat", "run_id": "r2",
+         "verdict": "passed", "finished_at": "2026-12-27T10:00:00+00:00"},
+    ]
+    out = dispatch(_ctx(), "get_service", {"name": "card-switch"})
+    assert out["ok"], out
+    assert [(r["environment"], r["verdict"]) for r in out["result"]["status"]] == [("uat", "failed")]
+    urls = [url for _m, url in backend.seen]
+    assert urls[-2] == f"{tools.rest.SCENARIO_API}/services/card-switch"
+    assert urls[-1] == f"{tools.rest.RUN_API}/services/status?service=card-switch"
+
+    missing = dispatch(_ctx(), "get_service", {"name": "ghost"})
+    assert missing["ok"] is False and "no service 'ghost'" in missing["error"]
+
+
+def test_get_service_still_answers_when_the_board_cannot_be_read(backend, monkeypatch):
+    backend.services["card-switch"] = {"name": "card-switch"}
+
+    def orchestrator_down(method, url, body=None, raw=False):
+        if url.startswith(tools.rest.RUN_API):
+            raise RuntimeError(f"HTTP 0 {url}: connection error")
+        return backend(method, url, body, raw)
+
+    monkeypatch.setattr(tools.rest, "request", orchestrator_down)
+    out = dispatch(_ctx(), "get_service", {"name": "card-switch"})
+    assert out["ok"] and out["result"]["status"] is None
+    assert "could not be read" in out["result"]["status_note"]
+
+
+def test_no_tool_writes_a_service():
+    """ADR-0022 T5: a model reads the registry. A person writes it."""
+    names = {t.name for t in tools.tools_for(("read", "write", "execute"))}
+    assert {n for n in names if "service" in n} == {"list_services", "get_service"}
+    assert {t.name for t in tools.tools_for(("write", "execute"))}.isdisjoint(
+        {"list_services", "get_service"})
 
 
 def _network_doc(flow_id="issuer-flow"):

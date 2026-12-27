@@ -479,6 +479,53 @@ def test_inline_documents_and_unknown_keys_are_refused():
     assert runs.value_problems("scenario_run", {"set_id": "smoke", "environment_name": "uat"}) == []
 
 
+def test_a_run_node_may_select_by_service_and_still_needs_its_gate():
+    """ADR-0022 Decision 14: ``service`` is one more way to name what runs.
+    It changes nothing about invariant 10: no gate, no publish."""
+    by_service = {"service": "card-switch", "environment_name": "uat"}
+    assert _problems(_gated_run(request=by_service)) == []
+    bare = {
+        "nodes": [
+            {"id": "regress", "type": "run", "kind": "scenario_run", "request": by_service}
+        ],
+        "edges": [],
+    }
+    assert any("regress" in p and "approval" in p for p in _problems(bare))
+    # beside another selector the orchestrator would answer 400 after the
+    # approval: the same refusal at publish time
+    for other in ({"scenario_ids": ["s"]}, {"project_id": "p"}, {"set_id": "smoke"}):
+        problems = _problems(_gated_run(request={**by_service, **other}))
+        assert any("'service'" in p and next(iter(other)) in p for p in problems), problems
+    # a load run drives one transaction: it takes no service
+    assert any(
+        "not allowed" in p and "service" in p
+        for p in _problems(_gated_run(kind="load_run", request=by_service))
+    )
+    # rendered values
+    assert runs.value_problems("scenario_run", by_service) == []
+    assert runs.value_problems("scenario_run", {"service": "", "environment_name": "uat"})
+    assert runs.value_problems("scenario_run", {"service": ["a"], "environment_name": "uat"})
+
+
+def test_a_service_is_frozen_at_the_gate_as_a_name_and_sent_as_it_was_shown(client):
+    wf = _gated_run(request={"service": "${inputs.service}", "environment_name": "${inputs.env}"})
+    wf["inputs"] = {"env": "environment name", "service": "service name"}
+    _publish(client, "workflow", "by-service", wf)
+    be = PlatformBackend()
+    _wire(client, be, {})
+    run_id = client.post(
+        "/workflows/by-service/run", json={"inputs": {"env": "uat", "service": "card-switch"}}
+    ).json()["id"]
+    _wait_run(client, run_id, until=("waiting",))
+    assert be.started == []  # nothing starts above the gate
+    shown = client.get(f"/approvals?run={run_id}").json()[0]["context"]["runs"][0]["request"]
+    assert shown == {"service": "card-switch", "environment_name": "uat"}
+    _approve(client, run_id)
+    assert _wait_run(client, run_id)["status"] == "done"
+    # the name is what travels: the orchestrator resolves it when the run starts
+    assert be.started == [("scenario_run", shown)]
+
+
 def test_request_may_reference_only_inputs_and_upstream_nodes():
     wf = _gated_run(
         request={"scenario_ids": ["s"], "environment_name": "${other.json.env}"},
