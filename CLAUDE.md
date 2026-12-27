@@ -124,7 +124,12 @@ in `docs/adr/`.
    referenced pieces.
 6. **Guardrails live in the tool layer, not the prompt.** Builtins can't be
    deleted; referenced connections can't be dropped; the model proposes, the
-   registry is the bouncer.
+   registry is the bouncer. "Referenced" is answered by the registry's index
+   (`GET /connections/{name}/usage`, the run's own rule, ADR-0022), through
+   the one backend op `connection_usage`; the handler refuses when the
+   registry cannot answer. Do not bring a text search back. The guard is the
+   tool layer's: the REST route and the MCP tool `delete_connection` do not
+   ask it (ADR-0022 item 24, open).
 7. **Connections have a single `port`** for both directions (`listen_port` is
    legacy, folded on read, self-heals). Direction is `mode`. Per-environment
    values come from the override matrix — the connection is the shape, the
@@ -136,7 +141,12 @@ in `docs/adr/`.
    stored on it. **How a step reaches a connection lives once**, in
    `payprobe_common/connection_resolution.py`; the orchestrator and the
    registry's coverage index both call it. Never write the rule a second
-   time.
+   time. A run is stamped with the services it reached (`runs.services`,
+   read from the wired run, a column of its own so no sign-off hash moves);
+   the status board `service_status` is a projection of finished runs that
+   only `record_service_status` writes. `service` on `POST /runs` is a
+   selector of its own: with another selector it is a 400, and it never
+   falls back to another selection.
 8. **Secrets never round-trip in plaintext.** SecretBox encrypts at rest,
    APIs mask, the vault page never reveals. Don't "fix" masking. Outside a
    dev `PAYPROBE_ENV` the services that store secrets refuse to start
@@ -377,8 +387,17 @@ in `docs/adr/`.
   (store, routes, coverage index, the Services page with the assignment
   panel, the Service field in the connection editor and the four wizards)
   built the same day, merged 2026-12-27 (PR #30), host click-through owed,
-  phase 2 (run stamp, status per service, run by
-  service, read tools) next; statuses in the files are kept truthful.
+  phase 2 (run stamp `services`, run by service on `POST /runs`, schedules,
+  the MCP `run_scenario` and workflow `run` nodes, the status board
+  `GET /services/status` with chips and a Run control on the Services page,
+  the read tools `list_services` / `get_service`, the connection delete
+  guard on the index) built the same day on `feat/adr-0022-phase-2`, backend
+  green (orchestrator 750, scenario-service 528, agent-hub 275, mcp-server
+  189, payprobe-assistant 73), portal build clean and clicked through
+  headless against a scratch stack, host click-through owed; two findings
+  open for David (a run does not wire the steps of `call` sub-scenarios;
+  the REST and MCP connection delete ask no usage), phase 3 (impact, builds,
+  provenance) next; statuses in the files are kept truthful.
 - `.claude/skills/payprobe-run-and-operate`, `payprobe-config-and-flags` and
   `payprobe-agents` — operator-grade API/env-flag/agent reference, kept current.
 - `docs/history/` — finished build specs, plans and working notes (accurate at

@@ -1,6 +1,6 @@
 # ADR-0022: A service registry: the systems under test, their interfaces and their coverage
 
-**Status:** Accepted (2026-12-27, on the owner's "start phase 1"). Phase 1 was built the same day and merged as PR #30. Phases 2 to 5 are not built. The owner asked for a decision ("how to manage the services, I am thinking like a registry"); the decisions of table T1 to T7 were taken for him and stay his to overrule, point by point.
+**Status:** Accepted (2026-12-27, on the owner's "start phase 1"). Phase 1 was built the same day and merged as PR #30. Phase 2 (runs and status) was built the same day on `feat/adr-0022-phase-2`; its host click-through and a run against a live stack are owed. Phases 3 to 5 are not built. The owner asked for a decision ("how to manage the services, I am thinking like a registry"); the decisions of table T1 to T7 were taken for him and stay his to overrule, point by point.
 **Date:** 2026-12-27
 **Deciders:** David (platform owner)
 
@@ -70,6 +70,22 @@ It does not know that they exist as systems. Read on 2026-12-27 at
    `provenance()` and no build. Every sign-off shows an empty "Build (SUT)".
 2. The delete guard for connections is a text search (row 7 of the table). A
    connection used only as the default of its type is reported as unused.
+   *Closed in phase 2 (item 15).*
+3. *Found in phase 2.* **A run does not wire the steps of a `call`
+   sub-scenario.** `_attach_connections`, `_attach_groups`,
+   `_attach_step_environments` and `_attach_message_formats` in
+   `orchestrator/api/main.py` walk a scenario's own steps only. A step
+   inside a called sub-scenario that picks a connection keeps its bare
+   `target` and dispatches to the environment's adapter of that name; the
+   connection it picked is used only when another step of the run placed it.
+   Proven by `test_a_step_inside_a_called_sub_scenario_is_not_wired_so_it_is_not_stamped` in
+   `orchestrator/tests/test_service_runs.py`. The index marks such coverage
+   `via call`, so it forecasts coverage a run does not deliver. Open: item 23.
+4. *Found in phase 2.* **The usage guard covers the assistant tool layer
+   only.** `DELETE /connections/{name}` answers 204 for a connection that
+   scenarios use, and the MCP tool `delete_connection` calls that route
+   directly. A person in the portal and a model on MCP can still delete a
+   connection in use. Both were so before this ADR. Open: item 24.
 
 ## Decision
 
@@ -143,6 +159,11 @@ else is derived.**
     connections, 20 groups: cold build 151 ms (median; 172 ms worst, of
     which 49 ms is the resolution itself and the rest is reading and parsing
     the documents), warm read 0.40 ms. PostgreSQL timing is not measured.
+    Measured again the same day for phase 2, which adds the by-connection
+    view to the same pass (item 15): same machine and sizes, another
+    generated data set, median of 9. Before the view 90 ms cold (36 to 39 ms
+    of it resolution), with the view 99 to 100 ms cold (40 to 43 ms
+    resolution), warm 0.25 ms both.
 
 ### Runs, verdicts and builds
 
@@ -300,7 +321,8 @@ import (phase 5) keeps the useful part.
   run can include the services that call it.
 - The sign-off names the build it judged.
 - The connection delete guard can use the index instead of a text search
-  (defect 2).
+  (defect 2). Built in phase 2 for the assistant tool layer; see defect 4
+  for the two paths it does not cover.
 
 **Harder**
 
@@ -452,15 +474,121 @@ Built 2026-12-27 on `feat/adr-0022-service-registry`.
 
 ### Phase 2: runs and status (M)
 
-11. [ ] Run stamp `services` at run build (Decision 12).
-12. [ ] `CreateRunRequest.service` and the two-selector 400; `service` in
+Built 2026-12-27 on `feat/adr-0022-phase-2`. Verified by the suites
+(orchestrator 750, scenario-service 528, payprobe-assistant 73, agent-hub 275,
+mcp-server 189), a production portal build and a headless click-through
+against a scenario-service and an orchestrator started from the branch on
+scratch stores, with real mock-engine runs. Owed: the owner's click-through
+and a run against a live stack.
+
+11. [x] Run stamp `services` at run build (Decision 12).
+    *Found while implementing:*
+    - The stamp is read from the **wired run**, after `_attach_connections`
+      and `_attach_groups` and before a pinned step is renamed to
+      `<target>@<environment>`. It is what this orchestrator, with its real
+      flags and this environment's inline adapters, reaches. The index is
+      not consulted. `_attach_connections` returns what it placed and the
+      service of each connection (`_Wiring`); `_attach_groups` returns the
+      members of each inlined group.
+    - It lives in a column of its own, `runs.services` (added by a defensive
+      `ALTER TABLE`; an old row reads as `{}`), not in `summary`: the
+      sign-off hashes the summary, and the stamp must not change a hash.
+      `GET /runs/{id}` returns it as `services`.
+    - Shape `{service: {scenario_ids, build, source}}`; `build` and `source`
+      are `null` until phase 3. `scenario_ids` are the ids the run summary
+      reports, so a data-driven run lists `id#rN` per row.
+    - Fixture scenarios are not counted. The stamp is empty when the
+      registry cannot be read. Nothing of it reaches the environment or the
+      scenario documents a worker sees.
+    - A **security run** and a **load run** are not stamped. A security
+      run's verdict is a finding; a load run has no verdict per scenario.
+    - Defect 3 was found here. The stamp records what the run reaches, so a
+      step of a sub-scenario counts only when its target was placed by the
+      run.
+12. [x] `CreateRunRequest.service` and the two-selector 400; `service` in
     `ALLOWED_KEYS["scenario_run"]` of `agent-hub/agent_hub/runs.py` with a
     test that the node still needs its gate (Decision 14).
-13. [ ] `service_status` table in the run database, upsert on completion,
+    *Found while implementing:*
+    - Only `service` is strict: `service` with `scenarios`, `scenario_ids`,
+      `project_id` or `set_id` is a 400 that names the other key. The older
+      selectors keep their silent precedence among themselves, since stored
+      schedules rely on it.
+    - A run by service never falls back to another selection. Unknown
+      service 404. No covering scenario 400. Registry unreachable, or a
+      scenario-service older than the route, 502. The label defaults to
+      `service: <name>`.
+    - `POST /schedules` refuses the two-selector request when it is saved;
+      the service is resolved at each firing, and a firing for a deleted
+      service fails with the 404.
+    - In agent-hub `service` also joins `SELECTORS["scenario_run"]`, and
+      `EXCLUSIVE_SELECTORS` refuses `service` beside another selector when
+      the workflow is published, so the refusal does not wait for the run.
+    - The MCP tool `run_scenario` takes an optional `service`.
+    - `CreateRunRequest` ignores unknown keys, so an orchestrator from
+      before this phase drops `service` and runs its default selection (the
+      bundled examples) against the named environment. "Never falls back"
+      holds only on an orchestrator that knows the key. Order of an update:
+      orchestrator first. Before a downgrade: remove `service` from stored
+      schedules and workflow `run` nodes (`docs/services.md`, Storage and
+      upgrade). The portal keeps Run off when the board route answers 404,
+      which is how an older orchestrator shows.
+    - Portal: a **Run** control on the service detail. It sends the service
+      name and one environment name. It is off, with the reason, when no
+      scenario covers the service or the orchestrator lists no environment.
+      No environment is preselected unless the platform's active
+      environment is in the list.
+13. [x] `service_status` table in the run database, upsert on completion,
     `GET /services/status` (Decision 15); status chips on the portal list.
-14. [ ] Read tools `list_services`, `get_service`: one handler in
+    *Found while implementing:*
+    - Verdict order, worst last: `passed`, `blocked`, `error`, `failed`
+      (`run_store.SERVICE_VERDICTS`). `blocked` is worse than `passed`: a
+      blocked scenario verified nothing about the service. An unknown
+      scenario status counts as `error`. When no covering scenario has a
+      result the service takes the run's own status.
+    - The environment key is the request's `environment_name`, and only
+      when the request carries no inline `environment`. A run on an inline
+      or the default environment files nothing.
+    - No row for a cancelled run, a step-through debug run, a security run
+      or a run that covered no service.
+    - The upsert keeps the run that **finished** last
+      (`WHERE excluded.finished_at >= service_status.finished_at`), so a
+      slow old run cannot overwrite a newer result.
+    - A failed board write logs one WARNING and never fails the run.
+    - Rows are keyed by name and outlive what they name. A deleted service
+      or environment keeps its rows; a service registered again under the
+      same name shows its predecessor's rows. The reader joins the board to
+      the registry.
+    - Portal: one chip per environment on the list row (at most three,
+      worst first) and on the detail, where a chip opens the run's report.
+      The board is read from the orchestrator on its own; the list renders
+      without chips, and says why, when the orchestrator does not answer.
+      The run report names the services a run reached.
+14. [x] Read tools `list_services`, `get_service`: one handler in
     `agent_toolkit`, one op in each backend, MCP registry, `gen_catalog.py`.
-15. [ ] The connection delete guard reads the index (defect 2).
+    *Found while implementing:* `get_service` adds the board rows of the
+    service as `status`, best effort; when the orchestrator cannot be read
+    the answer carries `status_note` instead. The route handlers and
+    `StoresBackend` share the pure builders `summarize` / `describe` in
+    `service_routes.py`. `test_no_tool_writes_a_service` pins T5 in both
+    registries. The generated catalog lists 257 tools.
+15. [x] The connection delete guard reads the index (defect 2).
+    *Found while implementing:*
+    - One route, `GET /connections/{name}/usage`, answers
+      `{connection, scenarios: [{id, name, how}], total}` with `how` a list
+      of `pick`, `group`, `default`. The index builds the by-connection view
+      in the same pass (cost in Decision 10). The route is in the
+      masked-read sweep.
+    - The `delete_connection` handler asks one backend op,
+      `connection_usage`. It **fails closed**: when the registry cannot
+      answer, nothing is deleted. `ToolContext.referenced_connections` and
+      the two text searches (scenario-service and payprobe-assistant) are
+      removed.
+    - agent-hub passed no reference set before, so a `full` agent's
+      `delete_connection` was not guarded at all. It is now.
+    - A bare step whose `target` spells a connection's name is not a use;
+      the text search counted it. Pinned by a test.
+    - The guard is the tool layer's (invariant 6). Defect 4 records what it
+      does not cover.
 
 ### Phase 3: dependencies and builds (M)
 
@@ -482,3 +610,16 @@ Built 2026-12-27 on `feat/adr-0022-service-registry`.
 
 22. [ ] `POST /services/import` for a JSON file, with a dry run that lists
     what would be created; no network call.
+
+### Open, not assigned to a phase
+
+23. [ ] Wire the steps of `call` sub-scenarios (defect 3): the four
+    `_attach_*` passes walk `subflows` too. It changes where existing
+    sub-scenario steps dial, so it needs the owner's decision and a flag
+    with the default off (change control, reversibility). Until then the
+    index's `via call` is a forecast only.
+24. [ ] Decide the delete of a connection in use outside the assistant
+    (defect 4). Recommended: the MCP tool `delete_connection` asks
+    `/connections/{name}/usage` first and refuses, and the portal's delete
+    confirmation shows the count; the route stays as it is, because the
+    assistant's journal revert deletes through it.
