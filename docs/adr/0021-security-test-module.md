@@ -1,6 +1,6 @@
 # ADR-0021: A security test module: attack your own test targets, with a record that allows it
 
-**Status:** Accepted (2026-12-26). The owner took every recommendation: Q1 option 1, Q2 option 1, Q3 option 1, S1 (c), S2 (b), S3 (b), S4 (b), S5 (b), S6 (b), S7 (b), S8 (a), and the proposed numbers (50 requests per second, 20,000 requests, 1,800 seconds, a record valid 30 days, a risk acceptance valid 90 days, sign-off approval by a human `admin` or `operator`). Phase 0 (the five platform fixes) was built the same day and merged as PR #28. Phase 1 (safety) was built the same day on `feat/adr-0021-phase-1`, behind `PAYPROBE_SECURITY_MODULE` (default off), not merged yet; three points of it differ from the decision and wait for the owner's confirmation (action items 5 and 7, which stay unticked, and the roles under item 4). No attack is built: phase 2 starts only after phase 1 is accepted. Revised on 2026-12-26 before acceptance, after the owner's clarification: the module is an optional part of the testing platform with its own Security menu group (Decision 22).
+**Status:** Accepted (2026-12-26). The owner took every recommendation: Q1 option 1, Q2 option 1, Q3 option 1, S1 (c), S2 (b), S3 (b), S4 (b), S5 (b), S6 (b), S7 (b), S8 (a), and the proposed numbers (50 requests per second, 20,000 requests, 1,800 seconds, a record valid 30 days, a risk acceptance valid 90 days, sign-off approval by a human `admin` or `operator`). Phase 0 (the five platform fixes) was built the same day and merged as PR #28. Phase 1 (safety) was built the same day behind `PAYPROBE_SECURITY_MODULE` (default off) and merged on 2026-12-27 as PR #29. Three points of it differ from the decision as written (the class is set on the orchestrator and derived from the audit chain, action item 5; load workers and flow hosts refuse a scope, action item 7; the roles for revoke and stop-one, under item 4): the owner confirmed all three as built on 2026-12-27. The owner's click-through with two real users is still owed. No attack is built: phase 2 is next. Revised on 2026-12-26 before acceptance, after the owner's clarification: the module is an optional part of the testing platform with its own Security menu group (Decision 22).
 **Date:** 2026-12-26
 **Deciders:** David (platform owner)
 
@@ -811,15 +811,16 @@ scenarios as they are, inside the fences.
      Every one needs a person: a service token, an on-behalf-of token, the
      static bearer and a token without `sub` get 403. Revoke and stop-one
      were not in Decision 6: they were given to all three roles because
-     they only take permission away.*
+     they only take permission away. Confirmed by the owner on 2026-12-27,
+     with the audited `POST /runs/{id}/cancel` above.*
    - *Free text of a record (name, owner) and the reason of a class change
      pass `redact_text` before they are kept, since those rows are never
      deleted. The error text and the summary of a security run are redacted
      as well.*
-5. [ ] `classification` on environments, with the role check and audit row
+5. [x] `classification` on environments, with the role check and audit row
    in scenario-service, and the field on the Environments page.
-   **Built differently on 2026-12-26. The item stays open until the owner
-   confirms the change or asks for the text as written.**
+   **Built differently on 2026-12-26. Confirmed as built by the owner on
+   2026-12-27.**
    *Found while implementing, and different from Decision 4 and S3:*
    - *The class is set with `PUT /security/environments/{name}/classification`
      on the orchestrator, not on scenario-service. The role check (`admin`,
@@ -846,10 +847,11 @@ scenarios as they are, inside the fences.
    a stale exemption fails it. A scoped registry builds only the `tcp` and
    `http` adapters; the other adapter families refuse inside a security
    run.*
-7. [ ] Scope carried on the run to in-process execution, load workers and
+7. [x] Scope carried on the run to in-process execution, load workers and
    flow hosts.
-   **Built as a refusal on 2026-12-26, not as written. The item stays open
-   until the owner confirms that or asks for the fleet now.**
+   **Built as a refusal on 2026-12-26, not as written. Confirmed by the
+   owner on 2026-12-27: the refusal stays until phase 4 carries the scope
+   to the fleet.**
    *Changed while implementing: in-process only. A load worker refuses a
    shard that carries a scope and a flow host refuses a placement that
    carries one. No check of phase 2 or 3 needs the fleet, and a refusal is
@@ -946,6 +948,15 @@ scenarios as they are, inside the fences.
     skill.
     *`orchestrator/tests/test_compose_persistence.py` now requires
     `SECURITY_DB` on the data volume in every compose file.*
+
+*Decided by the owner on 2026-12-27, with the merge of phase 1 (PR #29):*
+- *The redactor marker `[removed:<kind>]` stays global. It is not behind
+  `PAYPROBE_SECURITY_MODULE`.*
+- *Ordinary runs keep the frame as hex in the wire journal, as before. Only
+  a security run keeps no frame bytes. `SECURITY.md` says so.*
+- *Whether a service token may certify a run (left open in phase 0) is
+  decided in phase 2, with the security gate.*
+- *A "Start a run" form on the page comes in phase 2 with the Runs tab.*
 
 ### Phase 2: first useful release
 

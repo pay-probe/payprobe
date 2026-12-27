@@ -353,10 +353,10 @@ in `docs/adr/`.
   environment class, authorisation records with two-person approval, the
   signed scope and its guard at every dial site, stop-all, the audit chain,
   the Security menu group with Overview, Authorisations and Audit) built the
-  same day behind `PAYPROBE_SECURITY_MODULE`, not merged yet, host
-  click-through with two real users owed, no attack built, phase 2 (first
-  four checks, findings, the gate) next; statuses in the files are kept
-  truthful.
+  same day behind `PAYPROBE_SECURITY_MODULE`, merged 2026-12-27 (PR #29),
+  host click-through with two real users owed, no attack built, phase 2
+  (first four checks, findings, the gate, the Runs tab with Start) next;
+  statuses in the files are kept truthful.
 - `.claude/skills/payprobe-run-and-operate`, `payprobe-config-and-flags` and
   `payprobe-agents` — operator-grade API/env-flag/agent reference, kept current.
 - `docs/history/` — finished build specs, plans and working notes (accurate at
