@@ -121,6 +121,20 @@ This area burned the most iterations; the current model is the third design.
   bugs ("run HSM load through the network").
 - payShield connections are `header_echo` on the wire — listeners and proxies
   force that protocol or they mis-decode host commands.
+- **A connection names the system it reaches: one optional field, `service`**
+  (ADR-0022). The service record (`services.json`) says who the system is:
+  owner, tier, lifecycle, what it depends on. It holds no address and no
+  secret, so the connection stays the only home of both. Which connections a
+  service has and which scenarios cover it are derived on read, never stored.
+  A list of connections on the service was rejected: two homes for one fact
+  is the mistake this section already paid for.
+- **How a step reaches a connection is written once**, in
+  `payprobe_common/connection_resolution.py`: a picked connection, a picked
+  group, or the default of the adapter type. The orchestrator's
+  `_attach_connections` and the registry's coverage index both call it, and
+  `orchestrator/tests/test_service_registry_wiring.py` holds them equal. A
+  second copy of the rule would let the Services page promise a coverage the
+  run does not deliver.
 
 ## 5. Simulators, chaos, and the verdict machinery
 
@@ -715,7 +729,12 @@ user tokens and to the MCP server; traces and a simulator's recent requests
 pass the one redactor `payprobe_common/redact.py`; the `matches` assertion
 works; sign-off approval needs a user with `admin` or `operator`, and the MCP
 approve tool is gone; sign-offs and schedules persist in the compose
-files). The finished build specs of the major
+files), 0022 service registry (Accepted 2026-12-27, phase 1 built the same
+day: a thin `Service` record in scenario-service, membership as the one
+field `service` on the connection, interfaces and covering scenarios derived
+by the run's own step-resolution rule, a Services page with the assignment
+panel; the registry is empty on a fresh installation; the run stamp, the
+status per service and run-by-service are phase 2). The finished build specs of the major
 subsystems live in `docs/history/`, in the order they landed;
 `docs/history/PROGRESS.md` and `docs/history/project-review.md` capture the
 mid-project hardening pass. The

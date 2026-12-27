@@ -34,6 +34,7 @@ import math as _math
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol
 
+from .connection_resolution import UNKNOWN_SERVICE_PHRASE
 from .crypto import fingerprint, is_secret_key, mask_fingerprint, secret_index, unmask_doc
 
 
@@ -235,7 +236,17 @@ def restore_one(ctx: "ToolContext", rec: dict) -> None:
         if before is None:
             _quiet(b.delete_connection, key)
         else:
-            b.put_connection(key, _without(before, "name"))
+            doc = _without(before, "name")
+            try:
+                b.put_connection(key, doc)
+            except Exception as exc:  # noqa: BLE001 - only one cause is handled
+                # ADR-0022: the service this connection named was deleted
+                # after the journalled write. A refused restore would leave
+                # the write standing (invariant: every write is reversible),
+                # so the connection comes back without the membership.
+                if not doc.get("service") or UNKNOWN_SERVICE_PHRASE not in str(exc):
+                    raise
+                b.put_connection(key, _without(doc, "service"))
     elif resource == "table":
         if before is None:
             _quiet(b.delete_table, key)

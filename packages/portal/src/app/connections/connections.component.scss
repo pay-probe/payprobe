@@ -1004,3 +1004,35 @@ code {
     color: var(--color-primary, #2563eb);
   }
 }
+
+// ADR-0022: a connection names its service
+.svcfilter {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  color: var(--color-muted);
+
+  select {
+    flex: 1;
+    min-width: 0;
+    padding: 3px 6px;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    background: var(--color-bg);
+    color: var(--color-text);
+    font-size: 12px;
+  }
+}
+
+.tag--svc {
+  border: 1px solid var(--color-border);
+  color: var(--color-text);
+  background: transparent;
+}
+
+.fld__link {
+  margin-left: 6px;
+  color: var(--color-brand, #4a6fa5);
+  font-size: 11px;
+}

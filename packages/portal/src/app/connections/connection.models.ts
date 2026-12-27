@@ -341,6 +341,10 @@ export interface Connection {
    * resolves to its type's default. At most one default per type (the backend
    * moves the flag when another is set). Metadata, not emitted in adapter config. */
   default?: boolean;
+  /** The service this connection belongs to (ADR-0022): the name of a record
+   * in the service registry, or "". Registry membership, not adapter config:
+   * never emitted by {@link toAdapterConfig}. */
+  service?: string;
   extends?: string;
   poolSize?: number;
   responseTimeoutSec: number;
@@ -684,6 +688,7 @@ const META_KEYS = [
   "default",
   "environment_overrides",
   "description",
+  "service",
 ];
 const TCP_KEYS = [
   "protocol",
@@ -1244,6 +1249,16 @@ export function healthCheckFromApi(
 /** Parse a stored worker-shaped config back into the editable form model
  * (inverse of {@link toAdapterConfig}; missing keys fall back to defaults). */
 export function fromAdapterConfig(
+  name: string,
+  cfg: Record<string, any>,
+): Connection {
+  const conn = parseAdapterConfig(name, cfg);
+  // registry membership (ADR-0022): the same key for every adapter
+  conn.service = typeof cfg["service"] === "string" ? cfg["service"] : "";
+  return conn;
+}
+
+function parseAdapterConfig(
   name: string,
   cfg: Record<string, any>,
 ): Connection {

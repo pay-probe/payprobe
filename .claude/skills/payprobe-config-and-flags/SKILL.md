@@ -160,9 +160,11 @@ name (unusual — no prefix):
 | `ASSIST` | `<db-dir>/assist.json` | AI-assistant config (provider/key via Settings) |
 | `TEST_DATA` | `<db-dir>/test_data.json` | Card pools, BIN ranges, terminal pools, test keys |
 | `ENVIRONMENTS` | `<db-dir>/environments.json` | Environments registry |
+| `NATS_SERVERS` | `<db-dir>/nats_servers.json` | NATS server records (ADR-0006) |
+| `SERVICES` | `<db-dir>/services.json` | Service registry (ADR-0022): who each system under test is. Starts with `"format": 1`; a newer format or invalid JSON stops the start, the file is never overwritten. Empty on a fresh installation, nothing seeds it |
 
-Where read: `packages/scenario-service/api/main.py:_sibling_file` (~line 145)
-and the `*_FILE` constants at lines 153–163.
+Where read: `packages/scenario-service/api/main.py:_sibling_file` (~line 168)
+and the `*_FILE` constants below it (lines 176 to 190 on 2026-12-27).
 
 Drift check:
 `grep -n "_sibling_file\|environ" packages/scenario-service/api/main.py | head -40`

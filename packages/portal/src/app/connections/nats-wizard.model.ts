@@ -21,6 +21,8 @@ export interface NatsWizardForm {
   direction: NatsDirection | null;
   name: string;
   description: string;
+  /** Registered service this connection belongs to (ADR-0022); "" = none. */
+  service: string;
   /** `host:port` or `nats://host:port`, comma or newline separated. */
   servers: string;
   authKind: NatsAuthKind;
@@ -40,6 +42,7 @@ export function blankNatsWizard(): NatsWizardForm {
     direction: null,
     name: "",
     description: "",
+    service: "",
     servers: "",
     authKind: "none",
     authValue: "",
@@ -132,6 +135,7 @@ export function toConnection(
   c.mode = inbound ? "inbound" : "outbound";
   c.port = 4222; // unused: the servers list wins
   if (f.description.trim()) c.description = f.description.trim();
+  if (f.service) c.service = f.service;
   const v = f.authValue.trim();
   c.nats = {
     ...DEFAULT_NATS,

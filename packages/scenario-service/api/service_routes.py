@@ -1,0 +1,375 @@
+"""Routes of the service registry (ADR-0022, Decision 20).
+
+A service record says who a system is. These routes add the derived views:
+its interfaces (the connections that name it), the scenarios that cover it
+and the services that depend on it. Nothing derived is stored.
+
+No route here returns a secret. An interface is described by adapter type,
+direction and a display address built from non-secret keys, with any user
+information cut out of a URL. The canary sweep in
+``tests/test_secrets_masked.py`` reads these routes too.
+"""
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import urlsplit, urlunsplit
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel, Field
+
+from .auth import require_auth
+from .connection_store import ConnectionStore, type_key
+from .service_index import ServiceCoverage, ServiceIndex
+from .service_store import (
+    LIFECYCLES,
+    TIERS,
+    Service,
+    ServiceCreate,
+    ServiceDraft,
+    ServiceExists,
+    ServiceInUse,
+    ServiceStore,
+    UnknownDependency,
+)
+
+router = APIRouter(dependencies=[Depends(require_auth)])
+
+
+# -- response models --------------------------------------------------------------
+
+
+class ServiceSummary(Service):
+    """A service with the counts of its derived views."""
+
+    interfaces: int = 0
+    stand_ins: int = 0
+    scenarios: int = 0
+    used_by: int = 0
+
+
+class ServiceList(BaseModel):
+    services: list[ServiceSummary]
+    #: Registered services before any filter.
+    total: int
+    #: Connections that name no service. Shown so the gap is visible.
+    unassigned_connections: int
+    #: The distinct owners and tags in the registry, for the filter controls.
+    owners: list[str]
+    tags: list[str]
+
+
+class EnvironmentAddress(BaseModel):
+    environment: str
+    address: str
+    channel: str = ""
+
+
+class ServiceInterface(BaseModel):
+    """One connection of a service."""
+
+    connection: str
+    adapter: str
+    #: Adapter type key (``tcp/iso8583``, ``http``, ``kafka``, ...).
+    type: str
+    #: ``interface``: outbound, PayProbe calls the service. ``stand_in``:
+    #: inbound, PayProbe listens in place of the service.
+    role: str
+    description: str = ""
+    disabled: bool = False
+    default: bool = False
+    #: Where the connection points by default, and what it carries (a NATS
+    #: subject, a Kafka topic). Display text from non-secret keys.
+    address: str = ""
+    channel: str = ""
+    #: The environments whose override changes the address or the channel.
+    environments: list[EnvironmentAddress] = Field(default_factory=list)
+
+
+class ServiceScenario(BaseModel):
+    id: str
+    name: str
+    test_class: str
+    project_id: str | None = None
+    tags: list[str] = Field(default_factory=list)
+    #: ``direct``: a step of the scenario reaches the service. ``call``: only
+    #: a sub-scenario it calls does.
+    via: str
+    connections: list[str]
+
+
+class ServiceRef(BaseModel):
+    name: str
+    title: str = ""
+    lifecycle: str = "active"
+
+
+class ServiceDetail(Service):
+    interfaces: list[ServiceInterface]
+    scenarios: list[ServiceScenario]
+    depends_on_services: list[ServiceRef]
+    used_by: list[ServiceRef]
+
+
+# -- dependencies -----------------------------------------------------------------
+
+
+def get_service_store(request: Request) -> ServiceStore:
+    return request.app.state.services
+
+
+def get_service_index(request: Request) -> ServiceIndex:
+    return request.app.state.service_index
+
+
+async def _coverage(request: Request) -> ServiceCoverage:
+    state = request.app.state
+    return await state.service_index.coverage(
+        state.store, state.connections, state.participant_groups
+    )
+
+
+# -- display helpers ---------------------------------------------------------------
+
+
+def _without_userinfo(url: str) -> str:
+    """``url`` with any ``user:password@`` cut out. A credential typed into a
+    base URL is not a secret-named key, so the mask does not catch it."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return ""
+    if parts.username is None and parts.password is None:
+        return url
+    host = parts.hostname or ""
+    if ":" in host:  # IPv6 literal
+        host = f"[{host}]"
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    netloc = f"{host}:{port}" if port else host
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
+
+def _as_list(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [v.strip() for v in value.split(",") if v.strip()]
+    if isinstance(value, (list, tuple)):
+        return [str(v) for v in value if v]
+    return []
+
+
+def interface_address(cfg: dict[str, Any]) -> str:
+    """Where a connection points, as display text."""
+    url = cfg.get("base_url") or cfg.get("url")
+    if isinstance(url, str) and url:
+        return _without_userinfo(url)
+    target = cfg.get("target")
+    if isinstance(target, str) and target:
+        return target
+    servers = _as_list(cfg.get("bootstrap_servers")) or _as_list(cfg.get("servers"))
+    if servers:
+        return ", ".join(_without_userinfo(s) if "://" in s else s for s in servers)
+    server = cfg.get("server")  # a NATS connection may name a registered cluster
+    if isinstance(server, str) and server:
+        return server
+    host, port = cfg.get("host") or "", cfg.get("port") or 0
+    if host and port:
+        return f"{host}:{port}"
+    if host:
+        return str(host)
+    return f":{port}" if port else ""
+
+
+def interface_channel(cfg: dict[str, Any]) -> str:
+    """What a broker connection carries: its subject(s) or topic(s)."""
+    for key in ("subject", "subjects", "topic", "topics"):
+        names = _as_list(cfg.get(key))
+        if names:
+            return ", ".join(names)
+    return ""
+
+
+def _interface(name: str, doc: dict[str, Any]) -> ServiceInterface:
+    overrides = doc.get("environment_overrides") or {}
+    base = {k: v for k, v in doc.items() if k != "environment_overrides"}
+    address, channel = interface_address(base), interface_channel(base)
+    environments = []
+    for env in sorted(overrides):
+        over = overrides[env]
+        if not isinstance(over, dict):
+            continue
+        eff = {**base, **over}
+        env_address, env_channel = interface_address(eff), interface_channel(eff)
+        if env_address != address or env_channel != channel:
+            environments.append(
+                EnvironmentAddress(environment=env, address=env_address, channel=env_channel)
+            )
+    adapter = str(doc.get("adapter") or "tcp")
+    return ServiceInterface(
+        connection=name,
+        adapter=adapter,
+        type=type_key(adapter, str(doc.get("protocol") or "iso8583")),
+        role="stand_in" if doc.get("mode") == "inbound" else "interface",
+        description=str(doc.get("description") or ""),
+        disabled=bool(doc.get("disabled")),
+        default=bool(doc.get("default")),
+        address=address,
+        channel=channel,
+        environments=environments,
+    )
+
+
+def _ref(services: ServiceStore, name: str) -> ServiceRef:
+    svc = services.get(name)
+    if svc is None:  # cannot happen through the API; a hand-edited file can
+        return ServiceRef(name=name, title="", lifecycle="unknown")
+    return ServiceRef(name=svc.name, title=svc.title, lifecycle=svc.lifecycle)
+
+
+def _matches(svc: Service, q: str) -> bool:
+    hay = " ".join(
+        [svc.name, svc.title, svc.description, svc.owner, svc.contact, *svc.tags]
+    ).lower()
+    return all(word in hay for word in q.lower().split())
+
+
+# -- routes ------------------------------------------------------------------------
+
+
+@router.get("/services", response_model=ServiceList, operation_id="listServices")
+async def list_services(
+    request: Request,
+    owner: str | None = None,
+    tier: str | None = None,
+    lifecycle: str | None = None,
+    tag: str | None = None,
+    q: str | None = None,
+    services: ServiceStore = Depends(get_service_store),
+) -> ServiceList:
+    """Every service with the counts of its derived views. Filters combine
+    with AND; ``q`` matches every word against name, title, description,
+    owner, contact and tags."""
+    if tier and tier not in TIERS:
+        raise HTTPException(400, f"tier must be one of {list(TIERS)}")
+    if lifecycle and lifecycle not in LIFECYCLES:
+        raise HTTPException(400, f"lifecycle must be one of {list(LIFECYCLES)}")
+    everything = services.list()
+    coverage = await _coverage(request)
+    conn_docs = request.app.state.connections.docs()
+    interfaces: dict[str, int] = {}
+    stand_ins: dict[str, int] = {}
+    unassigned = 0
+    for doc in conn_docs.values():
+        name = doc.get("service")
+        if not name:
+            unassigned += 1
+        elif doc.get("mode") == "inbound":
+            stand_ins[name] = stand_ins.get(name, 0) + 1
+        else:
+            interfaces[name] = interfaces.get(name, 0) + 1
+    out = []
+    for svc in everything:
+        if owner is not None and svc.owner != owner:
+            continue
+        if tier and svc.tier != tier:
+            continue
+        if lifecycle and svc.lifecycle != lifecycle:
+            continue
+        if tag and tag not in svc.tags:
+            continue
+        if q and not _matches(svc, q):
+            continue
+        out.append(
+            ServiceSummary(
+                **svc.model_dump(),
+                interfaces=interfaces.get(svc.name, 0),
+                stand_ins=stand_ins.get(svc.name, 0),
+                scenarios=coverage.count(svc.name),
+                used_by=len(services.dependents(svc.name)),
+            )
+        )
+    return ServiceList(
+        services=out,
+        total=len(everything),
+        unassigned_connections=unassigned,
+        owners=sorted({s.owner for s in everything if s.owner}),
+        tags=sorted({t for s in everything for t in s.tags}),
+    )
+
+
+@router.post("/services", response_model=Service, status_code=201,
+             operation_id="createService")
+async def create_service(
+    body: ServiceCreate, services: ServiceStore = Depends(get_service_store),
+) -> Service:
+    draft = ServiceDraft(**body.model_dump(exclude={"name"}))
+    try:
+        return services.create(body.name, draft)
+    except ServiceExists:
+        raise HTTPException(409, f"a service named '{body.name}' is already registered")
+    except ValueError as exc:  # unknown dependency, self dependency
+        raise HTTPException(400, str(exc))
+
+
+@router.get("/services/{name}", response_model=ServiceDetail, operation_id="getService")
+async def get_service(
+    name: str, request: Request, services: ServiceStore = Depends(get_service_store),
+) -> ServiceDetail:
+    """One service with its interfaces, the scenarios that cover it, what it
+    depends on and what depends on it."""
+    svc = services.get(name)
+    if svc is None:
+        raise HTTPException(404, f"no service '{name}'")
+    coverage = await _coverage(request)
+    conn_docs = request.app.state.connections.docs()
+    return ServiceDetail(
+        **svc.model_dump(),
+        interfaces=[
+            _interface(n, doc) for n, doc in sorted(conn_docs.items())
+            if doc.get("service") == name
+        ],
+        scenarios=[ServiceScenario(**entry) for entry in coverage.for_service(name)],
+        depends_on_services=[_ref(services, d) for d in svc.depends_on],
+        used_by=[_ref(services, d) for d in services.dependents(name)],
+    )
+
+
+@router.put("/services/{name}", response_model=Service, operation_id="saveService")
+async def save_service(
+    name: str, draft: ServiceDraft, services: ServiceStore = Depends(get_service_store),
+) -> Service:
+    """Update a service. The name never changes; ``title`` is the display
+    name. A service is created with ``POST /services``."""
+    try:
+        return services.update(name, draft)
+    except KeyError:
+        raise HTTPException(404, f"no service '{name}'")
+    except UnknownDependency as exc:
+        raise HTTPException(400, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.delete("/services/{name}", status_code=204, response_class=Response,
+               operation_id="deleteService")
+async def delete_service(
+    name: str, request: Request, services: ServiceStore = Depends(get_service_store),
+) -> Response:
+    """Delete a service. A 409 while a connection names it or another service
+    depends on it; the answer lists both. Nothing is cascaded."""
+    conns: ConnectionStore = request.app.state.connections
+    try:
+        services.delete(name, [c.name for c in conns.in_service(name)])
+    except KeyError:
+        raise HTTPException(404, f"no service '{name}'")
+    except ServiceInUse as exc:
+        raise HTTPException(
+            409,
+            {
+                "message": f"service '{name}' is still referenced; clear these first",
+                "connections": exc.connections,
+                "services": exc.services,
+            },
+        )
+    return Response(status_code=204)
