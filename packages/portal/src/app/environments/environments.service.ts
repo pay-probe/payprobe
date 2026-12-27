@@ -11,6 +11,9 @@ export interface EnvironmentSummary {
   description?: string;
   /** "bundled" = shipped JSON file (read-only default); "registry" = editable. */
   source: "bundled" | "registry";
+  /** The security class (ADR-0021). Present only on a registry environment,
+   *  and only when the security module is on. */
+  classification?: "test" | "production" | null;
 }
 
 /** A full environment config doc (worker-shaped) for view/clone/edit. */

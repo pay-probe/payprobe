@@ -31,6 +31,8 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from payprobe_common.security_scope import guard_unscoped
+
 from ..base.base_adapter import BaseAdapter, StepResult
 
 ACTIONS = ("categorize", "explain", "predict_outcome", "model_status", "train")
@@ -161,6 +163,7 @@ class InsightAdapter(BaseAdapter):
             method=method,
             headers={"Content-Type": "application/json", **self._auth_header()},
         )
+        guard_unscoped(self.base_url, what="a call to insight-service")
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 return json.loads(resp.read().decode() or "null")

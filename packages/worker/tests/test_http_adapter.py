@@ -9,7 +9,7 @@ from worker.engine.http_runner import HttpResult
 def _capture(monkeypatch):
     seen = {}
 
-    async def fake_run_http(cfg, context):
+    async def fake_run_http(cfg, context, scope=None):
         seen["cfg"] = cfg
         seen["context"] = context
         return HttpResult(

@@ -95,6 +95,7 @@ from payprobe_common.crypto import mask_value as _mask_value
 from payprobe_common.crypto import secret_index as _secret_index
 from payprobe_common.crypto import unmask_doc as _unmask_doc
 from payprobe_common.redact import redact_payload as _redact_payload
+from payprobe_common.redact import redact_text as _redact_text
 from payprobe_common.iso8583 import definition_encoding as _iso_definition_encoding
 from payprobe_common.iso8583 import resolve_encoding as _iso_resolve_encoding
 from payprobe_common.iso8583 import wire_encoding_from_config as _iso_wire_encoding_from_config
@@ -106,6 +107,9 @@ from .signoff_store import SignoffStore
 from .load_coordinator import LoadCoordinator
 from .run_control import make_run_control
 from .worker_provisioner import make_provisioner, manual_command
+from payprobe_common import security_scope as _security_scope
+from .security import module_enabled as _security_module_enabled
+from .security import routes as _security_routes
 
 REPO = Path(__file__).resolve().parents[3]
 # In a container the repo tree may not be present; allow an explicit override.
@@ -389,6 +393,34 @@ class RunRecord:
         self.summary: dict | None = None
         self.task: asyncio.Task | None = None
         self.debug: DebugSession | None = None
+        #: ADR-0021: a security run, started by POST /security/runs only
+        self.security = False
+        #: the engine of a security run, kept so a stop can trip its scope
+        self.engine: WorkerEngine | None = None
+
+
+def _refuse_attack_content(what: str, *docs: Any, env: Any = None) -> None:
+    """ADR-0021 Decision 9: outside a security run nothing may carry a signed
+    scope or ask for an attack option. The worker refuses both at the point
+    of use (``scope_required``); this is the same answer before anything
+    starts, with the place named. It holds whatever PAYPROBE_SECURITY_MODULE
+    says."""
+    if isinstance(env, dict) and _security_scope.ENV_KEY in env:
+        raise HTTPException(
+            400,
+            f"{what}: the environment carries '{_security_scope.ENV_KEY}'. A security "
+            "scope is made by POST /security/runs and by nothing else",
+        )
+    for doc in docs:
+        found = _security_scope.find_attack_options(doc)
+        if found:
+            name = doc.get("name") or doc.get("id") or "document"
+            raise HTTPException(
+                400,
+                f"{what}: '{name}' uses an attack option ({', '.join(found[:5])}). Attack "
+                "options run only inside a security run, under an authorisation record "
+                "that lists the technique (POST /security/runs)",
+            )
 
 
 RUNS: dict[str, RunRecord] = {}
@@ -1453,9 +1485,19 @@ async def _resolve_run_env(environment: dict | None, environment_name: str | Non
     return await _interpolate_env_vars(env)
 
 
-async def _resolve_run(req: CreateRunRequest) -> tuple[dict, list[dict], str]:
-    """Resolve (environment, scenarios, label) from a create-run request."""
+async def _resolve_run(
+    req: CreateRunRequest, *, security: bool = False,
+) -> tuple[dict, list[dict], str]:
+    """Resolve (environment, scenarios, label) from a create-run request.
+
+    ``security`` is set by the security module's own start path only
+    (ADR-0021). Every other caller gets the refusal of an attack option and
+    of an environment that carries a scope: this function is behind POST
+    /runs, schedules, single-scenario load runs, network initiators and boot
+    runs."""
     env = await _resolve_run_env(req.environment, req.environment_name)
+    if not security:
+        _refuse_attack_content("this run", env=env)
 
     if req.scenarios is not None:
         scs = req.scenarios
@@ -1479,11 +1521,16 @@ async def _resolve_run(req: CreateRunRequest) -> tuple[dict, list[dict], str]:
         label = f"{label} × {len(rows)} rows"
 
     await _attach_subflows(scs)
+    if not security:
+        _refuse_attack_content("this run", *scs)
     await _attach_tables(scs)
     await _attach_test_data(scs)
     await _attach_connections(env, scs, req.environment_name)
     await _attach_groups(env, scs)
-    await _attach_step_environments(env, scs)
+    if not security:
+        # a security run uses one environment: its start path refuses a step
+        # pinned to another one, so nothing is attached for it here
+        await _attach_step_environments(env, scs)
     await _attach_message_formats(env, scs)
     # fleet discovery (ADR-0001): listeners hosted on the worker fleet bound
     # their planned ports on worker hosts — re-point matching adapters there.
@@ -1561,13 +1608,34 @@ def _make_debug_hook(rec: RunRecord, sink: StreamSink):
     return hook
 
 
+class _RedactingSink:
+    """The event sink of a security run (ADR-0021 Decision 12): what a step
+    sent and received goes through the one redactor before it reaches the
+    stream, so no card number, PIN block, CVV or key of an attack's evidence
+    is kept in clear."""
+
+    def __init__(self, inner: StreamSink) -> None:
+        self.inner = inner
+
+    async def publish(self, event: RunEvent) -> None:
+        event.data = _redact_payload(event.data)
+        await self.inner.publish(event)
+
+
 async def _run_engine(rec: RunRecord) -> None:
-    sink = StreamSink(backbone)
-    engine = WorkerEngine(rec.env, sink)
-    debug_hook = _make_debug_hook(rec, sink) if rec.debug else None
-    rec.status = "running"
-    run_store.mark_running(rec.id)
+    sink: Any = StreamSink(backbone)
+    if rec.security:
+        sink = _RedactingSink(sink)
     try:
+        refusal = _security_routes.may_run(rec.id) if rec.security else None
+        if refusal:
+            # stop-all landed between the start request and this task
+            raise _security_scope.ScopeError("stopped", refusal)
+        engine = WorkerEngine(rec.env, sink)
+        rec.engine = engine if rec.security else None
+        debug_hook = _make_debug_hook(rec, sink) if rec.debug else None
+        rec.status = "running"
+        run_store.mark_running(rec.id)
         rec.summary = await engine.run_scenario_batch(
             rec.scenarios, rec.id, debug_hook=debug_hook, fixtures=rec.fixtures,
         )
@@ -1575,6 +1643,8 @@ async def _run_engine(rec: RunRecord) -> None:
         # sign-off's provenance records what was actually tested against (ADR-0003).
         if isinstance(rec.summary, dict):
             rec.summary.setdefault("endpoints", _resolved_endpoints(rec.env))
+            if rec.security:
+                rec.summary = _redact_payload(rec.summary)
         rec.status = rec.summary.get("status", "completed")
         run_store.finish(rec.id, rec.status, rec.summary)
     except asyncio.CancelledError:
@@ -1583,7 +1653,10 @@ async def _run_engine(rec: RunRecord) -> None:
         raise
     except Exception as exc:  # noqa: BLE001
         rec.status = "error"
-        rec.summary = {"status": "error", "error": f"{type(exc).__name__}: {exc}"}
+        text = f"{type(exc).__name__}: {exc}"
+        if rec.security:
+            text = _redact_text(text)  # an exception may quote a payload
+        rec.summary = {"status": "error", "error": text}
         run_store.finish(rec.id, "error", rec.summary)
         # The engine raised before emitting its own run.completed — tell the live
         # stream so subscribers (the portal) don't hang on "Waiting for results".
@@ -1599,7 +1672,91 @@ async def _run_engine(rec: RunRecord) -> None:
         await run_control.unregister(rec.id)
         RUNS_INFLIGHT.dec()
         RUNS_TOTAL.inc(status=rec.status)
+        if rec.security:
+            _security_routes.run_ended(rec.id, rec.status, rec.summary)
+            rec.engine = None
         _notify_run_terminal(rec)
+
+
+async def _launch_run(
+    run_id: str, env: dict, scenarios: list[dict], label: str, *,
+    fixtures: dict | None = None, debug: DebugSession | None = None,
+    project_id: str = "", security: bool = False,
+) -> RunRecord:
+    """Register a resolved run and start its task. Shared by POST /runs and
+    the security module's start path, so a security run is an ordinary run in
+    the registry, the stream and the reports."""
+    rec = RunRecord(run_id, env, scenarios, fixtures)
+    rec.debug = debug
+    rec.security = security
+    RUNS[run_id] = rec
+    env_name = env.get("name") or env.get("env") or "custom"
+    run_store.create(run_id, env_name, len(scenarios), label=label, project_id=project_id)
+    await run_control.register(run_id, "run")
+    RUNS_INFLIGHT.inc()
+    rec.task = asyncio.create_task(_run_engine(rec))
+    return rec
+
+
+# -- the security module (ADR-0021) ---------------------------------------------
+
+async def _security_resolve_run(
+    env_doc: dict, env_name: str, scenario_ids: list[str], label: str | None,
+) -> tuple[dict, list[dict], str]:
+    """Resolve a security run: the registry's environment and saved scenarios
+    by id, through the same wiring as any run."""
+    req = CreateRunRequest(
+        environment=env_doc, environment_name=env_name,
+        scenario_ids=scenario_ids, label=label,
+    )
+    return await _resolve_run(req, security=True)
+
+
+async def _security_launch(run_id: str, env: dict, scenarios: list[dict], label: str) -> str:
+    rec = await _launch_run(run_id, env, scenarios, label, security=True)
+    return rec.status
+
+
+async def _security_stop_run(run_id: str, message: str) -> None:
+    """Stop one security run this module started, and nothing else: trip its
+    scope so no further connect or send passes, then cancel its task (here or
+    on the replica that owns it)."""
+    rec = RUNS.get(run_id)
+    if rec is not None and rec.security:
+        scope = rec.engine.registry.security_scope if rec.engine is not None else None
+        if scope is not None:
+            scope.trip("stopped", message)
+        if rec.task and not rec.task.done():
+            rec.task.cancel()
+        return
+    await run_control.request_cancel(run_id)
+
+
+_security_routes.bind(_security_routes.Platform(
+    scenario_api=SCENARIO_API_URL,
+    get_json=lambda url: _http_get_json(url),
+    resolve_run=_security_resolve_run,
+    launch=_security_launch,
+    stop_run=_security_stop_run,
+))
+app.include_router(_security_routes.router)
+
+
+@app.on_event("startup")
+async def _open_security_store() -> None:
+    """With the module on, open its store at start, so the WARNING about a
+    store in memory (Decision 21) is in the start log and not in the log of
+    the first request."""
+    if _security_module_enabled():
+        _security_routes.store()
+
+
+@app.get("/modules")
+async def list_modules() -> dict:
+    """The optional parts of the platform that are switched on (ADR-0021
+    Decision 22). Read from settings; probes nothing. The portal draws a menu
+    group only for a module that is on."""
+    return {"security": _security_module_enabled()}
 
 
 # -- REST ---------------------------------------------------------------------
@@ -1618,21 +1775,13 @@ async def create_run(req: CreateRunRequest) -> CreateRunResponse:
         raise HTTPException(400, "no scenarios to run")
     fixtures = await _resolve_run_fixtures(req, env)
 
-    run_id = str(uuid.uuid4())
-    rec = RunRecord(run_id, env, scenarios, fixtures)
-    if req.debug:
-        # no breakpoints ⇒ step every node; with breakpoints ⇒ run to them
-        rec.debug = DebugSession(req.breakpoints, step_mode=not req.breakpoints)
-    RUNS[run_id] = rec
-    env_name = env.get("name") or env.get("env") or "custom"
-    run_store.create(
-        run_id, env_name, len(scenarios), label=label,
-        project_id=req.project_id or "",
+    # no breakpoints ⇒ step every node; with breakpoints ⇒ run to them
+    debug = DebugSession(req.breakpoints, step_mode=not req.breakpoints) if req.debug else None
+    rec = await _launch_run(
+        str(uuid.uuid4()), env, scenarios, label,
+        fixtures=fixtures, debug=debug, project_id=req.project_id or "",
     )
-    await run_control.register(run_id, "run")
-    RUNS_INFLIGHT.inc()
-    rec.task = asyncio.create_task(_run_engine(rec))
-    return CreateRunResponse(run_id=run_id, status=rec.status)
+    return CreateRunResponse(run_id=rec.id, status=rec.status)
 
 
 # -- participant-flow debug run (editor test-fire / step-through) --------------
@@ -1740,6 +1889,7 @@ async def create_flow_debug_run(req: FlowDebugRunRequest) -> CreateRunResponse:
     nodes = flow.get("nodes") or flow.get("steps") or []
     if not nodes:
         raise HTTPException(400, "flow has no nodes to run")
+    _refuse_attack_content("this flow test", flow)
     # Outbound nodes pick their downstream via the Connection picker — re-point
     # each node's target at that connection (mirrors _launch_participant).
     for n in nodes:
@@ -1876,6 +2026,7 @@ async def _resolve_load_mix(
 
     # resolve the environment once via the shared run-resolution machinery
     env = await _resolve_run_env(req.environment, req.environment_name)
+    _refuse_attack_content("this load run", env=env)
 
     ids = [e.get("scenario_id") for e in req.mix if e.get("scenario_id")]
     fetched = {sc["id"]: sc for sc in (await _fetch_scenarios_by_ids(ids) if ids else [])}
@@ -1890,6 +2041,7 @@ async def _resolve_load_mix(
         scenarios.append(dict(sc))
         weights.append(float(entry.get("weight", 1.0)))
 
+    _refuse_attack_content("this load run", *scenarios)
     await _attach_test_data(scenarios)
     # Same wiring as a single-scenario run (since 2026-11-10): a step that
     # selected a connection has its target rewritten to that name and the
@@ -2559,6 +2711,14 @@ async def create_schedule(draft: ScheduleDraft) -> dict:
         raise HTTPException(400, "provide interval_sec or daily_at")
     if draft.kind not in ("run", "load"):
         raise HTTPException(400, "kind must be 'run' or 'load'")
+    # ADR-0021 Q2: a schedule never starts a security run. What the request
+    # holds inline is refused now; what it names by id is refused when it
+    # fires, in _resolve_run.
+    body = draft.request or {}
+    inline = [d for d in (body.get("scenarios") or []) if isinstance(d, dict)]
+    inline += [e["scenario"] for e in (body.get("mix") or [])
+               if isinstance(e, dict) and isinstance(e.get("scenario"), dict)]
+    _refuse_attack_content("this schedule", *inline, env=body.get("environment"))
     return schedule_store.create(draft.model_dump())
 
 
@@ -2923,6 +3083,7 @@ def _apply_format_encoding(
 
 async def _start_responder(sid: str, label: str, config: dict) -> TcpResponder:
     """Boot a responder for ``config`` and register it under ``sid``."""
+    _refuse_attack_content("this simulator", {"name": label, **(config or {})})
     config = await _resolve_simulator_config(config)
     if str(config.get("protocol") or config.get("kind") or "").lower() == "kafka":
         # ADR-0015 decision 8: a saved simulator's group is named after it, so
@@ -3899,6 +4060,7 @@ async def _prepare_flow_launch(flow_id: str, flow: dict, port: int | None) -> di
     responder-vs-transparent-proxy decision. The in-process launcher builds the
     object from this; the fleet path (ADR-0001) serializes it into a placement
     so a ``worker.flow_host`` can instantiate it remotely."""
+    _refuse_attack_content("this participant flow", flow)
     # A flow's outbound action node picks its downstream via the Connection
     # picker (step.config.connection); re-point the node's target at that
     # connection so the worker dispatches to it (mirrors _attach_connections).
@@ -4412,6 +4574,7 @@ async def start_network_flow(nid: str) -> dict:
         raise HTTPException(502, f"scenario-service HTTP {exc.response.status_code}") from exc
     except httpx.RequestError as exc:
         raise HTTPException(502, f"scenario-service unreachable: {exc}") from exc
+    _refuse_attack_content("this network", net)
 
     # Same per-instance port planning as topologies: allocate base, base+1, …
     # per flow BEFORE starting anything. A participant node's explicit ``port``
@@ -5762,9 +5925,17 @@ async def compare_run(run_id: str, to: str | None = None) -> dict:
 
 
 @app.post("/runs/{run_id}/cancel")
-async def cancel_run(run_id: str) -> dict:
+async def cancel_run(run_id: str, request: Request = None) -> dict:  # type: ignore[assignment]
     # 1) owned by this replica → cancel the task directly.
     rec = RUNS.get(run_id)
+    if rec is not None and rec.security and rec.task and not rec.task.done():
+        # ADR-0021 Decision 8: a security run may be stopped from here by any
+        # caller (stopping is the safe direction), and the stop is audited
+        # with who did it. Starting one is not possible from /runs.
+        claims = getattr(request.state, "auth", None) if request is not None else None
+        _security_routes.cancelled(run_id, claims)
+        await _security_stop_run(run_id, "cancelled through POST /runs/{id}/cancel")
+        return {"id": run_id, "status": "cancelling"}
     if rec is not None and rec.task and not rec.task.done():
         rec.task.cancel()
         return {"id": run_id, "status": "cancelling"}
@@ -5869,6 +6040,8 @@ async def execute_node(req: ExecuteNodeRequest) -> dict:
     node = req.node or {}
     kind = node.get("kind", "action")
     context = req.context or {}
+    _refuse_attack_content("Execute step", {"name": node.get("id"), "steps": [node]},
+                           env=req.environment)
     import time as _time
     start = _time.monotonic()
 
@@ -7048,6 +7221,9 @@ async def _playground_fire(req: PlaygroundExecuteRequest, user: str) -> dict:
                 "error": entry["error"], "duration_ms": duration,
                 "history_seq": entry["seq"]}
 
+    # ADR-0021 Decision 9: the Playground builds one step from this payload,
+    # so an attack option could only arrive as one of its top-level keys
+    _refuse_attack_content("the Playground", {"name": "request", "config": req.payload or {}})
     name, cfg, summary = await _resolve_playground_target(req.target)
 
     payload = dict(req.payload or {})
@@ -7290,6 +7466,11 @@ async def list_environments() -> list[dict]:
                 "description": env.get("description", ""),
                 "source": "registry",
             }
+            if _security_module_enabled():
+                # ADR-0021 Decision 4: only a registry record has a class. A
+                # bundled file never gets the key.
+                out[key]["classification"] = _security_routes.class_of(
+                    key, env.get("registry_uid"))["classification"]
     except Exception:  # noqa: BLE001 — registry optional; bundled still listed
         pass
     return [out[k] for k in sorted(out)]

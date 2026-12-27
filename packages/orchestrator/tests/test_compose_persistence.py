@@ -21,7 +21,10 @@ COMPOSE_FILES = sorted(
     list((REPO / "infra" / "docker").glob("docker-compose*.yml"))
     + list((REPO / "deploy").glob("docker-compose*.yml"))
 )
-REQUIRED = ("RUN_DB", "SIMULATORS_FILE", "ORCH_RUNTIME_FILE", "SIGNOFFS_FILE", "SCHEDULES_FILE")
+REQUIRED = (
+    "RUN_DB", "SIMULATORS_FILE", "ORCH_RUNTIME_FILE", "SIGNOFFS_FILE", "SCHEDULES_FILE",
+    "SECURITY_DB",  # ADR-0021 Decision 21: records and the audit chain
+)
 
 
 def _service_block(text: str, name: str) -> str | None:

@@ -123,8 +123,61 @@ by `PAYPROBE_SECRET_KEY` and masked (`••••` + fingerprint) in every API 
 
 **Message payloads are redacted where they are stored or shown**: the Network
 Trace, a simulator's recent requests, the proxy capture and the Playground
-history. Card numbers keep the first 6 and last 4 digits; expiry, track data,
-PIN blocks, CVV, keys and credential headers are masked whole. Run step
-results are kept as executed: use test cards only. A Playground entry saved
-as a scenario is built from the masked history: the save response names the
-values that were saved as stars and have to be typed again.
+history. Card numbers keep the first 6 and last 4 digits. PINs, PIN blocks,
+CVV, track data, payment keys and HSM command data are removed: the stored
+value is the marker `[removed:<kind>]`, which has no length (since ADR-0021
+phase 1; this applies to every installation, with or without the security
+module). Expiry, secret-named keys and credential headers are masked whole
+with `*`. Run step results are kept as executed, except in a security run,
+whose stream and summary are redacted and whose TCP wire trace holds sizes
+and message types, no frame bytes: use test cards only. The HTTP client's
+log line masks a card number in a URL, in every run. A Playground
+entry saved as a scenario is built from the redacted history: the save
+response names the values that were saved as stars or as a marker and have
+to be typed again.
+
+## Security test module (ADR-0021)
+
+An optional part of the platform. Off by default. Phase 1 (the safety layer)
+is built; no attack technique is.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `PAYPROBE_SECURITY_MODULE` | `0` | Read by the orchestrator on every request. `1`, `true`, `yes` or `on`: the `/security/*` routes work and `GET /modules` answers `{"security": true}`, so the portal shows the Security menu group. Anything else: every `/security/*` route answers 404 and the group is not shown. The worker-side refusals hold whatever the value is: an attack option without a signed scope fails with `scope_required`. The portal's **Settings → System** panel shows the state under "Optional modules", also while the module is off. |
+| `SECURITY_DB` | `/data/security.db` outside a dev `PAYPROBE_ENV`, `:memory:` in dev | SQLite file with the authorisation records, the security runs and the audit chain. Every compose file sets `/data/security.db`. With the module on and the store in memory the orchestrator logs one WARNING at start and the Security page shows a banner. A path that cannot be opened stops the first `/security` call with an error that names `SECURITY_DB`. Back the file up with the data volume. |
+| `PAYPROBE_SCOPE_KEY` | unset | Key that signs a run's scope. Unset: the orchestrator makes one at start, and a scope verifies in that process only. Not needed today: a security run executes inside the orchestrator, and load workers and flow hosts refuse a scope. It is not in the compose files or `.env.example`. |
+
+Limits in code, not settings: 50 requests per second, 20,000 requests and
+1,800 seconds per run; a record is valid at most 30 days. A record may ask
+for less. Defaults on a new record: 5, 1,000 and 300.
+
+Roles (a user token; a service token, an agent's token and the static bearer
+get 403):
+
+| Action | Route | Role |
+|---|---|---|
+| Set the class of an environment | `PUT /security/environments/{name}/classification` | `admin` |
+| Create a record | `POST /security/records` | `admin` or `operator` |
+| Approve a record | `POST /security/records/{id}/approve` | `security`, not the creator |
+| Revoke a record | `POST /security/records/{id}/revoke` | `admin`, `operator` or `security` |
+| Start a run | `POST /security/runs` | `admin` or `operator`, not the approver |
+| Stop one run | `POST /security/runs/{id}/stop` | `admin`, `operator` or `security` |
+| Stop all | `POST /security/stop-all` | any signed-in person |
+| Resume | `POST /security/resume` | `security` |
+| Read state, overview, records, runs, audit | `GET /security/...` | any authenticated caller |
+
+The `security` role is given on the Users page like any other role.
+
+**Dev mode.** While the caller has dev claims (no authentication configured),
+`PAYPROBE_ENV` is `dev`, `development`, `test` or `local`, or
+`AUTH_JWT_SECRET` is the compose placeholder, identities prove nothing. The
+module then accepts targets on this machine only (127.0.0.0/8, ::1), allows
+a person to approve their own record, and marks audit rows `dev`. The compose
+files default to `PAYPROBE_ENV: dev`. To test another host: real sign-in, a
+real `AUTH_JWT_SECRET`, a non-dev `PAYPROBE_ENV`.
+
+**What a security run may contain.** Saved scenarios by id, `tcp` and `http`
+steps only, against the hosts and ports of the record. Test card ranges are
+BIN ranges registered under Test data and named on the record. Known limits
+are in [SECURITY.md](../../SECURITY.md).
+

@@ -1,11 +1,15 @@
 import {
   Component,
   OnInit,
+  computed,
   inject,
   signal,
   ChangeDetectionStrategy,
 } from "@angular/core";
 
+import { RouterLink } from "@angular/router";
+
+import { ModulesService } from "../shared/modules.service";
 import { UiService } from "../shared/ui.service";
 import { StatusInfo, SystemInfo, SystemService } from "./system.service";
 
@@ -14,11 +18,15 @@ import { StatusInfo, SystemInfo, SystemService } from "./system.service";
  * durability and observability — config that otherwise only lives in env vars —
  * plus live service health from /status. Deliberately read-only: the sandbox
  * and auth gate are deploy-time controls, not web-toggleable.
+ *
+ * "Optional modules" says which optional parts of the platform are on
+ * (`GET /modules`). A module that is off has no menu group, so this row is
+ * the one place in the portal that says it exists and how to switch it on.
  */
 @Component({
   selector: "app-system",
   standalone: true,
-  imports: [],
+  imports: [RouterLink],
   template: `
     <div class="sys">
       <div class="sys__head">
@@ -87,6 +95,46 @@ import { StatusInfo, SystemInfo, SystemService } from "./system.service";
               </span>
             </div>
           </div>
+        </section>
+
+        <section class="card">
+          <h2>Optional modules</h2>
+          <div class="rows">
+            <div class="row">
+              <span class="k">Security test module</span>
+              <span
+                class="badge"
+                [class.ok]="securityModule() === 'on'"
+                [class.muted-badge]="securityModule() === 'off'"
+                [class.warn]="securityModule() === 'unknown'"
+              >
+                {{ securityModule() }}
+              </span>
+            </div>
+          </div>
+          @switch (securityModule()) {
+            @case ("on") {
+              <p class="muted">
+                Attack your own test environments under a signed authorisation
+                record. Open it from the Security group in the side menu, or
+                <a routerLink="/security">go to Security</a>.
+              </p>
+            }
+            @case ("off") {
+              <p class="muted">
+                Off by default. To switch it on, set
+                <code>PAYPROBE_SECURITY_MODULE=1</code> on the orchestrator and
+                restart it. While it is off, the Security menu group is hidden
+                and every <code>/security</code> route answers 404.
+              </p>
+            }
+            @case ("unknown") {
+              <p class="muted">
+                The orchestrator did not answer <code>GET /modules</code>. It
+                may be an older build.
+              </p>
+            }
+          }
         </section>
 
         <section class="card">
@@ -249,6 +297,9 @@ import { StatusInfo, SystemInfo, SystemService } from "./system.service";
         font-family: ui-monospace, Menlo, monospace;
         font-size: 12px;
       }
+      a {
+        color: var(--color-primary);
+      }
       code {
         font-family: ui-monospace, Menlo, monospace;
         font-size: 12px;
@@ -321,6 +372,20 @@ import { StatusInfo, SystemInfo, SystemService } from "./system.service";
 export class SystemComponent implements OnInit {
   private readonly api = inject(SystemService);
   private readonly ui = inject(UiService);
+  private readonly modules = inject(ModulesService);
+
+  /** How the last `GET /modules` of this page ended. */
+  private readonly modulesRead = signal<"pending" | "ok" | "failed">("pending");
+  readonly securityModule = computed<"on" | "off" | "unknown" | "…">(() => {
+    switch (this.modulesRead()) {
+      case "pending":
+        return "…";
+      case "failed":
+        return "unknown";
+      default:
+        return this.modules.enabled("security") ? "on" : "off";
+    }
+  });
 
   readonly sys = signal<SystemInfo | null>(null);
   readonly status = signal<StatusInfo | null>(null);
@@ -348,6 +413,13 @@ export class SystemComponent implements OnInit {
       next: (st) => this.status.set(st),
       error: () => {},
     });
+    void this.loadModules();
+  }
+
+  /** Ask again on every refresh: the setting changes with a restart. */
+  private async loadModules() {
+    this.modulesRead.set("pending");
+    this.modulesRead.set((await this.modules.refresh()) ? "ok" : "failed");
   }
 
   private describeError(err: { status?: number }): string {

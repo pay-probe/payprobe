@@ -290,6 +290,43 @@ cannot be held to an environment (a `raw` target is a host and a port), and a
 Publishing also reads condition expressions now (`exprs.check`), so
 `node.field` without `${}` is refused when published, not when it runs.
 
+**The security test module, safety layer (2026-12-26, ADR-0021 phase 1).**
+The module lets an organisation attack its own test systems. Phase 1 builds
+only what makes that safe, and no attack. It is optional
+(`PAYPROBE_SECURITY_MODULE`, default off: the routes answer 404 and the portal
+shows no Security group). Why each fence has its shape:
+
+- *The fence is where the socket opens, not where the run starts.* A check at
+  the start cannot see a DNS change, a redirect or a template that builds
+  another URL. So the orchestrator signs a scope (targets with their frozen
+  addresses, limits, test card ranges, the run id), `AdapterRegistry`
+  verifies it, and every dial site calls `guard_connect`. A source-walking
+  test fails when a dial has no guard, which is what keeps the next adapter
+  honest. A second signal, a marker on the task tree, refuses a socket that
+  code without a scope tries to open inside a security run.
+- *The class is not the fence.* `test` is a necessary condition. The fence is
+  the exact host list on a record that a second person approved. Production
+  has no override, because an override is the first thing an incident uses.
+- *The class lives in the audit chain, not in the registry.* The decision put
+  it on the environment document in scenario-service. Built that way, the
+  class and its audit row would be two writes in two services. Instead the
+  class is the last `class_changed` row, bound to a store-managed
+  `registry_uid`, so it cannot change without its row and does not survive
+  delete-and-recreate. The stop latch works the same way.
+- *Roles mean something only where identities do.* The orchestrator checks
+  roles here for the first time on a write path, and requires a person.
+  Where a token can be minted by anyone who read the repository (dev claims,
+  a dev `PAYPROBE_ENV`, the placeholder secret) the module accepts loopback
+  targets only and marks its audit rows `dev`.
+- *Removed, not starred.* The one redactor now replaces PIN, PIN block, CVV,
+  track data, payment keys and HSM command data with `[removed:<kind>]`. A
+  star mask keeps the length, and for a PIN block the length is information.
+- *Fleet later.* Load workers and flow hosts refuse a scope. Carrying it there
+  belongs to the phase that needs volume.
+
+Known limits are in `SECURITY.md`. The module's own screens are the Security
+group (`portal/src/app/security/`): Overview, Authorisations, Audit.
+
 ## 8. The portal
 
 Angular 22 (upgraded from 20 on 2026-07-18), standalone components, signals, OnPush; the `pp-*` design system
@@ -665,10 +702,12 @@ node starts a scenario run or a load run below an approved gate, with the
 request frozen at the gate and the verdict returned as data; the engine
 executes it, no model can name it; workflows start on events and schedules
 with four fences and hold no roles until a human approves), 0021 security
-test module (Accepted 2026-12-26, the module itself not built: an
+test module (Accepted 2026-12-26: an
 authorisation record per target, a signed scope checked where the socket
 opens, ten checks with a code verdict, findings with a retest and a security
-gate. Its phase 0, five platform fixes, was built the same day: the registry
+gate. Phase 1, the safety layer, was built the same day behind
+`PAYPROBE_SECURITY_MODULE` and holds no attack: see section 7. Its phase 0,
+five platform fixes, was built the same day: the registry
 answers connections, environments and NATS servers masked, a mask is a
 reference by fingerprint that a save resolves only in a secret-named field,
 and the runtime reads the clear documents from `/material/...`, refused to

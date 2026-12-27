@@ -60,6 +60,8 @@ import time
 from contextlib import asynccontextmanager
 from datetime import timedelta
 
+from payprobe_common.security_scope import guard_unscoped
+
 from ..base.base_adapter import BaseAdapter, StepResult
 
 log = logging.getLogger(__name__)
@@ -110,6 +112,9 @@ class McpAdapter(BaseAdapter):
     async def _session(self):
         from mcp import ClientSession  # optional dep: loaded at session time
 
+        # an MCP server is a subprocess or another service: neither is a
+        # target a security run may reach (ADR-0021)
+        guard_unscoped(what="an MCP session")
         if self.transport == "stdio":
             from mcp import StdioServerParameters
             from mcp.client.stdio import stdio_client

@@ -149,7 +149,12 @@ in `docs/adr/`.
    **Stored or shown message payloads go through one redactor**,
    `payprobe_common/redact.py` (traces, a simulator's recent requests, the
    proxy capture, Playground history). A new place that keeps or shows a
-   payload calls it; never write a second field list.
+   payload calls it; never write a second field list. Since ADR-0021 phase 1
+   it **removes** PIN, PIN block, CVV, track data, payment keys and HSM
+   command data (the stored value is `[removed:<kind>]`, no length); card
+   numbers keep first 6 and last 4, expiry and secret-named keys keep stars.
+   Do not turn the marker back into stars: code that asks "was this masked?"
+   uses `redact.is_masked` / `is_removed`.
 9. **Agents get tools only through a scoped toolkit** (ADR-0010). A heartbeat
    holds no service client, base URL or token of its own: it calls
    `payprobe_common.agent_toolkit.scoped_dispatch` behind a `ToolScope` built
@@ -183,6 +188,55 @@ in `docs/adr/`.
     until a human approves a gate in that run; below it the run acts as that
     approver. Secret-named values are masked before any model or API viewer
     sees them (invariant #8 applies to heartbeat records).
+11. **A security run opens no socket outside a signed scope** (ADR-0021,
+    phase 1 built 2026-12-26; the module is optional, `PAYPROBE_SECURITY_MODULE`
+    default `0`, every `/security/*` route answers 404 when off). The fences,
+    all in code, none in a prompt or the portal:
+    - **Class.** An environment is attacked only when its class is `test`.
+      Production and unclassified are refused, with no override. The class is
+      the last `class_changed` row of the audit chain, set by a human `admin`
+      through `PUT /security/environments/{name}/classification` and bound to
+      the registry record's `registry_uid` (store-managed in scenario-service;
+      a document can never carry `registry_uid` or `classification`). Bundled,
+      seeded and inline environments are always unclassified.
+    - **Record.** A run needs an approved authorisation record inside its
+      window: exact `{scheme, host, port}` targets, addresses frozen at
+      approval, immutable afterwards. The approver is neither the creator
+      nor the starter (the creator may start), and each is a person: a
+      service token, an on-behalf-of token and the static bearer get 403. Provider hosts are
+      refused by a list in code (`security_scope.PROVIDER_DOMAINS`).
+    - **Guard.** The orchestrator signs the scope; `AdapterRegistry` verifies
+      it and binds it to the adapters. Every site that dials calls
+      `security_scope.guard_connect` (or `guard_unscoped` where no scope can
+      reach). `worker/tests/test_security_guard_coverage.py` walks the
+      sources and fails on a dial without one: a new adapter adds the guard
+      or a reasoned exemption there. Inside a security run only `tcp` and
+      `http` steps exist, redirects are off, and load workers and flow hosts
+      refuse a scope.
+    - **Nothing sensitive is kept.** A security run's stream and summary pass
+      the one redactor, and the worker keeps no frame bytes for it (no hex in
+      the wire journal, the wire log or `raw_log`), drops the trace's cut
+      request / response lines and redacts assertion values by their field
+      path (`redact.redact_at`). A new place that shows a payload of a
+      security run as text (a hex dump, a cut JSON line) is a leak: keep it
+      structured so the redactor can read it by field, or do not keep it.
+    - **Attack options.** An option that makes traffic hostile is listed in
+      `security_scope.ATTACK_OPTIONS` and works only under a scope that names
+      its technique (`scope_required` otherwise); every ordinary entry point
+      answers 400 for it. Never add a hostile behaviour as a plain config
+      flag.
+    - **Untrusted identity.** With dev claims, a dev `PAYPROBE_ENV` or the
+      placeholder `AUTH_JWT_SECRET`, only loopback targets are accepted and
+      audit rows say `dev`.
+    - **Audit.** `security_audit` is append-only (SQL triggers, no update or
+      delete path); the stop latch and the class are derived from it. Do not
+      add a table or a setting that can change either without a row.
+    - **No model.** No tool in `agent_toolkit.REGISTRY` or the MCP registry
+      starts or stops a security run, approves a record, sets a class or
+      resumes (`mcp-server/tests/test_no_security_tools.py`).
+    - **Empty by default.** No record, class or test card range ships
+      installed; examples go under `examples/security/`, which no seeder
+      reads. No attack technique is built yet (phase 2).
 
 ## Operational gotchas
 
@@ -195,6 +249,12 @@ in `docs/adr/`.
   2026-12-26). Do not add one back: no model decides a gate. Certify
   (`POST /runs/{id}/certify`) needs the same roles from a user and still
   accepts a service token.
+- **The security module's store is `SECURITY_DB`** (SQLite, set to
+  `/data/security.db` in every compose file). In memory the orchestrator
+  logs one WARNING at start and the page shows a banner; records and the
+  audit chain are then lost on restart. A dev stack (`PAYPROBE_ENV: dev`,
+  the compose default) accepts loopback targets only: that is by design,
+  not a bug to fix.
 - **Test connection resolves a mask only for a person** (a user token, dev
   mode, the static bearer). The MCP server and an agent's on-behalf-of token
   are refused when the configuration holds a mask, so a model cannot name a
@@ -289,8 +349,14 @@ in `docs/adr/`.
   phase 0 (five platform fixes: masked registry reads with `/material/`
   routes for the runtime, one payload redactor for traces, the `matches`
   assertion, a human role on sign-off approval, sign-offs and schedules
-  persisted in compose) built the same day, nothing of the module itself
-  built, phase 1 (safety) next; statuses in the files are kept truthful.
+  persisted in compose) built the same day and merged, phase 1 (safety:
+  environment class, authorisation records with two-person approval, the
+  signed scope and its guard at every dial site, stop-all, the audit chain,
+  the Security menu group with Overview, Authorisations and Audit) built the
+  same day behind `PAYPROBE_SECURITY_MODULE`, merged 2026-12-27 (PR #29),
+  host click-through with two real users owed, no attack built, phase 2
+  (first four checks, findings, the gate, the Runs tab with Start) next;
+  statuses in the files are kept truthful.
 - `.claude/skills/payprobe-run-and-operate`, `payprobe-config-and-flags` and
   `payprobe-agents` — operator-grade API/env-flag/agent reference, kept current.
 - `docs/history/` — finished build specs, plans and working notes (accurate at

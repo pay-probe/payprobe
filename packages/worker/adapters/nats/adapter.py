@@ -40,6 +40,8 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from payprobe_common.security_scope import guard_unscoped
+
 from ..base.base_adapter import BaseAdapter, StepResult
 from ..messaging import codecs
 
@@ -49,6 +51,7 @@ async def _nats_connect(servers: list[str], **opts: Any):
     lazily (optional dep) and tests can monkeypatch the whole connect."""
     import nats
 
+    guard_unscoped(", ".join(servers), what="a NATS connection")
     return await nats.connect(servers=servers, **opts)
 
 

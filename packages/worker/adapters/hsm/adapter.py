@@ -41,6 +41,8 @@ import asyncio
 import logging
 import time
 
+from payprobe_common.security_scope import guard_unscoped
+
 from ..base.base_adapter import BaseAdapter, StepResult
 
 log = logging.getLogger(__name__)
@@ -255,6 +257,7 @@ class _HsmConnection:
         self._write_lock = asyncio.Lock()
 
     async def connect(self) -> None:
+        guard_unscoped(self.host, self.port, what="an HSM connection")
         self._reader, self._writer = await asyncio.wait_for(
             asyncio.open_connection(self.host, self.port), timeout=self.timeout
         )

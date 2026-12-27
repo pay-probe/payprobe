@@ -3,10 +3,25 @@ import { Routes, UrlMatchResult, UrlSegment } from "@angular/router";
 import { adminGuard } from "./auth/admin.guard";
 import { authGuard } from "./auth/auth.guard";
 import { pendingChangesGuard } from "./constructor/pending-changes.guard";
+import { securityModuleGuard } from "./security/security.guard";
 
 /** `/agents` and `/agents/<tab>` (agents | workflows | approvals | activity). */
 export function agentsMatcher(segments: UrlSegment[]): UrlMatchResult | null {
   if (!segments.length || segments[0].path !== "agents" || segments.length > 2)
+    return null;
+  return {
+    consumed: segments,
+    posParams: segments[1] ? { tab: segments[1] } : {},
+  };
+}
+
+/** `/security` and `/security/<tab>` (overview | authorisations | audit). */
+export function securityMatcher(segments: UrlSegment[]): UrlMatchResult | null {
+  if (
+    !segments.length ||
+    segments[0].path !== "security" ||
+    segments.length > 2
+  )
     return null;
   return {
     consumed: segments,
@@ -324,6 +339,17 @@ export const routes: Routes = [
         data: { title: "Agents" },
         loadComponent: () =>
           import("./agents/agents.component").then((m) => m.AgentsComponent),
+      },
+      {
+        // ADR-0021: the security test module. Optional: the guard waits for
+        // GET /modules and sends the visitor to the dashboard when it is off.
+        matcher: securityMatcher,
+        data: { title: "Security" },
+        canActivate: [securityModuleGuard],
+        loadComponent: () =>
+          import("./security/security.component").then(
+            (m) => m.SecurityComponent,
+          ),
       },
       {
         // ADR-0007: ad-hoc execution by reference against anything addressable

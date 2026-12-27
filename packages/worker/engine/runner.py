@@ -27,6 +27,9 @@ from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field
 from typing import Any
 
+from payprobe_common.redact import redact_at
+from payprobe_common.security_scope import STEP_KINDS, ScopeError, require_technique
+
 from ..adapters.base.base_adapter import StepResult
 from .code_runner import run_code
 from .crypto_tools import run_crypto
@@ -142,6 +145,18 @@ def _compact(value: Any, limit: int = 400) -> str:
     except (TypeError, ValueError):
         text = str(value)
     return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _scrub_assertion(assertion: Any) -> Any:
+    """An assertion of a security run with its expected and actual value
+    redacted by the field they were read from."""
+    if not isinstance(assertion, dict):
+        return assertion
+    out = dict(assertion)
+    for key in ("expected", "actual"):
+        if key in out:
+            out[key] = redact_at(out.get("field"), out[key])
+    return out
 
 
 def _build_trace(
@@ -304,6 +319,41 @@ class GraphExecutor:
         #: Secret variable values to redact (as "***") from emitted events and the
         #: stored summary — they stay live in the context for resolution.
         self._secrets = [s for s in (secrets or []) if s]
+        #: The verified scope of a security run (ADR-0021), set by the engine.
+        #: ``None`` in every ordinary run.
+        self.security_scope = None
+
+    def _security_refusal(self, step: dict) -> str | None:
+        """Why this step may not run, or None (ADR-0021).
+
+        An attack option needs a verified scope that lists its technique, in
+        any run. Inside a security run only the step kinds on the list run."""
+        scope = self.security_scope
+        try:
+            require_technique(step, scope)
+            if scope is not None:
+                kind = step.get("kind", "action")
+                if kind not in STEP_KINDS:
+                    raise ScopeError(
+                        "not_allowed", f"a {kind!r} step cannot run inside a security run"
+                    )
+        except ScopeError as exc:
+            return str(exc)
+        return None
+
+    async def _refuse_step(
+        self, step: dict, reason: str, target: str, action: str, scenario_id: str, phase: int
+    ) -> StepOutcome:
+        outcome = StepOutcome(
+            step_id=step["id"],
+            target=target,
+            action=action,
+            status=ERROR,
+            duration_ms=0,
+            error=reason,
+        )
+        await self._emit(outcome, scenario_id, phase)
+        return outcome
 
     def _redact(self, value: Any) -> Any:
         """Deep-copy ``value`` with any secret substrings replaced by ``***``."""
@@ -926,6 +976,9 @@ class GraphExecutor:
         """Execute a custom-code node and expose its return value downstream."""
         cfg = step.get("config") or {}
         language = cfg.get("language", "python")
+        refusal = self._security_refusal(step)
+        if refusal:
+            return await self._refuse_step(step, refusal, "code", language, scenario_id, phase)
         start = time.monotonic()
         res = await run_code(
             language,
@@ -1107,6 +1160,7 @@ class GraphExecutor:
             depth=self._depth + 1,
             generators=context.get(GEN_KEY),
         )
+        nested.security_scope = self.security_scope
         sub_result = await nested.run(sub_scenario, execute_step, phase)
         duration = int((time.monotonic() - start) * 1000)
 
@@ -1137,8 +1191,12 @@ class GraphExecutor:
     ) -> StepOutcome:
         """Perform an HTTP request node and expose its response downstream."""
         cfg = step.get("config") or {}
+        refusal = self._security_refusal(step)
+        if refusal:
+            method = str(cfg.get("method", "GET")).upper()
+            return await self._refuse_step(step, refusal, "http", method, scenario_id, phase)
         start = time.monotonic()
-        res = await run_http(cfg, context)
+        res = await run_http(cfg, context, self.security_scope)
         duration = int((time.monotonic() - start) * 1000)
         context[step["id"]] = {"request": res.request, "response": res.response}
         outcome = StepOutcome(
@@ -1209,6 +1267,11 @@ class GraphExecutor:
         step_id = step["id"]
         cfg = step.get("config") or {}
         target = step.get("target") or cfg.get("connection") or ""
+        refusal = self._security_refusal(step)
+        if refusal:
+            return await self._refuse_step(
+                step, refusal, target or "relay", "forward", scenario_id, phase
+            )
         payload = self._relay_payload(context.get("request"))
         started_at_ms = int(time.time() * 1000)
         if not target:
@@ -1283,6 +1346,12 @@ class GraphExecutor:
         cfg = step.get("config") or {}
         override_env = cfg.get("_environment_override")
         display_target = target.rsplit("@", 1)[0] if override_env else target
+
+        refusal = self._security_refusal(step)
+        if refusal:
+            return await self._refuse_step(
+                step, refusal, display_target, action, scenario_id, phase
+            )
 
         try:
             payload = resolve_value(step.get("payload", {}), context)
@@ -1397,6 +1466,32 @@ class GraphExecutor:
             outcome.trace = [*(outcome.trace or []), {"level": "warn", "msg": route["msg"]}]
             if route["passes"]:
                 outcome.status = HANDLED
+        if self.security_scope is not None:
+            # ADR-0021 Decision 12. The trace's request and response lines are
+            # JSON text cut at a length, which the redactor cannot read by
+            # field, and a wire line is the frame as hex. None is kept. An
+            # assertion holds its values next to the field path, so they are
+            # redacted by that path here. The structured request and response
+            # stay: the orchestrator redacts them by field.
+            outcome.assertions = [_scrub_assertion(a) for a in outcome.assertions or []]
+            checks = iter(outcome.assertions)
+            trace: list[dict] = []
+            for line in outcome.trace or []:
+                level, msg = line.get("level"), str(line.get("msg") or "")
+                if level == "wire":
+                    continue
+                if level == "debug" and msg.startswith(("request ", "response ")):
+                    continue
+                if level in ("pass", "fail"):
+                    a = next(checks, None)
+                    if isinstance(a, dict):
+                        line = {
+                            "level": level,
+                            "msg": f"assert {a.get('field')} {a.get('operator')} "
+                            f"{a.get('expected')!r} → {a.get('actual')!r}",
+                        }
+                trace.append(line)
+            outcome.trace = trace
         # Replace the outcome's outward-facing fields with redacted copies so
         # secrets never reach the event stream or the stored summary; the run
         # context (used for ${...} resolution) keeps the live values.

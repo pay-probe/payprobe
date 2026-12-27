@@ -2,6 +2,7 @@ import {
   Component,
   OnInit,
   computed,
+  effect,
   inject,
   signal,
   ChangeDetectionStrategy,
@@ -14,6 +15,7 @@ import {
 } from "@angular/router";
 import { AuthService } from "../auth/auth.service";
 import { NAV, NavChild, NavItem } from "../core/nav.model";
+import { ModulesService } from "../shared/modules.service";
 import { IconComponent } from "../shared/ui/icon.component";
 
 @Component({
@@ -142,10 +144,19 @@ import { IconComponent } from "../shared/ui/icon.component";
 })
 export class SidenavComponent implements OnInit {
   private readonly auth = inject(AuthService);
-  /** Nav filtered by role: admin-only items/children hide for non-admins. */
+  private readonly modules = inject(ModulesService);
+  /**
+   * Nav filtered by role and by module: admin-only items/children hide for
+   * non-admins, and a group that belongs to an optional module shows only
+   * while the orchestrator says that module is on.
+   */
   readonly nav = computed<NavItem[]>(() => {
     const isAdmin = (this.auth.user()?.roles ?? []).includes("admin");
-    return NAV.filter((i) => !i.adminOnly || isAdmin).map((i) =>
+    return NAV.filter(
+      (i) =>
+        (!i.adminOnly || isAdmin) &&
+        (!i.module || this.modules.enabled(i.module)),
+    ).map((i) =>
       i.children
         ? { ...i, children: i.children.filter((c) => !c.adminOnly || isAdmin) }
         : i,
@@ -157,7 +168,16 @@ export class SidenavComponent implements OnInit {
     new Set(NAV.filter((i) => i.children?.length).map((i) => i.label)),
   );
 
-  constructor(private router: Router) {}
+  constructor(private router: Router) {
+    // Ask which modules are on once a session exists, and again when the
+    // session changes (the answer needs a token).
+    effect(() => {
+      if (this.auth.token()) {
+        this.modules.reset();
+        void this.modules.load();
+      }
+    });
+  }
 
   ngOnInit() {
     // keep all groups open by default; nothing to resolve from the URL

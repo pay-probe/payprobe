@@ -172,3 +172,34 @@ def test_demo_login_publishes_the_configured_account(client, monkeypatch):
 def test_demo_login_password_may_contain_colons(client, monkeypatch):
     monkeypatch.setenv("AUTH_DEMO_LOGIN", "demo:pa:ss")
     assert client.get("/demo-login").json() == {"username": "demo", "password": "pa:ss"}
+
+
+def test_a_user_can_hold_the_security_role_and_the_token_names_the_user(client):
+    """ADR-0021: approving an authorisation record and resuming after a stop
+    need the `security` role, and the two-person rule compares `sub`. The
+    role is free text here, so an admin can give it, and the token carries
+    it next to the user's own name."""
+    import jwt
+
+    admin = _login(client)
+    h = {"Authorization": f"Bearer {admin}"}
+    r = client.post("/users", headers=h, json={
+        "username": "sec-1", "password": "s3cret", "roles": ["security"], "project_ids": [],
+    })
+    assert r.status_code == 201, r.text
+    r = client.put("/users/alice-ops", headers=h, json={"roles": ["operator"], "project_ids": []})
+    assert r.status_code == 404  # an update does not create
+
+    token = _login(client, "sec-1", "s3cret")
+    me = client.get("/me", headers={"Authorization": f"Bearer {token}"}).json()
+    assert me["roles"] == ["security"] and me["username"] == "sec-1"
+    claims = jwt.decode(token, os.environ["AUTH_JWT_SECRET"], algorithms=["HS256"])
+    assert claims["sub"] == "sec-1" and claims["roles"] == ["security"]
+    assert "svc" not in claims and "act" not in claims
+
+    r = client.put("/users/sec-1", headers=h, json={
+        "roles": ["operator", "security"], "project_ids": []})
+    assert r.status_code == 200, r.text
+    again = jwt.decode(_login(client, "sec-1", "s3cret"), os.environ["AUTH_JWT_SECRET"],
+                       algorithms=["HS256"])
+    assert sorted(again["roles"]) == ["operator", "security"]

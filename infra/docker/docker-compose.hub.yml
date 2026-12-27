@@ -174,6 +174,11 @@ services:
       # container is created again (ADR-0021 phase 0).
       SIGNOFFS_FILE: /data/signoffs.json
       SCHEDULES_FILE: /data/schedules.json
+      # Security test module (ADR-0021): an optional part of the platform, off
+      # by default. Its authorisation records and audit chain are one SQLite
+      # file. Unset, it lives in memory and is lost with the container.
+      PAYPROBE_SECURITY_MODULE: ${PAYPROBE_SECURITY_MODULE:-0}
+      SECURITY_DB: /data/security.db
       SCENARIO_API_URL: http://scenario-service:8000
       AUTH_API_URL: http://auth-service:8300
       MCP_API_URL: http://mcp-server:8200

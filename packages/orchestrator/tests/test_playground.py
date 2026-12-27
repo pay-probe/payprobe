@@ -72,9 +72,9 @@ def test_mask_payload_redacts_de_maps_and_flat_keys():
     })
     assert masked["values"]["2"] == "400000******7890"
     assert masked["values"]["4"] == "000000001000"          # non-sensitive kept
-    assert set(masked["values"]["35"]) == {"*"}
+    assert masked["values"]["35"] == "[removed:track]"
     assert masked["pan"] == "400000******7890"
-    assert set(masked["pin_block"]) == {"*"}
+    assert masked["pin_block"] == "[removed:pin_block]"
     assert masked["nested"][0]["card_number"] == "400000******7890"
 
 
@@ -756,8 +756,9 @@ async def test_raw_payshield_target_fires_nc(aclient):
 
 def test_a_saved_step_says_which_values_were_masked():
     """History is redacted, and a saved step is built from history. A value
-    that was masked whole (HSM command data, a key of a crypto function) would
-    go on the wire as stars. The save response names those fields."""
+    that was masked whole or removed (HSM command data, a key of a crypto
+    function) would go on the wire as stars or as the marker. The save
+    response names those fields."""
     history = PlaygroundHistory()
     history.add("u", target={"kind": "connection", "id": "hsm"}, action="raw", payload={},
                 message_format_id=None, ok=True, status="passed",
@@ -779,4 +780,5 @@ def test_a_saved_step_says_which_values_were_masked():
     assert "step_002" in text and "cvk" in text
     assert "step_003" not in text
     assert draft["steps"][0]["payload"]["command"] == "CA"
-    assert "saved as stars" in draft["description"]  # the portal points the reader there
+    assert draft["steps"][0]["payload"]["data"] == "[removed:hsm_data]"
+    assert "saved as stars or as a [removed:...] marker" in draft["description"]

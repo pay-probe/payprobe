@@ -68,6 +68,9 @@ logger — the exact outbound bytes, the first bytes of inbound data, and the
 timing of a peer close relative to the last send. The journal is DEBUG unless
 ``PAYPROBE_TCP_WIRE_LOG=1`` promotes it to INFO. Frames carry whatever the step
 sent (PANs included), exactly like ``StepResult.raw_log`` already does.
+Inside a security run (ADR-0021 Decision 12) the journal, the wire log and
+``raw_log`` count bytes and keep none: a frame as hex is the card number and
+the PIN block in another encoding.
 :meth:`TcpAdapter.preview_frame` is the dry run: the frame a config would send
 for a message, without opening a socket.
 """
@@ -79,6 +82,9 @@ import logging
 import os
 import time
 from collections import OrderedDict, deque
+from collections.abc import Callable
+
+from payprobe_common.security_scope import ScopeError, check_cards, guard_connect, guard_send
 
 from .. import socket_registry
 from ..base.base_adapter import BaseAdapter, StepResult
@@ -121,8 +127,17 @@ class WireJournal:
     practice, bounded so a 200-entry journal stays small.
     """
 
-    def __init__(self, label: str, size: int = WIRE_JOURNAL_SIZE) -> None:
+    def __init__(
+        self,
+        label: str,
+        size: int = WIRE_JOURNAL_SIZE,
+        keep_bytes: Callable[[], bool] | None = None,
+    ) -> None:
         self.label = label
+        #: False inside a security run (ADR-0021 Decision 12): a frame as hex
+        #: is the card number and the PIN block in another encoding, so the
+        #: journal and the log then count bytes and keep none.
+        self._keep_bytes = keep_bytes or (lambda: True)
         self._events: deque[dict] = deque(maxlen=size)
         self._t0 = time.monotonic()
         self.last_tx_at: float | None = None
@@ -136,7 +151,7 @@ class WireJournal:
             "t_ms": self._now_ms(),
             "dir": direction,
             "bytes": len(data),
-            "hex": data[:WIRE_HEX_BYTES].hex(),
+            "hex": data[:WIRE_HEX_BYTES].hex() if self._keep_bytes() else "",
             "note": note,
         }
         if direction == "tx":
@@ -153,7 +168,11 @@ class WireJournal:
                 direction, direction
             ),
             len(data),
-            f" {ev['hex']}{'…' if len(data) > WIRE_HEX_BYTES else ''}" if data else "",
+            (
+                f" {ev['hex']}{'…' if len(data) > WIRE_HEX_BYTES else ''}"
+                if data and ev["hex"]
+                else ""
+            ),
             f" · {note}" if note else "",
         )
         return ev
@@ -235,7 +254,9 @@ class TcpAdapter(BaseAdapter):
         self._backoff_max = float(r.get("backoff_max_sec", 30))
         self._reconnect_max = int(r.get("max_attempts", 0))  # 0 = unlimited
 
-        self.journal = WireJournal(f"tcp {self.host}:{self.port}")
+        self.journal = WireJournal(
+            f"tcp {self.host}:{self.port}", keep_bytes=lambda: self.security_scope is None
+        )
         #: Outcome of the last :meth:`health_check`, for callers that want the
         #: reason (Test connection, diagnostics), not just the boolean.
         self.last_health: dict = {}
@@ -300,8 +321,11 @@ class TcpAdapter(BaseAdapter):
 
     async def _open(self) -> None:
         """(Re)establish the socket, start the reader, and sign on."""
+        # inside a security run: the endpoint must be on the record, and the
+        # socket goes to the address the record was approved with (ADR-0021)
+        host, port = await guard_connect(self.host, self.port, self.security_scope, scheme="tcp")
         self._reader, self._writer = await asyncio.wait_for(
-            asyncio.open_connection(self.host, self.port), timeout=self.connect_timeout
+            asyncio.open_connection(host, port), timeout=self.connect_timeout
         )
         self._reader_task = asyncio.create_task(self._reader_loop())
         self._connected.set()
@@ -350,7 +374,7 @@ class TcpAdapter(BaseAdapter):
             "error": str(exc),
             "ms_after_last_tx": since,
             "bytes_read_since_tx": self.journal.bytes_since_tx,
-            "partial_hex": partial.hex(),
+            "partial_hex": partial.hex() if self.security_scope is None else "",
         }
         self.journal.record("close", partial, note)
         if not self._closing:
@@ -373,6 +397,10 @@ class TcpAdapter(BaseAdapter):
             try:
                 await self._open()
                 log.info("Reconnected to %s:%s (attempt %d)", self.host, self.port, attempt)
+                return
+            except ScopeError as exc:
+                # the security run was stopped or left its scope: never retried
+                log.warning("Not reconnecting to %s:%s: %s", self.host, self.port, exc)
                 return
             except Exception as exc:  # noqa: BLE001
                 log.warning(
@@ -461,7 +489,7 @@ class TcpAdapter(BaseAdapter):
                 frame = self.frame_spec.frame(msg.body)
                 report["sent"] = {
                     "bytes": len(frame),
-                    "hex": frame.hex(),
+                    "hex": frame.hex() if self.security_scope is None else "",
                     "request": msg.request,
                     "source": (
                         "health_check message"
@@ -474,7 +502,10 @@ class TcpAdapter(BaseAdapter):
                     ),
                 }
                 parsed = await self._exchange(msg, note=f"health probe ({self.health_mode})")
-                report["reply"] = {"bytes": len(msg.reply), "hex": msg.reply.hex()}
+                report["reply"] = {
+                    "bytes": len(msg.reply),
+                    "hex": msg.reply.hex() if self.security_scope is None else "",
+                }
                 healthy = self.protocol.is_healthy(parsed)
                 if not healthy:
                     report["error"] = "the host answered, but not with a healthy reply"
@@ -537,8 +568,15 @@ class TcpAdapter(BaseAdapter):
 
     async def execute(self, action: str, payload: dict) -> StepResult:
         start = time.monotonic()
+        # a security run: limits and test cards are checked before the send.
+        # A refusal is raised, not returned: it stops the run (ADR-0021).
+        if self.security_scope is not None:
+            await guard_send(self.security_scope, payload)
         try:
             msg = self.protocol.encode(action, payload)
+            if self.security_scope is not None and msg.request:
+                # the message as built: a template may have added a card field
+                check_cards(self.security_scope, msg.request)
             parsed = await self._exchange(msg)
             shaped = self.protocol.shape_response(parsed)
             reason = self.protocol.reject_reason(parsed)
@@ -558,6 +596,8 @@ class TcpAdapter(BaseAdapter):
                 duration_ms=int((time.monotonic() - start) * 1000),
                 raw_log=self._wire_log(msg, parsed, shaped),
             )
+        except ScopeError:
+            raise
         except TimeoutError:
             return StepResult(
                 success=False,
@@ -583,6 +623,9 @@ class TcpAdapter(BaseAdapter):
 
         Best-effort only — never raises into the execution path.
         """
+        if self.security_scope is not None:
+            # a security run keeps no frame bytes (ADR-0021 Decision 12)
+            return self._wire_summary(msg, parsed, shaped)
         try:
             proto = self.protocol.name
             frame = self.frame_spec.frame(msg.body)
@@ -615,6 +658,25 @@ class TcpAdapter(BaseAdapter):
             return "\n".join(lines)
         except Exception:  # pragma: no cover - must not break a run  # noqa: BLE001
             return f"{self.protocol.name}: sent {msg.request}"
+
+    def _wire_summary(self, msg: EncodedMessage, parsed: dict, shaped: dict) -> str:
+        """The wire trace of a security run: sizes, message types and the
+        response code. No frame bytes and no field values."""
+        try:
+            proto = self.protocol.name
+            head = f"[{proto}] → sent {len(self.frame_spec.frame(msg.body))} bytes"
+            if (msg.request or {}).get("mti"):
+                head += f" · MTI {msg.request['mti']}"
+            tail = f"[{proto}] ← recv"
+            if msg.reply:
+                tail += f" {len(msg.reply)} bytes"
+            if parsed.get("mti"):
+                tail += f" · MTI {parsed['mti']}"
+            if shaped.get("response_code") is not None:
+                tail += f" · DE39={shaped['response_code']}"
+            return f"{head}\n{tail}\n  frame bytes are not kept in a security run"
+        except Exception:  # pragma: no cover - must not break a run  # noqa: BLE001
+            return f"{self.protocol.name}: sent"
 
     # -- send / correlate ----------------------------------------------------
 

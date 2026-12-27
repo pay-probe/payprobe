@@ -16,6 +16,11 @@ export interface NavItem {
   adminOnly?: boolean;
   /** Accent color for this section (icon tint + active state). Falls back to --brand. */
   accent?: string;
+  /**
+   * An optional module of the platform (`GET /modules`). The item is shown
+   * only while the orchestrator says that module is on.
+   */
+  module?: string;
 }
 
 export const NAV: NavItem[] = [
@@ -83,6 +88,24 @@ export const NAV: NavItem[] = [
       { label: "Load Test", route: "/load", icon: "zap" },
       { label: "Resilience", route: "/resilience", icon: "shield" },
       { label: "Load Workers", route: "/load-workers", icon: "server" },
+    ],
+  },
+  // ADR-0021: the security test module. Optional (PAYPROBE_SECURITY_MODULE);
+  // the group is drawn only when GET /modules says it is on. Phase 1 holds
+  // the safety layer: classes, authorisation records, stop-all, the audit.
+  {
+    label: "Security",
+    icon: "shield",
+    accent: "#dc2626",
+    module: "security",
+    children: [
+      { label: "Overview", route: "/security", icon: "eye", exact: true },
+      {
+        label: "Authorisations",
+        route: "/security/authorisations",
+        icon: "clipboard",
+      },
+      { label: "Audit", route: "/security/audit", icon: "list" },
     ],
   },
   // ADR-0010 / ADR-0020: agents are operated, not only configured. Four

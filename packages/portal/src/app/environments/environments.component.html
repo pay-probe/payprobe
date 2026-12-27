@@ -44,7 +44,18 @@
               /></span>
               <span class="row__text">
                 <span class="row__name">{{ e.name }}</span>
-                <span class="row__sub">{{ summaryOf(e) }}</span>
+                <span class="row__sub">
+                  @if (securityOn()) {
+                    <span
+                      class="row__cls"
+                      [class]="'row__cls row__cls--' + classBadge(e).tone"
+                      [attr.title]="classBadge(e).hint"
+                      >{{ classBadge(e).label }}</span
+                    >
+                    ·
+                  }
+                  {{ summaryOf(e) }}</span
+                >
               </span>
             </button>
             <pp-badge [tone]="sourceTone(e.source)">{{ e.source }}</pp-badge>
@@ -114,6 +125,16 @@
               />
             </label>
           </div>
+
+          @if (securityOn() && !d.isNew && d.original) {
+            @defer {
+              <app-environment-class
+                [environment]="d.original"
+                [current]="classOf(d.original)"
+                (classChanged)="envs.reload()"
+              />
+            }
+          }
 
           <!-- tabs -->
           <div class="tabs" role="tablist">

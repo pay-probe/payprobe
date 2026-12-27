@@ -92,6 +92,8 @@ def make_run_once(engine: WorkerEngine, scenario: dict, generators: GeneratorCon
             secrets=scenario.get("__secrets__"),
             generators=generators,
         )
+        # a scope the shard carried applies to http nodes too (ADR-0021)
+        runner.security_scope = engine.registry.security_scope
         start = time.monotonic()
         result = await runner.run(scenario, engine._execute_step, phase=2)
         latency_ms = (time.monotonic() - start) * 1000.0
@@ -262,6 +264,14 @@ async def run_worker(
     )
 
     engine = WorkerEngine(env)
+    if engine.registry.security_scope is not None:
+        # ADR-0021: this version starts no load run inside a security run (a
+        # request budget split over shards is phase 4). A shard that carries
+        # a scope anyway is refused whole: nothing connects, every
+        # transaction fails with this reason.
+        engine.registry.security_scope.trip(
+            "not_allowed", "a load run inside a security run is not built in this version"
+        )
     await engine.warmup_adapters()
 
     stop = asyncio.Event()

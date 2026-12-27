@@ -73,8 +73,8 @@ async def test_tcp_flow_trace_holds_no_clear_card_data():
     de = hop["request"]["de"]
     assert de["2"] == PAN_MASKED
     assert de["4"] == "000000000500" and de["11"] == "000001"  # the rest is kept
-    for field in ("14", "35", "52"):
-        assert set(de[field]) == {"*"}, field
+    assert set(de["14"]) == {"*"}
+    assert de["35"] == "[removed:track]" and de["52"] == "[removed:pin_block]"
     text = json.dumps(hop)
     assert PAN not in text and PIN_BLOCK not in text
 
@@ -108,7 +108,7 @@ async def test_downstream_calls_in_a_trace_are_redacted_and_the_call_is_not():
 
     call = switch.traces("000002")[0]["calls"][0]
     assert call["request"]["de"]["2"] == PAN_MASKED
-    assert set(call["request"]["de"]["52"]) == {"*"}
+    assert call["request"]["de"]["52"] == "[removed:pin_block]"
     assert call["response"]["fields"]["2"] == PAN_MASKED
     assert call["response"]["response_code"] == "00"
     # what went to the downstream adapter is still the clear value
@@ -144,7 +144,7 @@ async def test_http_flow_trace_masks_the_body():
     body = hop["request"]["body"]
     assert body["amount"] == 500
     assert body["card"]["number"] == PAN_MASKED
-    assert set(body["card"]["cvc"]) == {"*"}
+    assert body["card"]["cvc"] == "[removed:cvv]"
     assert PAN not in json.dumps(hop)
     assert parsed["body"]["card"]["number"] == PAN
 
@@ -178,7 +178,7 @@ def test_mixin_record_trace_redacts_messaging_bodies():
     )
     req = r.traces("k1")[0]["request"]
     assert req["topic"] == "payments.in"
-    assert req["body"] == {"pan": PAN_MASKED, "cvv": "***", "amount": "10.00"}
+    assert req["body"] == {"pan": PAN_MASKED, "cvv": "[removed:cvv]", "amount": "10.00"}
     assert set(req["headers"]["authorization"]) == {"*"}
 
 
@@ -198,7 +198,7 @@ def test_proxy_relay_trace_masks_card_data():
 
     rec = proxy.traces("000003")[0]
     assert rec["request"]["de"]["2"] == PAN_MASKED
-    assert set(rec["request"]["de"]["52"]) == {"*"}
+    assert rec["request"]["de"]["52"] == "[removed:pin_block]"
     assert rec["response_code"] == "00"
     assert PAN not in json.dumps(rec)
     assert parsed["de"]["2"] == PAN  # the relayed frame is untouched
