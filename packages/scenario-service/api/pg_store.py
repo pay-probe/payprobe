@@ -201,6 +201,39 @@ class PostgresScenarioStore:
             sid = str(row["id"])
         return await self.get(sid)
 
+    async def documents(self) -> list[dict]:
+        """Every active scenario's current document, in one statement (the
+        twin of ``SQLiteScenarioStore.documents``; ADR-0022)."""
+        async with self._pool.acquire() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT s.id, s.project_id, v.document
+                FROM scenarios s
+                JOIN scenario_versions v
+                  ON v.scenario_id = s.id AND v.version = s.current_version
+                WHERE s.is_active
+                """
+            )
+        return [
+            {
+                "id": str(row["id"]),
+                "project_id": row["project_id"] or DEFAULT_PROJECT_ID,
+                "document": json.loads(row["document"]),
+            }
+            for row in rows
+        ]
+
+    async def revision_token(self) -> str:
+        """Changes on every scenario write, deletes included (the twin of
+        ``SQLiteScenarioStore.revision_token``)."""
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE is_active) AS a,"
+                " COALESCE(SUM(current_version), 0) AS v, MAX(updated_at) AS t"
+                " FROM scenarios"
+            )
+        return f"{row['n']}:{row['a']}:{row['v']}:{row['t']}"
+
     async def move_scenario(self, scenario_id: str, project_id: str) -> None:
         async with self._pool.acquire() as conn, conn.transaction():
             await self._scenario_row(conn, scenario_id)

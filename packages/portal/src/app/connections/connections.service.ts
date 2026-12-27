@@ -128,6 +128,9 @@ export class ConnectionsService {
       default: conn.default === true,
     };
     if (conn.description?.trim()) body["description"] = conn.description.trim();
+    // ADR-0022: the service this connection belongs to. Left out when empty,
+    // so the record carries no membership.
+    if (conn.service?.trim()) body["service"] = conn.service.trim();
     const put = () =>
       this.http.put<StoredConnection>(
         `${this.base}/connections/${encodeURIComponent(conn.name)}`,

@@ -8,6 +8,7 @@ import {
 import { FormsModule } from "@angular/forms";
 import { Router } from "@angular/router";
 
+import { ServicesService } from "../services/services.service";
 import { UiService } from "../shared/ui.service";
 import { BadgeComponent } from "../shared/ui/badge.component";
 import { IconComponent } from "../shared/ui/icon.component";
@@ -61,6 +62,8 @@ type Step = 1 | 2 | 3 | 4;
 export class KafkaWizardComponent implements OnInit {
   private readonly store = inject(ConnectionsService);
   private readonly ui = inject(UiService);
+  /** Registered services, for the Service pick list (ADR-0022). */
+  readonly services = inject(ServicesService);
   private readonly router = inject(Router);
 
   readonly stepLabels = [
@@ -105,6 +108,7 @@ export class KafkaWizardComponent implements OnInit {
   readonly slugName = slugName;
 
   ngOnInit(): void {
+    this.services.reload();
     this.store.reload(); // for the duplicate-name check
   }
 

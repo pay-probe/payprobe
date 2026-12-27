@@ -23,6 +23,9 @@ class ParticipantGroupStore:
             Path(path) if path and path not in (":memory:", "") else None
         )
         self._groups: dict[str, dict] = {}
+        #: Bumped on every write; the service registry index (ADR-0022) is
+        #: rebuilt when it changes.
+        self.revision = 0
         self._load()
 
     def _load(self) -> None:
@@ -33,6 +36,7 @@ class ParticipantGroupStore:
                 self._groups = {}
 
     def _save(self) -> None:
+        self.revision += 1
         if not self._path:
             return
         self._path.parent.mkdir(parents=True, exist_ok=True)

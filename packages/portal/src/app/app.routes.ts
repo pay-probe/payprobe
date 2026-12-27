@@ -29,6 +29,21 @@ export function securityMatcher(segments: UrlSegment[]): UrlMatchResult | null {
   };
 }
 
+/** `/services` and `/services/<name>`: one config, so opening a service
+ * keeps the page (list, filters, scroll) and only swaps the detail pane. */
+export function servicesMatcher(segments: UrlSegment[]): UrlMatchResult | null {
+  if (
+    !segments.length ||
+    segments[0].path !== "services" ||
+    segments.length > 2
+  )
+    return null;
+  return {
+    consumed: segments,
+    posParams: segments[1] ? { name: segments[1] } : {},
+  };
+}
+
 export const routes: Routes = [
   {
     path: "login",
@@ -173,6 +188,16 @@ export const routes: Routes = [
         loadComponent: () =>
           import("./adapters/adapter-detail.component").then(
             (m) => m.AdapterDetailComponent,
+          ),
+      },
+      {
+        // ADR-0022: the systems under test. One config for the list and
+        // the detail (see servicesMatcher).
+        matcher: servicesMatcher,
+        data: { title: "Services" },
+        loadComponent: () =>
+          import("./services/services.component").then(
+            (m) => m.ServicesComponent,
           ),
       },
       {

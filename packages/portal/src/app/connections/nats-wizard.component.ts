@@ -7,6 +7,7 @@ import {
 } from "@angular/core";
 import { FormsModule } from "@angular/forms";
 
+import { ServicesService } from "../services/services.service";
 import { UiService } from "../shared/ui.service";
 import { BadgeComponent } from "../shared/ui/badge.component";
 import { IconComponent } from "../shared/ui/icon.component";
@@ -108,6 +109,19 @@ import { ClaimCheckResult, slugName } from "./wizard/wizard.model";
             <label class="field">
               <span>Description <small class="muted">(optional)</small></span>
               <input type="text" [(ngModel)]="f.description" />
+            </label>
+            <label class="field">
+              <span>Service <small class="muted">(optional)</small></span>
+              <select [(ngModel)]="f.service">
+                <option value="">No service</option>
+                @for (s of services.names(); track s) {
+                  <option [value]="s">{{ s }}</option>
+                }
+              </select>
+              <small class="muted"
+                >The system this connection reaches. Systems are registered on
+                the Services page.</small
+              >
             </label>
           </div>
           <pp-wizard-problems [problems]="directionProblems()" />
@@ -413,6 +427,8 @@ import { ClaimCheckResult, slugName } from "./wizard/wizard.model";
 export class NatsWizardComponent implements OnInit {
   private readonly api = inject(WizardSaveService);
   private readonly ui = inject(UiService);
+  /** Registered services, for the Service pick list (ADR-0022). */
+  readonly services = inject(ServicesService);
 
   readonly stepLabels = [
     "What PayProbe does",
@@ -445,6 +461,7 @@ export class NatsWizardComponent implements OnInit {
   readonly slugName = slugName;
 
   ngOnInit(): void {
+    this.services.reload();
     this.api.reload();
   }
 

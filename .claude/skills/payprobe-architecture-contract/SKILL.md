@@ -154,7 +154,7 @@ config holds the shape and defaults; `environment_overrides` (dict keyed by
 environment name, each a partial worker-shaped config) holds per-environment
 values, shallow-merged over base at attach time. Metadata keys
 (`_NON_ADAPTER_KEYS = {"name", "environments", "environment_overrides",
-"default"}`) are stripped before the worker sees the config.
+"default", "service"}`; `service` is the ADR-0022 membership field) are stripped before the worker sees the config.
 
 **Enforced by:** `ConnectionDraft.environment_overrides` in
 `packages/scenario-service/api/connection_store.py`; merge in

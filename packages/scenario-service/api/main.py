@@ -69,7 +69,7 @@ from .auth import require_auth
 from .crypto import mask_doc, secret_index, unmask_doc
 from .assist_store import AssistConfigDraft, AssistConfigStore
 from .catalog_store import CatalogStore
-from .connection_store import Connection, ConnectionDraft, ConnectionStore
+from .connection_store import Connection, ConnectionDraft, ConnectionStore, UnknownService
 from .flow_store import StarterFlowStore
 from .participant_flow_store import ParticipantFlowStore
 from models.participant_flow import (
@@ -109,6 +109,9 @@ from .test_data_store import (
 from .variable_store import VariableStore
 from .environment_store import Environment, EnvironmentDraft, EnvironmentStore
 from .nats_server_store import NatsServer, NatsServerDraft, NatsServerStore
+from .service_index import ServiceIndex
+from .service_routes import router as service_router
+from .service_store import ServiceStore
 from .env_migration import (
     apply_backfill,
     apply_seed_defaults,
@@ -183,6 +186,8 @@ ASSIST_FILE = _sibling_file("assist")
 TEST_DATA_FILE = _sibling_file("test_data")
 ENVIRONMENTS_FILE = _sibling_file("environments")
 NATS_SERVERS_FILE = _sibling_file("nats_servers")
+# The service registry (ADR-0022). Empty on a fresh installation: nothing seeds it.
+SERVICES_FILE = _sibling_file("services")
 # Bundled environments to seed the registry with on first start (so the editor
 # shows mock/grpc/… as editable). Sibling of the scenario seed dir.
 ENV_SEED_DIR = os.environ.get("ENV_SEED_DIR") or str(Path(SEED_DIR).parent / "environments")
@@ -205,6 +210,11 @@ async def lifespan(app: FastAPI):
     app.state.tables = TableStore(TABLES_FILE)
     app.state.connections = ConnectionStore(CONNECTIONS_FILE)
     app.state.connections.seed_from_dir(CONN_SEED_DIR)
+    # ADR-0022: a connection may name its service; the store refuses a name
+    # the service registry does not hold, whichever door the save came through.
+    app.state.services = ServiceStore(SERVICES_FILE)
+    app.state.connections.service_exists = app.state.services.exists
+    app.state.service_index = ServiceIndex()
     app.state.flows = StarterFlowStore(FLOWS_FILE)
     app.state.participant_flows = ParticipantFlowStore(PARTICIPANT_FLOWS_FILE)
     app.state.participant_groups = ParticipantGroupStore(PARTICIPANT_GROUPS_FILE)
@@ -810,11 +820,18 @@ def get_connection_store(request: Request) -> ConnectionStore:
 
 @router.get("/connections", response_model=list[Connection], operation_id="listConnections")
 async def list_connections(
+    service: str | None = None,
     conns: ConnectionStore = Depends(get_connection_store),
 ) -> list[dict]:
     """Every connection, secrets masked (the clear documents are on the
-    service-only ``/material/connections``)."""
-    return [_masked(c) for c in conns.list()]
+    service-only ``/material/connections``). ``?service=<name>`` keeps the
+    connections of one service, ``?service=none`` the ones that name no
+    service (ADR-0022)."""
+    listed = conns.list()
+    if service is not None:
+        wanted = "" if service == "none" else service
+        listed = [c for c in listed if (c.service or "") == wanted]
+    return [_masked(c) for c in listed]
 
 
 @router.get("/connections/{name}", response_model=Connection, operation_id="getConnection")
@@ -838,7 +855,10 @@ async def save_connection(
     mask with nothing stored behind it is a 400."""
     doc = _unmask_or_400(draft.model_dump(exclude_unset=True),
                          _stored_secrets(request, "connections"))
-    return _masked(conns.upsert(name, ConnectionDraft(**doc)))
+    try:
+        return _masked(conns.upsert(name, ConnectionDraft(**doc)))
+    except UnknownService as exc:  # ADR-0022: the service must be registered
+        raise HTTPException(400, str(exc))
 
 
 @router.delete("/connections/{name}", status_code=204, response_class=Response,
@@ -2716,4 +2736,5 @@ async def search(
 
 
 app.include_router(router)
+app.include_router(service_router)
 app.include_router(material)

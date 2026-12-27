@@ -47,7 +47,11 @@ def client():
         for kind in ("connections", "environments", "nats-servers"):
             for doc in c.get(f"/material/{kind}").json():
                 c.delete(f"/{kind}/{doc.get('key') or doc.get('name')}")
-        assert c.put("/connections/acq", json=CONNECTION).status_code == 200
+        # ADR-0022: the connection belongs to a service, so the service routes
+        # describe a connection that holds every canary.
+        if c.get("/services/acquirer").status_code == 404:
+            assert c.post("/services", json={"name": "acquirer"}).status_code == 201
+        assert c.put("/connections/acq", json={**CONNECTION, "service": "acquirer"}).status_code == 200
         assert c.put("/environments/uat", json=ENVIRONMENT).status_code == 200
         assert c.put("/nats-servers/main", json=NATS_SERVER).status_code == 200
         yield c
@@ -76,7 +80,8 @@ def _routes(router, prefix: str = ""):
 
 def _get_paths() -> list[str]:
     """Every GET path of the app, with a stored name filled into `{name}`."""
-    names = {"connections": "acq", "environments": "uat", "nats-servers": "main"}
+    names = {"connections": "acq", "environments": "uat", "nats-servers": "main",
+             "services": "acquirer"}
     paths = []
     for path, methods in _routes(app):
         if "GET" not in methods:
@@ -94,6 +99,9 @@ def test_no_get_route_returns_a_secret_except_material(client):
     paths = _get_paths()
     assert "/connections" in paths and "/connections/acq" in paths
     assert "/environments/uat" in paths and "/nats-servers/main" in paths
+    assert "/services" in paths and "/services/acquirer" in paths
+    described = client.get("/services/acquirer").json()["interfaces"]
+    assert [i["connection"] for i in described] == ["acq"]  # the view is not empty
     leaks, served = [], 0
     for path in paths:
         r = client.get(path)

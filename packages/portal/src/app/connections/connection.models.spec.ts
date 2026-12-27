@@ -104,10 +104,23 @@ describe("connection.models round-trip", () => {
       "environment_overrides",
       "description",
       "external",
+      "service",
     ])
       expect(k in form.extra)
         .withContext(k)
         .toBeFalse();
+  });
+
+  it("reads the service a connection names and never sends it to a worker (ADR-0022)", () => {
+    const form = fromAdapterConfig("pos_host", {
+      ...posHost,
+      service: "card-switch",
+    });
+    expect(form.service).toBe("card-switch");
+    expect("service" in form.extra).toBeFalse();
+    // the worker-shaped config: Export, Test and the environment map use it
+    expect("service" in toAdapterConfig(form)).toBeFalse();
+    expect(fromAdapterConfig("pos_host", posHost).service).toBeFalsy();
   });
 
   it("keeps external: true on a provider connection (ADR-0009 load refusal)", () => {

@@ -17,6 +17,8 @@ import {
 export interface PayShieldWizardForm {
   name: string;
   description: string;
+  /** Registered service this connection belongs to (ADR-0022); "" = none. */
+  service: string;
   host: string;
   port: number | null;
   /** Width of the message header the HSM is configured for (characters).
@@ -33,6 +35,7 @@ export function blankPayShieldWizard(): PayShieldWizardForm {
   return {
     name: "",
     description: "",
+    service: "",
     host: "",
     port: 1500,
     headerLength: 4,
@@ -87,6 +90,7 @@ export function toConnection(f: PayShieldWizardForm): Connection {
   c.adapter = "payshield";
   c.mode = "outbound";
   if (f.description.trim()) c.description = f.description.trim();
+  if (f.service) c.service = f.service;
   c.host = f.host.trim();
   c.port = Number(f.port ?? 0);
   c.payshield = {

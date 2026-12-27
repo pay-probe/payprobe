@@ -641,6 +641,36 @@ and need the same auth as the other `/formats` calls.
   an inline `mac.key` in clear text. Only the export file drops it. Use a
   `${key.NAME}` reference.
 
+## Service registry (ADR-0022, phase 1, 2026-12-27)
+
+- What it is: who each system under test is (owner, tier, lifecycle, what it
+  depends on). Portal: **Services**, top level, `/services` and
+  `/services/<name>`. Guide: `docs/services.md`; the page has its own guide.
+- A fresh installation has no service. Nothing seeds one.
+- Store: `services.json` beside the scenario database (`/data/services.json`
+  in compose; `SERVICES` overrides the path). `"format": 1`. A newer format
+  or invalid JSON stops scenario-service at start and the file is left as it
+  is.
+- Membership is one field on the connection: `PUT /connections/{name}` with
+  `"service": "<name>"`. Unknown name = 400, bad shape = 422. `""` or no
+  field = no service. `GET /connections?service=<name|none>` filters.
+- `GET /services` (filters `owner`, `tier`, `lifecycle`, `tag`, `q`) returns
+  `{services, total, unassigned_connections, owners, tags}`;
+  `GET /services/{name}` adds `interfaces` (address per environment, never a
+  secret), `scenarios` (`via`: `direct` or `call`), `depends_on_services`,
+  `used_by`. `POST` 201 / 409, `PUT`, `DELETE` 204.
+- `DELETE /services/{name}` answers 409 while a connection names it or a
+  service depends on it; `detail.connections` and `detail.services` list
+  them. Clear those first. There is no cascade and no rename.
+- "Scenarios 0" on a service with connections: the steps reach those
+  connections in no way the run would. Check that the step picks the
+  connection or a group, or that the connection is the default of its type.
+  An `http` node with a typed URL never counts.
+- The scenario list is a forecast (default flags, no inline environment
+  adapters). No run is stamped with services yet (phase 2).
+- No MCP or agent tool reads or writes a service. A tool that saves a
+  connection can set `service`; the store refuses an unknown name.
+
 ## Provenance and maintenance
 
 Verified 2026-07-03 against the working tree (compose file, nginx conf,

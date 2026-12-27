@@ -68,6 +68,19 @@
             placeholder="What this connection reaches"
           />
         </label>
+        <label class="field">
+          <span>Service <small class="muted">(optional)</small></span>
+          <select [(ngModel)]="f.service">
+            <option value="">No service</option>
+            @for (s of services.names(); track s) {
+              <option [value]="s">{{ s }}</option>
+            }
+          </select>
+          <small class="muted"
+            >The system this connection reaches. Systems are registered on the
+            Services page.</small
+          >
+        </label>
       </div>
       <pp-wizard-problems [problems]="directionProblems()" />
     </section>

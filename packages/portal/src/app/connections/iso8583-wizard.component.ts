@@ -13,6 +13,7 @@ import {
   FramingEditorComponent,
   framingSummary,
 } from "../shared/framing-editor.component";
+import { ServicesService } from "../services/services.service";
 import { UiService } from "../shared/ui.service";
 import { BadgeComponent } from "../shared/ui/badge.component";
 import { IconComponent } from "../shared/ui/icon.component";
@@ -70,6 +71,8 @@ export class Iso8583WizardComponent implements OnInit {
   private readonly api = inject(WizardSaveService);
   private readonly scenarioApi = inject(ScenarioApiService);
   private readonly ui = inject(UiService);
+  /** Registered services, for the Service pick list (ADR-0022). */
+  readonly services = inject(ServicesService);
 
   readonly stepLabels = [
     "Who connects",
@@ -118,6 +121,7 @@ export class Iso8583WizardComponent implements OnInit {
   readonly framingSummary = framingSummary;
 
   ngOnInit(): void {
+    this.services.reload();
     this.api.reload(); // for the duplicate-name check
     this.scenarioApi.formats("iso8583").subscribe({
       next: (list) => this.formats.set(list),

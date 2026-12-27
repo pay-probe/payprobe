@@ -11,7 +11,7 @@ import {
 } from "@angular/core";
 import { takeUntilDestroyed } from "@angular/core/rxjs-interop";
 import { FormsModule } from "@angular/forms";
-import { ActivatedRoute } from "@angular/router";
+import { ActivatedRoute, RouterLink } from "@angular/router";
 
 import { ThemeService } from "../shared/theme.service";
 import { UiService } from "../shared/ui.service";
@@ -65,6 +65,7 @@ import { EnvironmentsService } from "../environments/environments.service";
 import { ScenarioApiService } from "../constructor/scenario-api.service";
 import { MessageFormat } from "../constructor/scenario.models";
 import { PageHeaderComponent } from "../shared/ui/page-header.component";
+import { ServicesService } from "../services/services.service";
 
 /**
  * Adapter Connections builder — define named connections (several switches, a
@@ -82,6 +83,7 @@ import { PageHeaderComponent } from "../shared/ui/page-header.component";
     BadgeComponent,
     FramingEditorComponent,
     ConnectionTypePickerComponent,
+    RouterLink,
   ],
   templateUrl: "./connections.component.html",
   changeDetection: ChangeDetectionStrategy.Eager,
@@ -91,6 +93,8 @@ export class ConnectionsComponent implements OnInit {
   readonly theme = inject(ThemeService);
   readonly store = inject(ConnectionsService);
   readonly envs = inject(EnvironmentsService);
+  /** The service registry (ADR-0022): a connection names its service. */
+  readonly services = inject(ServicesService);
   private readonly scenarioApi = inject(ScenarioApiService);
   private readonly ui = inject(UiService);
 
@@ -126,8 +130,14 @@ export class ConnectionsComponent implements OnInit {
   ngOnInit(): void {
     this.route.queryParamMap
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((q) => this.pendingEdit.set(q.get("edit")));
+      .subscribe((q) => {
+        this.pendingEdit.set(q.get("edit"));
+        // `?service=<name|none>`: the Services page links here
+        const svc = q.get("service");
+        if (svc !== null) this.serviceFilter.set(svc);
+      });
     this.store.reload();
+    this.services.reload();
     this.envs.reload();
     this.scenarioApi.formats("iso8583").subscribe({
       next: (list) => this.formats.set(list),
@@ -430,6 +440,18 @@ export class ConnectionsComponent implements OnInit {
    *  adapter label, host, URL or direction. */
   readonly filter = signal("");
   readonly familyFilter = signal<string | null>(null);
+  /** Service filter (ADR-0022): "" = all, "none" = connections that name no
+   *  service, otherwise one service name. */
+  readonly serviceFilter = signal("");
+  /** How many connections name no service: the gap the filter exposes. */
+  readonly unassignedCount = computed(
+    () => this.connections().filter((c) => !c.service).length,
+  );
+  /** True when the draft names a service the registry does not hold (it was
+   *  written before the list loaded, or the list could not be read). */
+  serviceUnknown(name: string | undefined): boolean {
+    return !!name && !this.services.names().includes(name);
+  }
   readonly familyCounts = computed(() => {
     const counts: Record<string, number> = {};
     for (const c of this.connections()) {
@@ -441,11 +463,14 @@ export class ConnectionsComponent implements OnInit {
   readonly filtered = computed(() => {
     const q = this.filter().trim().toLowerCase();
     const fam = this.familyFilter();
+    const svc = this.serviceFilter();
     return this.connections().filter((c) => {
       if (fam && this.family(c) !== fam) return false;
+      if (svc === "none" ? !!c.service : svc && c.service !== svc) return false;
       if (!q) return true;
       return [
         c.name,
+        c.service,
         this.connLabel(c),
         c.host,
         c.rest?.baseUrl,
@@ -473,6 +498,7 @@ export class ConnectionsComponent implements OnInit {
   clearFilters(): void {
     this.filter.set("");
     this.familyFilter.set(null);
+    this.serviceFilter.set("");
   }
 
   /** Where the connection points, in one line, for the list and the header. */

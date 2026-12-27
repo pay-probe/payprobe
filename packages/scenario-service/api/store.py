@@ -265,6 +265,40 @@ class SQLiteScenarioStore:
         doc_row = self._version_row(scenario_id, version or row["current_version"])
         return self._row_to_scenario(row, doc_row)
 
+    async def documents(self) -> list[dict]:
+        """Every active scenario's current document, in one statement:
+        ``{"id", "project_id", "document"}`` per scenario. For the service
+        registry index (ADR-0022), which reads all of them at once."""
+        rows = self._conn.execute(
+            """
+            SELECT s.id, s.project_id, v.document
+            FROM scenarios s
+            JOIN scenario_versions v
+              ON v.scenario_id = s.id AND v.version = s.current_version
+            WHERE s.is_active = 1
+            """
+        ).fetchall()
+        return [
+            {
+                "id": row["id"],
+                "project_id": row["project_id"] or DEFAULT_PROJECT_ID,
+                "document": json.loads(row["document"]),
+            }
+            for row in rows
+        ]
+
+    async def revision_token(self) -> str:
+        """A value that changes on every scenario write: create, update,
+        restore, move and (soft) delete. One aggregate statement; the service
+        registry index compares it before it trusts its cache. Deleted rows
+        are counted on purpose: a delete stamps ``updated_at`` on the row it
+        hides, so the token moves forward and never returns to an old value."""
+        row = self._conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(is_active), 0),"
+            " COALESCE(SUM(current_version), 0), MAX(updated_at) FROM scenarios"
+        ).fetchone()
+        return f"{row[0]}:{row[1]}:{row[2]}:{row[3]}"
+
     async def create(
         self,
         draft: ScenarioDraft,

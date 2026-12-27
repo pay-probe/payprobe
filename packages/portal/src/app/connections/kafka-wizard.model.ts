@@ -26,6 +26,8 @@ export interface KafkaWizardForm {
   direction: KafkaDirection | null;
   name: string;
   description: string;
+  /** Registered service this connection belongs to (ADR-0022); "" = none. */
+  service: string;
   /** `host:port` entries, comma or newline separated. */
   bootstrap: string;
   securityProtocol: KafkaSecurityProtocol;
@@ -59,6 +61,7 @@ export function blankKafkaWizard(): KafkaWizardForm {
     direction: null,
     name: "",
     description: "",
+    service: "",
     bootstrap: "",
     securityProtocol: "PLAINTEXT",
     saslMechanism: "PLAIN",
@@ -152,6 +155,7 @@ export function toConnection(f: KafkaWizardForm): Connection {
   c.mode = f.direction === "inbound" ? "inbound" : "outbound";
   c.port = 9092; // unused: the bootstrap list wins
   if (f.description.trim()) c.description = f.description.trim();
+  if (f.service) c.service = f.service;
   const sasl = kafkaUsesSasl(f.securityProtocol);
   c.kafka = {
     ...DEFAULT_KAFKA,
