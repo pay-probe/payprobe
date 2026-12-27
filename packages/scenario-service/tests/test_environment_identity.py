@@ -143,7 +143,9 @@ def test_a_fresh_start_with_the_example_seeds_has_no_class_and_no_test_card_rang
 
     assert Path(service.ENV_SEED_DIR).is_dir() and Path(service.SEED_DIR).is_dir()
     seeded = client.get("/material/environments").json()
-    assert {"mock", "production-template"} <= {e["key"] for e in seeded}  # the seeds did run
+    # the seeds did run. Only files that are in git are named here:
+    # examples/environments/production*.json is ignored, so CI does not have it
+    assert {"mock", "payshield-sim"} <= {e["key"] for e in seeded}
     assert all("classification" not in e for e in seeded)
     assert all(e.get("registry_uid") for e in seeded)
     assert client.get("/test-data/bin-ranges").json() == []
