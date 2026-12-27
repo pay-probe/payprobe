@@ -1,6 +1,6 @@
 # ADR-0022: A service registry: the systems under test, their interfaces and their coverage
 
-**Status:** Accepted (2026-12-27, on the owner's "start phase 1"). Phase 1 is built on `feat/adr-0022-service-registry` the same day (PR #30, not merged yet). Phases 2 to 5 are not built. The owner asked for a decision ("how to manage the services, I am thinking like a registry"); the decisions of table T1 to T7 were taken for him and stay his to overrule, point by point.
+**Status:** Accepted (2026-12-27, on the owner's "start phase 1"). Phase 1 was built the same day and merged as PR #30. Phases 2 to 5 are not built. The owner asked for a decision ("how to manage the services, I am thinking like a registry"); the decisions of table T1 to T7 were taken for him and stay his to overrule, point by point.
 **Date:** 2026-12-27
 **Deciders:** David (platform owner)
 

@@ -371,7 +371,8 @@ in `docs/adr/`.
   on a fresh installation, no model tool) **Accepted** 2026-12-27, phase 1
   (store, routes, coverage index, the Services page with the assignment
   panel, the Service field in the connection editor and the four wizards)
-  built the same day, phase 2 (run stamp, status per service, run by
+  built the same day, merged 2026-12-27 (PR #30), host click-through owed,
+  phase 2 (run stamp, status per service, run by
   service, read tools) next; statuses in the files are kept truthful.
 - `.claude/skills/payprobe-run-and-operate`, `payprobe-config-and-flags` and
   `payprobe-agents` — operator-grade API/env-flag/agent reference, kept current.
