@@ -102,7 +102,7 @@ from payprobe_common.iso8583 import definition_encoding as _iso_definition_encod
 from payprobe_common.iso8583 import resolve_encoding as _iso_resolve_encoding
 from payprobe_common.iso8583 import wire_encoding_from_config as _iso_wire_encoding_from_config
 
-from .run_store import RunStore
+from .run_store import RunStore, service_verdicts
 from .schedule_store import ScheduleStore
 from .simulator_store import SimulatorStore
 from .signoff_store import SignoffStore
@@ -399,6 +399,11 @@ class RunRecord:
         self.security = False
         #: the engine of a security run, kept so a stop can trip its scope
         self.engine: WorkerEngine | None = None
+        #: ADR-0022: the stamp of what the run covers, as stored on the run
+        self.services: dict = {}
+        #: the registry environment the status board files this run under;
+        #: None for an inline or default environment (no row is written)
+        self.status_env: str | None = None
 
 
 def _refuse_attack_content(what: str, *docs: Any, env: Any = None) -> None:
@@ -462,6 +467,10 @@ class CreateRunRequest(BaseModel):
     scenario_ids: list[str] | None = None           # fetch these from scenario-service
     project_id: str | None = None                   # run every case in a project
     set_id: str | None = None                       # run every case in a named set
+    #: ADR-0022: run every scenario that covers this registered service. A
+    #: selector of its own: with ``scenarios``, ``scenario_ids``, ``project_id``
+    #: or ``set_id`` beside it the request is a 400.
+    service: str | None = None
     label: str | None = None                        # human label for the registry
     debug: bool = False                             # start a step-through debug run
     breakpoints: list[str] = []                     # node ids to pause at
@@ -940,9 +949,21 @@ def _connection_effective(doc: dict, env_name: str | None) -> dict:
     return base
 
 
+class _Wiring:
+    """What a run build learned from the connection registry (ADR-0022
+    Decision 12). It never travels to the worker."""
+
+    def __init__(self) -> None:
+        #: connections whose configuration this build put into the run's
+        #: adapters: a step whose target is one of these dispatches to it
+        self.placed: set[str] = set()
+        #: every registered connection that names a service
+        self.service_of: dict[str, str] = {}
+
+
 async def _attach_connections(
     env: dict, scenarios: list[dict], env_name: str | None = None
-) -> None:
+) -> _Wiring:
     """Wire saved connections into a run (best-effort).
 
     1. Merge each stored connection (worker-shaped adapter config, keyed by
@@ -960,7 +981,12 @@ async def _attach_connections(
        the choice in ``step.config.connection``) at that connection by setting
        ``step.target`` to the connection name. The action is unchanged — the
        universal TCP adapter handles it for whichever named instance resolves.
+
+    Returns what it placed and which connection names which service, for the
+    run's service stamp (ADR-0022). Only a scenario's own steps are wired: a
+    step inside a ``call`` sub-scenario keeps its catalog target.
     """
+    wiring = _Wiring()
     # only the connections a step actually selects — never pull every saved
     # connection into the run (that would make warmup try to reach every host).
     referenced = {
@@ -972,7 +998,7 @@ async def _attach_connections(
     # With default-connection resolution on we must run even when no step names a
     # connection (unbound steps still resolve to a type default).
     if not referenced and not _DEFAULT_CONNECTION_RESOLUTION:
-        return
+        return wiring
     try:
         conns = await _http_get_json(f"{SCENARIO_API_URL}/connections")
     except Exception:  # noqa: BLE001
@@ -980,13 +1006,17 @@ async def _attach_connections(
     adapters = env.setdefault("adapters", {})
     for doc in conns:
         name = doc.get("name")
+        if name and doc.get("service"):
+            wiring.service_of[name] = str(doc["service"])
         if not (name and name in referenced):
             continue
         base = await _bind_connection_format(_connection_effective(doc, env_name))
         if _CONNECTION_OVERRIDE_WINS:
             adapters[name] = base  # migrated model: connection wins over inline env
-        else:
-            adapters.setdefault(name, base)  # legacy: explicit env adapter wins
+            wiring.placed.add(name)
+        elif name not in adapters:
+            adapters[name] = base  # legacy: explicit env adapter wins
+            wiring.placed.add(name)
     for sc in scenarios:
         for step in sc.get("steps", []):
             chosen = _resolution.step_pick(step)
@@ -1010,8 +1040,10 @@ async def _attach_connections(
                         continue
                     name = doc["name"]
                     adapters[name] = _connection_effective(doc, env_name)
+                    wiring.placed.add(name)
                     step.setdefault("config", {})["_catalog_target"] = step.get("target")
                     step["target"] = name
+    return wiring
 
 
 # Connection-doc keys that are registry metadata, not worker adapter config.
@@ -1063,7 +1095,7 @@ async def _group_adapter_config(group: dict) -> dict | None:
     }
 
 
-async def _attach_groups(env: dict, scenarios: list[dict]) -> None:
+async def _attach_groups(env: dict, scenarios: list[dict]) -> dict[str, list[str]]:
     """Resolve participant groups a run references into the env (best-effort).
 
     A step can target a *group* name (via ``step.config.connection``) instead of
@@ -1071,7 +1103,11 @@ async def _attach_groups(env: dict, scenarios: list[dict]) -> None:
     "members": [...], "selection": {...}}`` entry whose members carry their
     resolved connection configs, so the worker's registry builds a GroupAdapter
     that selects a member per dispatch. Runs after ``_attach_connections`` (which
-    already re-points the step's target at the chosen name)."""
+    already re-points the step's target at the chosen name).
+
+    Returns the member connections of each group it inlined, keyed as the
+    step named the group (name or id), for the run's service stamp."""
+    inlined: dict[str, list[str]] = {}
     referenced = {
         (step.get("config") or {}).get("connection")
         for sc in scenarios
@@ -1079,10 +1115,10 @@ async def _attach_groups(env: dict, scenarios: list[dict]) -> None:
         if step.get("kind", "action") == "action" and (step.get("config") or {}).get("connection")
     }
     if not referenced:
-        return
+        return inlined
     by_key = await _load_groups_index()
     if not by_key:
-        return
+        return inlined
 
     adapters = env.setdefault("adapters", {})
     for ref in referenced:
@@ -1092,6 +1128,7 @@ async def _attach_groups(env: dict, scenarios: list[dict]) -> None:
         cfg = await _group_adapter_config(g)
         if cfg:
             adapters[ref] = cfg
+            inlined[ref] = [mem["connection"] for mem in cfg["members"]]
     # ensure any step that chose a group is pointed at it (idempotent with
     # _attach_connections' re-point).
     for sc in scenarios:
@@ -1103,6 +1140,7 @@ async def _attach_groups(env: dict, scenarios: list[dict]) -> None:
                     and adapters[chosen].get("adapter") == "group":
                 step.setdefault("config", {}).setdefault("_catalog_target", step.get("target"))
                 step["target"] = chosen
+    return inlined
 
 
 async def _attach_message_formats(env: dict, scenarios: list[dict]) -> None:
@@ -1451,6 +1489,108 @@ async def _resolve_run_env(environment: dict | None, environment_name: str | Non
     return await _interpolate_env_vars(env)
 
 
+#: The selectors of a run request that ``service`` cannot be combined with.
+_RUN_SELECTORS = ("scenarios", "scenario_ids", "project_id", "set_id")
+
+
+def _service_selector_problem(body: Any) -> str | None:
+    """Why a run request that names a ``service`` is refused, or None
+    (ADR-0022 Decision 14). ``body`` is a request model or its stored dict."""
+    get = body.get if isinstance(body, dict) else lambda k: getattr(body, k, None)
+    if not get("service"):
+        return None
+    # an empty inline list still says "run exactly these": it is a selector
+    other = [k for k in _RUN_SELECTORS if get(k) or (k == "scenarios" and get(k) is not None)]
+    if other:
+        return (f"'service' selects the scenarios of the run: remove {', '.join(other)} "
+                "or remove 'service'")
+    return None
+
+
+async def _service_scenario_ids(name: str) -> list[str]:
+    """The scenarios that cover a registered service, from the registry's
+    index (ADR-0022 Decision 14). Every failure is an error for the caller:
+    a run by service never falls back to another selection."""
+    import httpx
+    try:
+        doc = await _http_get_json(f"{SCENARIO_API_URL}/services/{quote(name, safe='')}")
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404 and not _is_missing_route(exc.response):
+            raise HTTPException(404, f"no service '{name}' in the service registry") from exc
+        raise HTTPException(
+            502, f"scenario-service HTTP {exc.response.status_code} on the service "
+                 f"registry: the scenarios of service '{name}' could not be read") from exc
+    except httpx.RequestError as exc:
+        raise HTTPException(
+            502, f"scenario-service unreachable: the scenarios of service '{name}' "
+                 f"could not be read ({exc})") from exc
+    rows = doc.get("scenarios") if isinstance(doc, dict) else None
+    ids = [str(r["id"]) for r in rows or [] if isinstance(r, dict) and r.get("id")]
+    if not ids:
+        raise HTTPException(
+            400, f"no scenario covers service '{name}': give a step a connection "
+                 "of this service, or make one of its connections the default of its type")
+    return ids
+
+
+def _services_covered(
+    scenarios: list[dict], wiring: _Wiring, groups: dict[str, list[str]],
+) -> dict[str, list[str]]:
+    """Which services each scenario of a built run reaches, keyed by the id
+    the run summary reports (ADR-0022 Decision 12).
+
+    Read from the wired run, so it holds for the flags this orchestrator runs
+    with. A step dispatches to the adapter its ``target`` names. That reaches
+    a registered connection when this build placed the connection's
+    configuration there, or a group's members when the target is an inlined
+    group. Steps of ``call`` sub-scenarios are read by the same rule.
+    """
+    def step_services(step: dict) -> set[str]:
+        if not _resolution.is_action(step):
+            return set()
+        target = step.get("target")
+        if target in groups:
+            names = groups[target]
+        elif target in wiring.placed:
+            names = [target]
+        else:
+            return set()
+        return {wiring.service_of[n] for n in names if n in wiring.service_of}
+
+    out: dict[str, list[str]] = {}
+    for sc in scenarios:
+        subflows = sc.get("subflows") or {}
+        found: set[str] = set()
+        seen: set[str] = set()
+        todo = [sc]
+        while todo:
+            doc = todo.pop()
+            for step in doc.get("steps") or []:
+                found |= step_services(step)
+            for sid in _call_ids(doc):
+                sub = subflows.get(sid)
+                if sid not in seen and isinstance(sub, dict):
+                    seen.add(sid)
+                    todo.append(sub)
+        if found:
+            out[str(sc.get("id", sc.get("name", "?")))] = sorted(found)
+    return out
+
+
+def _service_stamp(covers: dict[str, list[str]]) -> dict:
+    """The stamp stored on a run: ``{service: {scenario_ids, build, source}}``.
+    ``build`` and ``source`` are the declared build under test; nothing
+    records one before phase 3, so both are null."""
+    by_service: dict[str, list[str]] = {}
+    for sid, names in covers.items():
+        for name in names:
+            by_service.setdefault(name, []).append(sid)
+    return {
+        name: {"scenario_ids": sorted(ids), "build": None, "source": None}
+        for name, ids in sorted(by_service.items())
+    }
+
+
 async def _resolve_run(
     req: CreateRunRequest, *, security: bool = False,
 ) -> tuple[dict, list[dict], str]:
@@ -1461,11 +1601,27 @@ async def _resolve_run(
     of an environment that carries a scope: this function is behind POST
     /runs, schedules, single-scenario load runs, network initiators and boot
     runs."""
+    env, scs, label, _covers = await _resolve_run_covered(req, security=security)
+    return env, scs, label
+
+
+async def _resolve_run_covered(
+    req: CreateRunRequest, *, security: bool = False,
+) -> tuple[dict, list[dict], str, dict[str, list[str]]]:
+    """:func:`_resolve_run`, plus which services each scenario reaches
+    (ADR-0022 Decision 12)."""
+    problem = _service_selector_problem(req)
+    if problem:
+        raise HTTPException(400, problem)
     env = await _resolve_run_env(req.environment, req.environment_name)
     if not security:
         _refuse_attack_content("this run", env=env)
 
-    if req.scenarios is not None:
+    if req.service:
+        ids = await _service_scenario_ids(req.service)
+        scs = await _fetch_scenarios_by_ids(ids)
+        label = req.label or f"service: {req.service}"
+    elif req.scenarios is not None:
         scs = req.scenarios
         label = req.label or "ad-hoc"
     elif req.scenario_ids:
@@ -1491,8 +1647,11 @@ async def _resolve_run(
         _refuse_attack_content("this run", *scs)
     await _attach_tables(scs)
     await _attach_test_data(scs)
-    await _attach_connections(env, scs, req.environment_name)
-    await _attach_groups(env, scs)
+    wiring = await _attach_connections(env, scs, req.environment_name)
+    groups = await _attach_groups(env, scs)
+    # read before a pinned step is renamed to "<target>@<environment>": the
+    # pin changes the values a step uses, not the connection it reaches
+    covers = _services_covered(scs, wiring, groups)
     if not security:
         # a security run uses one environment: its start path refuses a step
         # pinned to another one, so nothing is attached for it here
@@ -1501,7 +1660,7 @@ async def _resolve_run(
     # fleet discovery (ADR-0001): listeners hosted on the worker fleet bound
     # their planned ports on worker hosts — re-point matching adapters there.
     _attach_fleet_endpoints(env)
-    return env, scs, label
+    return env, scs, label, covers
 
 
 #: ADR-0012 — run-level before/after fixtures on POST /runs. Default ON since
@@ -1641,23 +1800,51 @@ async def _run_engine(rec: RunRecord) -> None:
         if rec.security:
             _security_routes.run_ended(rec.id, rec.status, rec.summary)
             rec.engine = None
+        _record_service_status(rec)
         _notify_run_terminal(rec)
+
+
+def _record_service_status(rec: RunRecord) -> None:
+    """File a finished run on the service status board (ADR-0022 Decision 15).
+
+    No row for: a run that covered no service, a run on an inline or default
+    environment (the board is keyed by registry environment names), a
+    cancelled run (it reached no verdict), a step-through debug run (a person
+    at a breakpoint decides how far it goes) and a security run (its verdict
+    is a finding, kept by the security module)."""
+    if not rec.services or not rec.status_env:
+        return
+    if rec.security or rec.debug is not None or rec.status == "cancelled":
+        return
+    try:
+        verdicts = service_verdicts(rec.services, rec.summary, rec.status)
+        run_store.record_service_status(rec.id, rec.status_env, verdicts)
+    except Exception as exc:  # noqa: BLE001 - the run itself is already stored
+        log.warning("run %s: the service status board was not updated: %s", rec.id, exc)
 
 
 async def _launch_run(
     run_id: str, env: dict, scenarios: list[dict], label: str, *,
     fixtures: dict | None = None, debug: DebugSession | None = None,
     project_id: str = "", security: bool = False,
+    covers: dict[str, list[str]] | None = None, status_env: str | None = None,
 ) -> RunRecord:
     """Register a resolved run and start its task. Shared by POST /runs and
     the security module's start path, so a security run is an ordinary run in
-    the registry, the stream and the reports."""
+    the registry, the stream and the reports.
+
+    ``covers`` (scenario id -> services) becomes the run's service stamp;
+    ``status_env`` is the registry environment the status board files it
+    under (ADR-0022)."""
     rec = RunRecord(run_id, env, scenarios, fixtures)
     rec.debug = debug
     rec.security = security
+    rec.services = _service_stamp(covers or {})
+    rec.status_env = status_env
     RUNS[run_id] = rec
     env_name = env.get("name") or env.get("env") or "custom"
-    run_store.create(run_id, env_name, len(scenarios), label=label, project_id=project_id)
+    run_store.create(run_id, env_name, len(scenarios), label=label,
+                     project_id=project_id, services=rec.services)
     await run_control.register(run_id, "run")
     RUNS_INFLIGHT.inc()
     rec.task = asyncio.create_task(_run_engine(rec))
@@ -1736,7 +1923,7 @@ async def create_run(req: CreateRunRequest) -> CreateRunResponse:
             424, f"required network '{req.requires_topology}' is not running — "
             f"start it first (POST /network-flows/{req.requires_topology}/start)")
 
-    env, scenarios, label = await _resolve_run(req)
+    env, scenarios, label, covers = await _resolve_run_covered(req)
     if not scenarios:
         raise HTTPException(400, "no scenarios to run")
     fixtures = await _resolve_run_fixtures(req, env)
@@ -1746,6 +1933,10 @@ async def create_run(req: CreateRunRequest) -> CreateRunResponse:
     rec = await _launch_run(
         str(uuid.uuid4()), env, scenarios, label,
         fixtures=fixtures, debug=debug, project_id=req.project_id or "",
+        covers=covers,
+        # the board is keyed by registry environment names: an inline
+        # environment can carry any name, so it files nothing
+        status_env=req.environment_name if req.environment is None else None,
     )
     return CreateRunResponse(run_id=rec.id, status=rec.status)
 
@@ -1887,6 +2078,20 @@ async def create_flow_debug_run(req: FlowDebugRunRequest) -> CreateRunResponse:
 async def list_runs() -> list[dict]:
     """Run history registry, newest first."""
     return run_store.list()
+
+
+@app.get("/services/status")
+async def list_service_status(
+    service: str | None = None, environment: str | None = None,
+) -> list[dict]:
+    """The service status board (ADR-0022 Decision 15): per service and
+    registry environment, the verdict of the run that finished last and
+    covered the service. ``{service, environment, run_id, verdict,
+    finished_at}``, by service then environment. A projection of run
+    history: a row is written when a run finishes and never edited. A row
+    outlives the service and the environment it names; the reader joins it
+    to the registry."""
+    return run_store.service_status(service=service, environment=environment)
 
 
 # declared before /runs/{run_id} so "trend" isn't matched as a run id
@@ -2681,6 +2886,12 @@ async def create_schedule(draft: ScheduleDraft) -> dict:
     # holds inline is refused now; what it names by id is refused when it
     # fires, in _resolve_run.
     body = draft.request or {}
+    if draft.kind == "run":
+        # ADR-0022: the service is resolved at each firing; the selector rule
+        # is checked now, so a schedule that can never fire is not stored
+        problem = _service_selector_problem(body)
+        if problem:
+            raise HTTPException(400, problem)
     inline = [d for d in (body.get("scenarios") or []) if isinstance(d, dict)]
     inline += [e["scenario"] for e in (body.get("mix") or [])
                if isinstance(e, dict) and isinstance(e.get("scenario"), dict)]

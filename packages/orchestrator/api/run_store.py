@@ -29,14 +29,61 @@ CREATE TABLE IF NOT EXISTS runs (
     created_at     TEXT NOT NULL,
     started_at     TEXT,
     completed_at   TEXT,
-    summary        TEXT
+    summary        TEXT,
+    services       TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_runs_created ON runs(created_at DESC);
+CREATE TABLE IF NOT EXISTS service_status (
+    service     TEXT NOT NULL,
+    environment TEXT NOT NULL,
+    run_id      TEXT NOT NULL,
+    verdict     TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    PRIMARY KEY (service, environment)
+);
 """
+
+#: Verdicts of the service status board (ADR-0022 Decision 15), best first.
+#: A service takes the worst one among the scenarios of a run that cover it.
+SERVICE_VERDICTS: tuple[str, ...] = ("passed", "blocked", "error", "failed")
+_VERDICT_RANK = {v: i for i, v in enumerate(SERVICE_VERDICTS)}
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _verdict(status: Any) -> str:
+    """A scenario or run status as a board verdict. A status the board does
+    not know is ``error``: it is never read as a pass."""
+    return status if status in _VERDICT_RANK else "error"
+
+
+def service_verdicts(
+    services: dict | None, summary: dict | None, run_status: str,
+) -> dict[str, str]:
+    """The verdict of each service a finished run covered (ADR-0022 Decision 15).
+
+    ``services`` is the run's stamp, ``{service: {"scenario_ids": [...]}}``.
+    A service takes the worst status among its covering scenarios in
+    ``summary``: ``failed``, then ``error``, then ``blocked``, then
+    ``passed``. ``blocked`` is worse than ``passed`` here, although a run of
+    passed and blocked scenarios ends ``passed``: a blocked scenario verified
+    nothing about the service. When no covering scenario has a result (the
+    engine raised before any ran), the service takes the run's own status.
+    """
+    by_id: dict[str, str] = {}
+    for s in (summary or {}).get("scenarios") or []:
+        if isinstance(s, dict) and s.get("scenario_id") is not None:
+            by_id[str(s["scenario_id"])] = _verdict(s.get("status"))
+    out: dict[str, str] = {}
+    for name, entry in (services or {}).items():
+        ids = (entry or {}).get("scenario_ids") or []
+        seen = [by_id[str(i)] for i in ids if str(i) in by_id]
+        out[name] = (
+            max(seen, key=_VERDICT_RANK.__getitem__) if seen else _verdict(run_status)
+        )
+    return out
 
 
 def _counts(summary: dict | None) -> dict:
@@ -77,6 +124,12 @@ class RunStore:
             self._conn.execute("ALTER TABLE runs ADD COLUMN project_id TEXT")
         except sqlite3.OperationalError:
             pass
+        # defensive migration for DBs created before the service stamp
+        # (ADR-0022): an old row reads back with ``services`` = {}
+        try:
+            self._conn.execute("ALTER TABLE runs ADD COLUMN services TEXT")
+        except sqlite3.OperationalError:
+            pass
         self._conn.commit()
 
     def create(
@@ -86,11 +139,16 @@ class RunStore:
         scenario_count: int,
         label: str = "",
         project_id: str = "",
+        services: dict | None = None,
     ) -> None:
+        """Register a run. ``services`` is the stamp of what the run covers
+        (ADR-0022 Decision 12), written once here and never updated."""
         self._conn.execute(
             "INSERT INTO runs (id, status, environment, label, project_id, "
-            "scenario_count, created_at) VALUES (?, 'pending', ?, ?, ?, ?, ?)",
-            (run_id, environment, label, project_id or None, scenario_count, _now()),
+            "scenario_count, created_at, services) "
+            "VALUES (?, 'pending', ?, ?, ?, ?, ?, ?)",
+            (run_id, environment, label, project_id or None, scenario_count, _now(),
+             json.dumps(services) if services else None),
         )
         self._conn.commit()
 
@@ -189,7 +247,47 @@ class RunStore:
             "started_at": r["started_at"],
             "completed_at": r["completed_at"],
             "summary": json.loads(r["summary"]) if r["summary"] else None,
+            "services": json.loads(r["services"]) if r["services"] else {},
         }
+
+    # -- service status board (ADR-0022 Decision 15) ---------------------------
+
+    def record_service_status(
+        self, run_id: str, environment: str, verdicts: dict[str, str],
+        finished_at: str | None = None,
+    ) -> None:
+        """Upsert one row per service for a finished run. The row of a
+        (service, environment) pair holds the run that finished last: a run
+        that finished earlier never replaces it."""
+        at = finished_at or _now()
+        self._conn.executemany(
+            "INSERT INTO service_status (service, environment, run_id, verdict, finished_at) "
+            "VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(service, environment) DO UPDATE SET "
+            "run_id=excluded.run_id, verdict=excluded.verdict, "
+            "finished_at=excluded.finished_at "
+            "WHERE excluded.finished_at >= service_status.finished_at",
+            [(svc, environment, run_id, verdict, at) for svc, verdict in verdicts.items()],
+        )
+        self._conn.commit()
+
+    def service_status(
+        self, service: str | None = None, environment: str | None = None,
+    ) -> list[dict]:
+        """The board, by service then environment. A projection of run
+        history: nothing writes it except :meth:`record_service_status`."""
+        q = "SELECT service, environment, run_id, verdict, finished_at FROM service_status"
+        where, params = [], []
+        if service:
+            where.append("service = ?")
+            params.append(service)
+        if environment:
+            where.append("environment = ?")
+            params.append(environment)
+        if where:
+            q += " WHERE " + " AND ".join(where)
+        q += " ORDER BY service, environment"
+        return [dict(r) for r in self._conn.execute(q, params).fetchall()]
 
     def trend(self, days: int = 30, label: str | None = None) -> list[dict]:
         """Per-day run-outcome trend (the most recent ``days`` buckets with data).

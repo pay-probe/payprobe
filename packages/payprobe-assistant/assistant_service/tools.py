@@ -41,16 +41,6 @@ schemas_for = _tk.schemas_for
 dispatch = _tk.dispatch
 
 
-def _get_or_none(url: str) -> Any:
-    """GET that returns None on a 404 (used to capture prior state)."""
-    try:
-        return rest.request("GET", url)
-    except RuntimeError as exc:
-        if "HTTP 404" in str(exc):
-            return None
-        raise
-
-
 class RestBackend(_common_rest.RestBackend):
     """The shared toolkit's primitive ops over the PayProbe REST APIs.
 
@@ -75,7 +65,6 @@ class ToolContext:
     """Backwards-compatible context: no-arg construction, REST backend."""
 
     journal: ChangeJournal = field(default_factory=ChangeJournal)
-    referenced_connections: set[str] = field(default_factory=set)
     backend: Any = field(default_factory=RestBackend)
 
 
@@ -87,30 +76,3 @@ def restore_one(rec: dict) -> None:
 def restore_journal(records: list[dict]) -> int:
     """Pre-unification signature (records only) — kept for callers/tests."""
     return _tk.restore_journal(ToolContext(), records)
-
-
-def referenced_connection_names() -> set[str]:
-    """Connection names a scenario currently references (best-effort), for the
-    delete guardrail. Scans each scenario's serialized JSON for quoted names."""
-    import json
-
-    try:
-        conns = {c.get("name") for c in rest.request("GET", rest.s("/connections"))}
-        conns.discard(None)
-        if not conns:
-            return set()
-        referenced: set[str] = set()
-        for row in rest.request("GET", rest.s("/scenarios")):
-            sid = row.get("id")
-            if not sid:
-                continue
-            doc = _get_or_none(rest.s(f"/scenarios/{sid}"))
-            if not doc:
-                continue
-            blob = json.dumps(doc)
-            for name in conns:
-                if f'"{name}"' in blob:
-                    referenced.add(name)
-        return referenced
-    except RuntimeError:
-        return set()

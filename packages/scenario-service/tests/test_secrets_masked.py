@@ -88,7 +88,7 @@ def _get_paths() -> list[str]:
             continue
         if "{" in path:
             kind = path.replace("/material", "").strip("/").split("/")[0]
-            if path.count("{") != 1 or kind not in names or not path.endswith("{name}"):
+            if path.count("{") != 1 or kind not in names or "{name}" not in path:
                 continue  # a route that reads another kind of record
             path = path.replace("{name}", names[kind])
         paths.append(path)
@@ -102,6 +102,13 @@ def test_no_get_route_returns_a_secret_except_material(client):
     assert "/services" in paths and "/services/acquirer" in paths
     described = client.get("/services/acquirer").json()["interfaces"]
     assert [i["connection"] for i in described] == ["acq"]  # the view is not empty
+    # ADR-0022 phase 2: the usage view of the same connection, with content
+    assert "/connections/acq/usage" in paths
+    step = {"id": "s1", "kind": "action", "target": "http", "action": "send",
+            "config": {"connection": "acq"}}
+    made = client.post("/scenarios", json={"scenario": {"name": "uses acq", "steps": [step]}})
+    assert made.status_code == 201, made.text
+    assert client.get("/connections/acq/usage").json()["total"] >= 1
     leaks, served = [], 0
     for path in paths:
         r = client.get(path)

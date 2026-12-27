@@ -21,8 +21,10 @@ Design notes
   reversibility invariant applies to configuration writes). A caller can expose
   only the ``read`` tier (advisor mode) via :func:`tools_for`.
 * **Guardrails live here, not in the prompt.** The model proposes; this layer is
-  the bouncer. Builtins can't be destroyed and a connection still referenced by
-  a scenario can't be deleted — enforced regardless of what the model asks.
+  the bouncer. Builtins can't be destroyed and a connection a scenario still
+  reaches can't be deleted: enforced regardless of what the model asks. What
+  "reaches" means is the run's own rule, read from the registry's index
+  through one backend op (``connection_usage``, ADR-0022), for every caller.
 * **Every write is reversible — from data, not closures.** Each write records
   the *prior state* (``before``) of what it touched. Restoring is a pure
   function of (resource, key, before), so the journal is JSON-serializable,
@@ -77,6 +79,16 @@ class Backend(Protocol):
     def get_connection_material(self, name: str) -> dict | None: ...
     def put_connection(self, name: str, config: dict) -> dict: ...
     def delete_connection(self, name: str) -> None: ...
+    # which scenarios reach a connection by the run's rule (a pick, a group
+    # it is a member of, the default of a step's type), from the registry's
+    # index: ``{"connection", "scenarios": [{"id", "name", "how"}], "total"}``,
+    # or None for an unknown connection. The delete guard reads it.
+    def connection_usage(self, name: str) -> dict | None: ...
+    # service registry (ADR-0022; read-only surface, no write tool exists)
+    def list_services(self, filters: dict | None = None) -> dict: ...
+    def get_service(self, name: str) -> dict | None: ...
+    # the status board lives with run history, in the orchestrator
+    def list_service_status(self, service: str | None = None) -> list[dict]: ...
     # environments (read-only surface)
     def list_environments(self) -> list[dict]: ...
     def get_environment(self, name: str) -> dict | None: ...
@@ -293,13 +305,10 @@ def restore_journal(ctx: "ToolContext", records: list[dict]) -> int:
 class ToolContext:
     """What the handlers act on: a :class:`Backend` plus per-session state.
 
-    ``journal`` accumulates undoable writes. ``referenced_connections`` is the
-    set of connection names a scenario currently targets — supplied by the
-    caller so the delete guardrail can protect in-use connections."""
+    ``journal`` accumulates undoable writes."""
 
     backend: Any
     journal: ChangeJournal = field(default_factory=ChangeJournal)
-    referenced_connections: set[str] = field(default_factory=set)
 
 
 # -- tool spec + registry ---------------------------------------------------------
@@ -442,6 +451,46 @@ def _get_connection(ctx: ToolContext, args: dict) -> Any:
     if conn is None:
         raise ToolError(f"no connection '{args['name']}'")
     return conn
+
+
+_SERVICE_FILTERS = ("owner", "tier", "lifecycle", "tag", "q")
+
+
+@_tool("list_services", "read",
+       "List the registered services: the systems under test (a switch, an "
+       "issuer host, a fraud API). Each has owner, tier, lifecycle, tags and "
+       "counts: `interfaces` (outbound connections PayProbe calls), "
+       "`stand_ins` (inbound connections PayProbe listens on in its place), "
+       "`scenarios` (scenarios that cover it) and `used_by`. Also returns "
+       "`unassigned_connections`. Optional filters combine with AND; `q` "
+       "matches words in name, title, description, owner and tags. A service "
+       "holds no address: read its interfaces with get_service.",
+       _obj({"owner": _STR, "tier": _STR, "lifecycle": _STR, "tag": _STR, "q": _STR}))
+def _list_services(ctx: ToolContext, args: dict) -> Any:
+    filters = {k: args[k] for k in _SERVICE_FILTERS if args.get(k)}
+    return ctx.backend.list_services(filters)
+
+
+@_tool("get_service", "read",
+       "One registered service by name: its record, its `interfaces` (the "
+       "connections that name it, with adapter type, role and display "
+       "address), the `scenarios` that cover it (`via` is `direct` or `call`), "
+       "what it depends on, what depends on it, and `status`: per "
+       "environment, the verdict of the last finished run that covered it "
+       "(passed, blocked, error or failed) with its run id. Coverage is a "
+       "forecast from the registry; `status` is what runs recorded.",
+       _obj({"name": _STR}, ["name"]))
+def _get_service(ctx: ToolContext, args: dict) -> Any:
+    name = args["name"]
+    svc = ctx.backend.get_service(name)
+    if svc is None:
+        raise ToolError(f"no service '{name}'")
+    try:
+        svc["status"] = ctx.backend.list_service_status(name)
+    except Exception as exc:  # noqa: BLE001 - the record is still an answer
+        svc["status"] = None
+        svc["status_note"] = f"the status board could not be read: {exc}"
+    return svc
 
 
 @_tool("list_environments", "read",
@@ -798,18 +847,51 @@ def _upsert_connection(ctx: ToolContext, args: dict) -> Any:
     return {"saved": saved, "action": verb}
 
 
+#: scenarios named in a refused delete (the count says how many there are)
+_MAX_NAMED_USES = 5
+
+
+def _connection_in_use(ctx: ToolContext, name: str) -> str | None:
+    """Why ``name`` cannot be deleted, or None. The answer comes from the
+    registry's index, which applies the run's own rule (ADR-0022, defect 2):
+    a step that picks the connection, a step that picks a group it is a
+    member of, and a step with no pick when the connection is the default of
+    its type. When the registry cannot say, the delete is refused: a guard
+    that cannot see is not a guard that passes."""
+    try:
+        usage = ctx.backend.connection_usage(name)
+    except Exception as exc:  # noqa: BLE001 - any failure refuses the delete
+        return (f"cannot check which scenarios use connection '{name}' ({exc}); "
+                "nothing was deleted")
+    if not isinstance(usage, dict) or not isinstance(usage.get("scenarios"), list):
+        return (f"cannot check which scenarios use connection '{name}' "
+                "(the registry gave no usage answer); nothing was deleted")
+    uses = usage["scenarios"]
+    if not uses:
+        return None
+    named = ", ".join(
+        f"'{u.get('name') or u.get('id')}'"
+        + (" (as the default of its type)" if u.get("how") == ["default"] else "")
+        for u in uses[:_MAX_NAMED_USES]
+    )
+    more = f" and {len(uses) - _MAX_NAMED_USES} more" if len(uses) > _MAX_NAMED_USES else ""
+    return (f"connection '{name}' is still used by {len(uses)} scenario(s): {named}{more}. "
+            "Repoint or remove those steps first")
+
+
 @_tool("delete_connection", "write",
-       "Delete an adapter connection. Refused if a scenario still references it.",
+       "Delete an adapter connection. Refused while a scenario still reaches "
+       "it: by a step that picks it, by a group it is a member of, or as the "
+       "default connection of a step's type.",
        _obj({"name": _STR}, ["name"]))
 def _delete_connection(ctx: ToolContext, args: dict) -> Any:
     name = args["name"]
-    if name in ctx.referenced_connections:
-        raise GuardrailError(
-            f"connection '{name}' is still referenced by a scenario — "
-            "repoint or remove those steps first")
     before = ctx.backend.get_connection_material(name)
     if before is None:
         raise ToolError(f"no connection '{name}'")
+    in_use = _connection_in_use(ctx, name)
+    if in_use:
+        raise GuardrailError(in_use)
     ctx.journal.record("delete_connection", "connection", name,
                        f"deleted connection '{name}'", before)
     ctx.backend.delete_connection(name)

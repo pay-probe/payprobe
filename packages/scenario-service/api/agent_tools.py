@@ -95,6 +95,40 @@ class StoresBackend:
     def delete_connection(self, name: str) -> None:
         self.stores.connections.delete(name)
 
+    # -- service registry + the index (ADR-0022) --------------------------------
+    def _coverage(self) -> Any:
+        """The registry's index. Its scenario side is async, so this needs the
+        bridge to the event loop, like every scenario operation."""
+        if self.run_async is None:  # checked first: no coroutine is left un-awaited
+            raise ToolError("the service index is unavailable in this context")
+        st = self.stores
+        return self._await(
+            st.service_index.coverage(st.store, st.connections, st.participant_groups))
+
+    def connection_usage(self, name: str) -> dict | None:
+        from .service_routes import connection_usage
+
+        return _dump(connection_usage(self.stores, self._coverage(), name))
+
+    def list_services(self, filters: dict | None = None) -> dict:
+        from .service_routes import summarize
+
+        try:
+            return _dump(summarize(self.stores, self._coverage(), **(filters or {})))
+        except (TypeError, ValueError) as exc:  # an unknown filter or value
+            raise ToolError(str(exc))
+
+    def get_service(self, name: str) -> dict | None:
+        from .service_routes import describe
+
+        return _dump(describe(self.stores, self._coverage(), name))
+
+    def list_service_status(self, service: str | None = None) -> list[dict]:
+        import urllib.parse
+
+        qs = f"?service={urllib.parse.quote(service, safe='')}" if service else ""
+        return _run_api_get("/services/status" + qs)
+
     # -- environments ------------------------------------------------------------
     def list_environments(self) -> list[dict]:
         return [_dump_masked(e) for e in self.stores.environments.list()]
@@ -457,11 +491,10 @@ def _run_api_post(path: str, body: dict) -> Any:
 @dataclass
 class ToolContext:
     """Backwards-compatible context: constructed from stores, exposes the
-    shared toolkit's ``backend``/``journal``/``referenced_connections``."""
+    shared toolkit's ``backend``/``journal``."""
 
     stores: Any
     journal: ChangeJournal = field(default_factory=ChangeJournal)
-    referenced_connections: set[str] = field(default_factory=set)
     run_async: Callable[[Any], Any] | None = None
     backend: Any = None
 

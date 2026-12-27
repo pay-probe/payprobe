@@ -94,6 +94,21 @@ class RestBackend:
     def delete_connection(self, name: str) -> None:
         self.request("DELETE", self.s(f"/connections/{self.seg(name)}"))
 
+    def connection_usage(self, name: str) -> dict | None:
+        return self._get_or_none(self.s(f"/connections/{self.seg(name)}/usage"))
+
+    # -- service registry (ADR-0022, read-only) ----------------------------------
+    def list_services(self, filters: dict | None = None) -> dict:
+        qs = urllib.parse.urlencode({k: v for k, v in (filters or {}).items() if v})
+        return self.request("GET", self.s("/services" + (f"?{qs}" if qs else "")))
+
+    def get_service(self, name: str) -> dict | None:
+        return self._get_or_none(self.s(f"/services/{self.seg(name)}"))
+
+    def list_service_status(self, service: str | None = None) -> list[dict]:
+        qs = f"?service={self.seg(service)}" if service else ""
+        return self.request("GET", self.r("/services/status" + qs))
+
     # -- environments ------------------------------------------------------------
     def list_environments(self) -> list[dict]:
         return self.request("GET", self.s("/environments"))

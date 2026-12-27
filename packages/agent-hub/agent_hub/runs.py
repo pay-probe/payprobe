@@ -28,6 +28,9 @@ ALLOWED_KEYS: dict[str, frozenset[str]] = {
             "scenario_ids",
             "project_id",
             "set_id",
+            # ADR-0022: every scenario that covers a registered service. Frozen
+            # at the gate as a name and resolved by the orchestrator at start.
+            "service",
             "environment_name",
             "label",
             "data_table",
@@ -60,9 +63,13 @@ ALLOWED_KEYS: dict[str, frozenset[str]] = {
 
 #: at least one of these must select what runs
 SELECTORS: dict[str, tuple[str, ...]] = {
-    "scenario_run": ("scenario_ids", "project_id", "set_id"),
+    "scenario_run": ("scenario_ids", "project_id", "set_id", "service"),
     "load_run": ("scenario_ids", "mix"),
 }
+
+#: a selector the orchestrator refuses beside any other one (ADR-0022): the
+#: same answer here, at publish time, before a human is asked to approve
+EXCLUSIVE_SELECTORS: dict[str, tuple[str, ...]] = {"scenario_run": ("service",)}
 
 #: statuses of a platform run that is still going
 NOT_FINISHED = frozenset({"pending", "running", "starting", "stopping", "cancelling"})
@@ -149,6 +156,13 @@ def key_problems(kind: str | None, request: dict) -> list[str]:
         problems.append("request needs 'environment_name'")
     if not any(k in request for k in SELECTORS[kind]):
         problems.append(f"request needs one of: {', '.join(SELECTORS[kind])}")
+    for key in EXCLUSIVE_SELECTORS.get(kind, ()):
+        beside = sorted(k for k in SELECTORS[kind] if k != key and k in request)
+        if key in request and beside:
+            problems.append(
+                f"'{key}' selects the scenarios of the run: remove {', '.join(beside)} "
+                f"or remove '{key}'"
+            )
     return problems
 
 
@@ -173,7 +187,7 @@ def value_problems(kind: str | None, request: Any) -> list[str]:
         problems.append(f"nothing selected: {', '.join(SELECTORS[kind])} are all empty")
     if request.get("scenario_ids") is not None and not _ids(request["scenario_ids"]):
         problems.append("scenario_ids must be a non-empty list of scenario ids")
-    for key in ("project_id", "set_id", "provision_scenario_id", "data_table"):
+    for key in ("project_id", "set_id", "service", "provision_scenario_id", "data_table"):
         v = request.get(key)
         if v is not None and not isinstance(v, str):
             problems.append(f"{key} must be a string")
@@ -240,6 +254,7 @@ def verdict(kind: str, platform_run_id: str, detail: dict) -> dict:
 __all__ = [
     "ALLOWED_KEYS",
     "DEFAULT_TIMEOUT_S",
+    "EXCLUSIVE_SELECTORS",
     "RUN_KINDS",
     "SELECTORS",
     "finished",

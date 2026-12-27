@@ -8,6 +8,11 @@ No route here returns a secret. An interface is described by adapter type,
 direction and a display address built from non-secret keys, with any user
 information cut out of a URL. The canary sweep in
 ``tests/test_secrets_masked.py`` reads these routes too.
+
+The three views are built by plain functions (:func:`summarize`,
+:func:`describe`, :func:`connection_usage`) over the stores and the index.
+The routes call them, and so does the in-process tool backend
+(``agent_tools.StoresBackend``), so a model and the portal read one answer.
 """
 from __future__ import annotations
 
@@ -108,6 +113,25 @@ class ServiceDetail(Service):
     scenarios: list[ServiceScenario]
     depends_on_services: list[ServiceRef]
     used_by: list[ServiceRef]
+
+
+class ConnectionUse(BaseModel):
+    """One scenario whose own steps reach a connection."""
+
+    id: str
+    name: str
+    #: The ways it reaches it: ``pick`` (a step names the connection),
+    #: ``group`` (a step names a group it is a member of), ``default`` (a step
+    #: with no pick resolves to it as the default of its type).
+    how: list[str]
+
+
+class ConnectionUsage(BaseModel):
+    """What a delete of this connection would change (ADR-0022, defect 2)."""
+
+    connection: str
+    scenarios: list[ConnectionUse]
+    total: int
 
 
 # -- dependencies -----------------------------------------------------------------
@@ -234,33 +258,32 @@ def _matches(svc: Service, q: str) -> bool:
     return all(word in hay for word in q.lower().split())
 
 
-# -- routes ------------------------------------------------------------------------
+# -- the views ---------------------------------------------------------------------
 
 
-@router.get("/services", response_model=ServiceList, operation_id="listServices")
-async def list_services(
-    request: Request,
+def summarize(
+    state: Any,
+    coverage: ServiceCoverage,
+    *,
     owner: str | None = None,
     tier: str | None = None,
     lifecycle: str | None = None,
     tag: str | None = None,
     q: str | None = None,
-    services: ServiceStore = Depends(get_service_store),
 ) -> ServiceList:
     """Every service with the counts of its derived views. Filters combine
-    with AND; ``q`` matches every word against name, title, description,
-    owner, contact and tags."""
+    with AND. Raises ``ValueError`` for a tier or lifecycle that does not
+    exist."""
     if tier and tier not in TIERS:
-        raise HTTPException(400, f"tier must be one of {list(TIERS)}")
+        raise ValueError(f"tier must be one of {list(TIERS)}")
     if lifecycle and lifecycle not in LIFECYCLES:
-        raise HTTPException(400, f"lifecycle must be one of {list(LIFECYCLES)}")
+        raise ValueError(f"lifecycle must be one of {list(LIFECYCLES)}")
+    services: ServiceStore = state.services
     everything = services.list()
-    coverage = await _coverage(request)
-    conn_docs = request.app.state.connections.docs()
     interfaces: dict[str, int] = {}
     stand_ins: dict[str, int] = {}
     unassigned = 0
-    for doc in conn_docs.values():
+    for doc in state.connections.docs().values():
         name = doc.get("service")
         if not name:
             unassigned += 1
@@ -298,6 +321,59 @@ async def list_services(
     )
 
 
+def describe(state: Any, coverage: ServiceCoverage, name: str) -> ServiceDetail | None:
+    """One service with its interfaces, the scenarios that cover it, what it
+    depends on and what depends on it. ``None`` when it is not registered."""
+    services: ServiceStore = state.services
+    svc = services.get(name)
+    if svc is None:
+        return None
+    conn_docs = state.connections.docs()
+    return ServiceDetail(
+        **svc.model_dump(),
+        interfaces=[
+            _interface(n, doc) for n, doc in sorted(conn_docs.items())
+            if doc.get("service") == name
+        ],
+        scenarios=[ServiceScenario(**entry) for entry in coverage.for_service(name)],
+        depends_on_services=[_ref(services, d) for d in svc.depends_on],
+        used_by=[_ref(services, d) for d in services.dependents(name)],
+    )
+
+
+def connection_usage(state: Any, coverage: ServiceCoverage, name: str) -> ConnectionUsage | None:
+    """The scenarios whose own steps reach a connection, by the rule a run
+    applies. ``None`` when the connection is not registered."""
+    if state.connections.get(name) is None:
+        return None
+    uses = [ConnectionUse(**entry) for entry in coverage.for_connection(name)]
+    return ConnectionUsage(connection=name, scenarios=uses, total=len(uses))
+
+
+# -- routes ------------------------------------------------------------------------
+
+
+@router.get("/services", response_model=ServiceList, operation_id="listServices")
+async def list_services(
+    request: Request,
+    owner: str | None = None,
+    tier: str | None = None,
+    lifecycle: str | None = None,
+    tag: str | None = None,
+    q: str | None = None,
+) -> ServiceList:
+    """Every service with the counts of its derived views. Filters combine
+    with AND; ``q`` matches every word against name, title, description,
+    owner, contact and tags."""
+    try:
+        return summarize(
+            request.app.state, await _coverage(request),
+            owner=owner, tier=tier, lifecycle=lifecycle, tag=tag, q=q,
+        )
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
 @router.post("/services", response_model=Service, status_code=201,
              operation_id="createService")
 async def create_service(
@@ -313,26 +389,26 @@ async def create_service(
 
 
 @router.get("/services/{name}", response_model=ServiceDetail, operation_id="getService")
-async def get_service(
-    name: str, request: Request, services: ServiceStore = Depends(get_service_store),
-) -> ServiceDetail:
+async def get_service(name: str, request: Request) -> ServiceDetail:
     """One service with its interfaces, the scenarios that cover it, what it
     depends on and what depends on it."""
-    svc = services.get(name)
-    if svc is None:
+    detail = describe(request.app.state, await _coverage(request), name)
+    if detail is None:
         raise HTTPException(404, f"no service '{name}'")
-    coverage = await _coverage(request)
-    conn_docs = request.app.state.connections.docs()
-    return ServiceDetail(
-        **svc.model_dump(),
-        interfaces=[
-            _interface(n, doc) for n, doc in sorted(conn_docs.items())
-            if doc.get("service") == name
-        ],
-        scenarios=[ServiceScenario(**entry) for entry in coverage.for_service(name)],
-        depends_on_services=[_ref(services, d) for d in svc.depends_on],
-        used_by=[_ref(services, d) for d in services.dependents(name)],
-    )
+    return detail
+
+
+@router.get("/connections/{name}/usage", response_model=ConnectionUsage,
+            operation_id="getConnectionUsage")
+async def get_connection_usage(name: str, request: Request) -> ConnectionUsage:
+    """The scenarios that reach a connection: by a step that picks it, by a
+    step that picks a group it is a member of, or as the default connection of
+    a step's type. Read by the tool layer before it deletes a connection. It
+    lives in this module because it is a view of the same index."""
+    usage = connection_usage(request.app.state, await _coverage(request), name)
+    if usage is None:
+        raise HTTPException(404, f"no connection '{name}'")
+    return usage
 
 
 @router.put("/services/{name}", response_model=Service, operation_id="saveService")
