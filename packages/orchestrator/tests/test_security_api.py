@@ -1218,3 +1218,99 @@ async def test_no_entry_point_accepts_an_environment_that_carries_a_scope(stack,
     stack.registry.environment("poisoned", **{sc.ENV_KEY: scope})
     await _raises_400(m._resolve_run(m.CreateRunRequest(
         environment_name="poisoned", scenarios=[scenario("s", auth_step())])), text)
+
+
+# -- findings, the gate, and the certify fold (ADR-0021 phase 2) ---------------
+
+
+def _open_finding(check="mac_tamper", case="verify", env=ENV, run="run-x"):
+    return routes.store().record_finding(
+        run_id=run, record_id="rec-x", environment=env, check=check, case=case,
+        severity="critical", title="MAC not verified", detail={"host": "sw"},
+        fix="verify the MAC", target="tcp://127.0.0.1:9000")
+
+
+async def test_findings_surface_worst_first_with_a_gate(stack):
+    _open_finding("mac_tamper", "verify")
+    _open_finding("data_leak", "echo")  # high
+    res = await stack.call("GET", "/security/findings", VIEWER)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert [f["check"] for f in body["findings"]] == ["mac_tamper", "data_leak"]  # critical first
+    assert body["gate"]["verdict"] == "NO_GO"
+    assert body["counts"]["open"] == 2
+    cat = (await stack.call("GET", "/security/checks", VIEWER)).json()["checks"]
+    assert {c["id"] for c in cat if c["built"]} == {
+        "mac_tamper", "webhook_forgery", "cross_tenant", "data_leak"}
+
+
+async def test_an_open_finding_can_be_accepted_and_the_gate_clears(stack):
+    f = _open_finding()
+    fid = f["id"]
+    # a reason and an until are required
+    bad = await stack.call("POST", f"/security/findings/{fid}/accept", BOB, {"reason": "x"})
+    assert bad.status_code == 400
+    future = resolve.iso(datetime.now(timezone.utc) + timedelta(days=30))
+    ok = await stack.call("POST", f"/security/findings/{fid}/accept", BOB,
+                          {"reason": "compensating control in place", "until": future})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["status"] == "accepted"
+    gate = (await stack.call("GET", "/security/findings", VIEWER)).json()["gate"]
+    assert gate["verdict"] == "GO"  # a live acceptance does not block
+    # only a security-role holder may accept
+    assert (await stack.call("POST", f"/security/findings/{fid}/accept", ALICE,
+                             {"reason": "r", "until": future})).status_code == 403
+
+
+async def test_certify_folds_open_security_findings(stack):
+    _open_finding()
+    base = {"verdict": "GO", "gates": [{"id": "x", "ok": True}], "blocking": []}
+    folded = m._fold_security_gate(dict(base), ENV)
+    assert folded["verdict"] == "NO_GO"
+    assert "security:findings" in folded["blocking"]
+    assert folded["security"]["open"] == 1
+    # a different environment with no findings is untouched
+    assert m._fold_security_gate(dict(base), "other-env") == base
+
+
+async def test_certify_fold_is_a_no_op_when_the_module_is_off(stack, monkeypatch):
+    _open_finding()
+    monkeypatch.setenv("PAYPROBE_SECURITY_MODULE", "0")
+    base = {"verdict": "GO", "gates": [], "blocking": []}
+    assert m._fold_security_gate(dict(base), ENV) == base
+
+
+#: AES-CMAC test key on DE 128 (RFC 4493 vector; never a real key).
+_CMAC_KEY = "2B7E151628AED2A6ABF7158809CF4F3C"
+
+
+async def test_a_mac_tamper_run_opens_a_finding_end_to_end(stack):
+    """The full stitch: a security run tampers the MAC, an application that only
+    warns approves, run_ended derives a finding, and it surfaces on the API."""
+    mac = {"field": 128, "algorithm": "aes_cmac", "key": _CMAC_KEY, "on_failure": "warn"}
+    responder = TcpResponder({
+        "protocol": "iso8583",
+        "default": {"echo": ["11", "37"], "set": {"39": "00"}},
+        "validate": {"on_error": {"39": "30"}},
+        "mac": mac,
+    })
+    port = await responder.start()
+    try:
+        stack.registry.environment(adapters={"sw": tcp_cfg(port, mac=dict(mac, on_failure="reject"))})
+        stack.registry.scenarios["mac"] = scenario("mac", {
+            "id": "auth", "target": "sw", "action": "send_0200",
+            "payload": {"pan": TEST_PAN, "amount": 100},
+            "tamper_after_mac": True,
+            "check": {"id": "mac_tamper", "case": "de128"},
+            "assertions": [{"field": "response_code", "operator": "ne", "expected": "00"}],
+        })
+        record = await stack.approved(port, techniques=["mac_tamper"])
+        run_id = (await stack.start(record["id"], "mac")).json()["run_id"]
+        await stack.finished(run_id)
+    finally:
+        await responder.stop()
+    findings = (await stack.call("GET", "/security/findings", VIEWER)).json()
+    assert [f["check"] for f in findings["findings"]] == ["mac_tamper"]
+    assert findings["findings"][0]["status"] == "open"
+    assert findings["gate"]["verdict"] == "NO_GO"
+    assert TEST_PAN not in json.dumps(findings)

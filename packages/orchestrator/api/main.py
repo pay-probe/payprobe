@@ -84,6 +84,7 @@ from report_service.generators import (
 )
 from report_service.diagnose import diagnose as _diagnose
 from report_service.gates import GatePolicy as _GatePolicy, evaluate_gates as _evaluate_gates
+from report_service.gates import security_gate as _security_gate
 from report_service.provenance import provenance as _provenance, content_hash as _content_hash
 
 # Shared encryption-at-rest (no-op passthrough unless PAYPROBE_SECRET_KEY is set).
@@ -5685,6 +5686,35 @@ class ApprovalRequest(BaseModel):
     note: str = ""
 
 
+def _fold_security_gate(gate: dict, environment: str | None) -> dict:
+    """Fold the environment's open security findings into a Go/No-Go (ADR-0021).
+
+    Only when the security module is on and the environment has findings (so it
+    was security-tested): an open finding, an expired acceptance or a tampered
+    row blocks. A clean or never-tested environment leaves the gate unchanged,
+    so the sign-off never implies security coverage that did not happen."""
+    if not environment or not _security_module_enabled():
+        return gate
+    try:
+        findings = _security_routes.store().list_findings(environment=environment)
+    except Exception as exc:  # noqa: BLE001 - the main gates still stand
+        log.warning("certify: could not read security findings for %s: %s", environment, exc)
+        return gate
+    if not findings:
+        return gate
+    from datetime import UTC, datetime
+
+    now = datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    sgate = _security_gate(findings, now=now)
+    gates = list(gate.get("gates") or []) + list(sgate.get("gates") or [])
+    blocking = list(gate.get("blocking") or []) + list(sgate.get("blocking") or [])
+    return {
+        **gate, "gates": gates, "blocking": blocking,
+        "verdict": "GO" if not blocking else "NO_GO",
+        "security": sgate.get("counts"),
+    }
+
+
 @app.post("/runs/{run_id}/certify")
 async def certify_run(run_id: str, body: CertifyRequest, request: Request) -> dict:
     """Evaluate gates + stamp provenance + freeze an immutable sign-off snapshot.
@@ -5709,6 +5739,7 @@ async def certify_run(run_id: str, body: CertifyRequest, request: Request) -> di
     baseline = run_store.get(baseline_id) if baseline_id else None
 
     gate = _evaluate_gates(detail, policy=body.policy, pack=pack, baseline=baseline)
+    gate = _fold_security_gate(gate, env)
     if str(gate.get("verdict") or "").upper() != "GO":
         _notify_agent_hub("gate.failed", {
             "run_id": run_id, "project": body.project, "pack": body.pack,
