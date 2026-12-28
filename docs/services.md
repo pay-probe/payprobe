@@ -6,8 +6,7 @@ exists and who owns it, how PayProbe reaches it in each environment, and which
 scenarios cover it. A fourth follows from them: what the last run said about
 it in each environment. A service is also a **collection**: the requests you
 can send it, each one call with its checks. Decision record: ADR-0022. This
-page describes phases 1 to 3 (built 2026-12-27; phase 3 is on the branch
-`feat/adr-0022-calls`).
+page describes phases 1 to 3 (built 2026-12-27).
 
 ## The model in four lines
 

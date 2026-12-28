@@ -1,6 +1,6 @@
 # ADR-0022: A service registry: the systems under test, their interfaces and their coverage
 
-**Status:** Accepted (2026-12-27, on the owner's "start phase 1"). Phase 1 was built the same day and merged as PR #30. Phase 2 (runs and status) was built the same day and merged as PR #32 (57de997); its host click-through and a run against a live stack are owed. **Revised 2026-12-27** on the owner's word that the registry "is like a Postman with collections of methods call" and his choice "calls first": Decisions 24 to 31 make a service a collection of requests, and the remaining phases are reordered (the collection, then contracts as an import into it, then dependencies and builds, then bulk registration). Decisions 1 to 23 and action items 1 to 24 keep their numbers. Phase 3 (the collection) was built the same day on `feat/adr-0022-calls`, not merged; its host click-through is owed. Phases 4 to 6 are not built. The owner asked for a decision ("how to manage the services, I am thinking like a registry"); the decisions of table T1 to T7 were taken for him and stay his to overrule, point by point.
+**Status:** Accepted (2026-12-27, on the owner's "start phase 1"). Phase 1 was built the same day and merged as PR #30. Phase 2 (runs and status) was built the same day and merged as PR #32 (57de997); its host click-through and a run against a live stack are owed. **Revised 2026-12-27** on the owner's word that the registry "is like a Postman with collections of methods call" and his choice "calls first": Decisions 24 to 31 make a service a collection of requests, and the remaining phases are reordered (the collection, then contracts as an import into it, then dependencies and builds, then bulk registration). Decisions 1 to 23 and action items 1 to 24 keep their numbers. Phase 3 (the collection) was built the same day and merged on 2026-12-28 as PR #33; its host click-through is owed. Phases 4 to 6 are not built. The owner asked for a decision ("how to manage the services, I am thinking like a registry"); the decisions of table T1 to T7 were taken for him and stay his to overrule, point by point.
 **Date:** 2026-12-27
 **Deciders:** David (platform owner)
 
@@ -755,7 +755,7 @@ and a run against a live stack.
 ### Phase 3: the collection (L)
 
 Order of the phases after the revision of 2026-12-27. Built 2026-12-27 on
-`feat/adr-0022-calls`, not merged. Verified that day: scenario-service 532
+`feat/adr-0022-calls`, merged 2026-12-28 as PR #33. Verified on the build day: scenario-service 532
 passed, orchestrator 766, mcp-server 192, payprobe-assistant 73, agent-hub
 275, report_service 49, worker 1064; portal production build exit 0 with
 the 11 warnings `main` has; a headless click-through of 26 steps against a

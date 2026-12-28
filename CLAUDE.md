@@ -406,7 +406,7 @@ in `docs/adr/`.
   one step, an action step (no new record); phase 3, the collection (the
   request mark in the index, `GET /connections/{name}/actions`,
   `POST /playground/send-step`, the Requests section and the request editor
-  on the Services page) built the same day on `feat/adr-0022-calls`, backend
+  on the Services page) built the same day, merged 2026-12-28 (PR #33), backend
   green (orchestrator 766, scenario-service 532, mcp-server 192,
   payprobe-assistant 73, agent-hub 275, worker 1064), portal build clean and
   clicked through headless against a scratch stack, host click-through

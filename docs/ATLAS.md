@@ -759,8 +759,8 @@ panel; the registry is empty on a fresh installation; phase 2 built the same
 day on `feat/adr-0022-phase-2`: the run stamp, run by service, the status
 board per service and environment, read tools for models, the connection
 delete guard on the index; revised the same day into a collection of
-requests, a request being a scenario with one action step; phase 3 built on
-`feat/adr-0022-calls`: the request mark, the actions a connection offers,
+requests, a request being a scenario with one action step; phase 3 merged
+2026-12-28 (PR #33): the request mark, the actions a connection offers,
 Send of one step with the run's own build, the Requests section and the
 request editor; contracts are phase 4, impact, builds and provenance phase
 5, bulk registration phase 6). The finished build specs of the major
