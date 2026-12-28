@@ -1,6 +1,6 @@
 # ADR-0022: A service registry: the systems under test, their interfaces and their coverage
 
-**Status:** Accepted (2026-12-27, on the owner's "start phase 1"). Phase 1 was built the same day and merged as PR #30. Phase 2 (runs and status) was built the same day and merged as PR #32 (57de997); its host click-through and a run against a live stack are owed. **Revised 2026-12-27** on the owner's word that the registry "is like a Postman with collections of methods call" and his choice "calls first": Decisions 24 to 31 make a service a collection of requests, and the remaining phases are reordered (the collection, then contracts as an import into it, then dependencies and builds, then bulk registration). Decisions 1 to 23 and action items 1 to 24 keep their numbers. Phase 3 (the collection) was built the same day and merged on 2026-12-28 as PR #33; its host click-through is owed. Phases 4 to 6 are not built. The owner asked for a decision ("how to manage the services, I am thinking like a registry"); the decisions of table T1 to T7 were taken for him and stay his to overrule, point by point.
+**Status:** Accepted (2026-12-27, on the owner's "start phase 1"). Phase 1 was built the same day and merged as PR #30. Phase 2 (runs and status) was built the same day and merged as PR #32 (57de997); its host click-through and a run against a live stack are owed. **Revised 2026-12-27** on the owner's word that the registry "is like a Postman with collections of methods call" and his choice "calls first": Decisions 24 to 31 make a service a collection of requests, and the remaining phases are reordered (the collection, then contracts as an import into it, then dependencies and builds, then bulk registration). Decisions 1 to 23 and action items 1 to 24 keep their numbers. Phase 3 (the collection) was built the same day and merged on 2026-12-28 as PR #33; its host click-through is owed. Phase 4 (contracts fill the collection) had its details decided on 2026-12-28 (Decisions 32 to 41) and items 19 and 20 were built the same day and merged as PR #34; its host click-through is owed; item 21 (the other contract kinds) is open. Phases 5 and 6 are not built. The owner asked for a decision ("how to manage the services, I am thinking like a registry"); the decisions of table T1 to T7 were taken for him and stay his to overrule, point by point.
 **Date:** 2026-12-27
 **Deciders:** David (platform owner)
 
@@ -341,8 +341,129 @@ sub-scenario) and the page already says "via call".
 hangs on the connection and is still uploaded, never fetched. What it
 produces changes: its operations are offered as requests to add to the
 collection (one click an operation, or all), and operation coverage is "an
-operation with a request or a step". The details are decided when that
-phase starts.
+operation with a request or a step". The details were decided when the
+phase started, on 2026-12-28: Decisions 32 to 41.
+
+### Contracts fill the collection (details of 2026-12-28)
+
+What the code fixes before any choice is made
+(`worker/adapters/http/adapter.py`): an action step on an `http` connection
+is `{action, payload}`. The method and the path come only from the
+connection's own `actions[name]`. `${request.x}` in the path is filled from
+the payload, and the whole payload is the body of a write method. There is
+no slot for a query parameter except a query string written into the path.
+An action name the connection does not hold is sent as `POST base_url/`, or
+as `GET` when the payload is empty.
+
+32. **The connection's `actions` stay the one home of what is sent.** A
+    contract is a reference the connection is compared with. It is never
+    read when a run or Send builds a step: the orchestrator and the worker
+    do not know it exists. Adding an operation to the collection writes the
+    named action the connection lacks and creates the request (Decision
+    36). Deleting a contract therefore breaks no request and no scenario.
+33. **The contract record.** A file-backed store in scenario-service
+    (`contracts.json` beside the other registries, format marker `1`),
+    keyed by connection name, one contract a connection, `http`
+    connections only. It keeps what was read, not the document: `kind`
+    (`openapi`; the record is neutral so the kinds of Decision 19 fit it),
+    `title`, `version`, the `openapi` version string, `sha256` and `size`
+    of the uploaded bytes, `file_name`, `uploaded_at`, `uploaded_by`, the
+    path part of each `servers` URL (never the host), and the operations.
+    An operation is `{id, name, method, path, summary, tag, deprecated,
+    params, body, payload, responses, issue}`: `id` is the method and the
+    path template as written (`GET /orders/{orderId}`), `name` the action
+    name it proposes, `payload` a skeleton to start a request from.
+    Nothing is put on the connection document, so the metadata key lists of
+    invariant 7 do not change.
+34. **Upload.** `PUT /connections/{name}/contract` takes the document as
+    the raw request body, JSON or YAML (`?file_name=` is kept for display).
+    No multipart: the service has no dependency for it. The body is read as
+    a stream and refused with 413 past 2 MiB, whatever `Content-Length`
+    says. YAML is read with the safe loader. Only OpenAPI 3.0 and 3.1 are
+    read; a Swagger 2 document is a 400 that says so. Only local `$ref`
+    (`#/...`) are followed, with a depth bound of 8 and a cycle guard; an
+    external `$ref` is never fetched and leaves an empty value. More than
+    2 000 operations is a 400. Parsing runs off the event loop. A second
+    upload replaces the first and the answer lists the operations added,
+    removed and changed since. `DELETE /connections/{name}/contract`
+    removes it. `GET /contracts` lists every contract. The service's
+    general request limit (`MAX_BODY_BYTES`, 1 MiB) does not apply to this
+    one route: its limit is the contract bound, and the nginx location of
+    the registry allows 3 MiB so the registry's own 413 is the answer a
+    caller reads.
+35. **Naming and mapping.** The action name is the `operationId` when it
+    matches `^[A-Za-z0-9_.-]{1,80}$`, else `<method>_<path words>`; a second
+    use of a name inside one contract gets `_2`. `{orderId}` in the path
+    becomes `${request.orderId}`. An operation whose path parameter name
+    cannot be referenced that way (anything outside `[A-Za-z0-9_-]`) is
+    listed with an `issue` and is not offered. A body of
+    `application/json` is the payload; `application/x-www-form-urlencoded`
+    sets the action's `content_type: form`; any other body kind is listed
+    as an issue and the request is created with the parameters only. A
+    JSON body that is not an object is listed the same way, because a
+    payload is an object. Header and cookie parameters are listed and not
+    sent: headers belong to the connection. The sample payload holds the
+    path parameters, the required query parameters and the body's sample;
+    an optional query parameter is named in the action's `query` and is
+    sent once the tester adds it to the payload.
+    `servers` is not applied: the connection's `base_url` is the home of
+    the address in each environment, and the page shows the contract's
+    server path beside it so a missing `/v1` is seen.
+36. **Adding operations.** `POST /connections/{name}/contract/requests`
+    with `{operations: [id, ...]}` or `{all: true}`, and an optional
+    `project_id`. For each operation it makes sure of two things,
+    independently: the connection holds an action with that method and
+    path (an existing one of any name is reused; else it is added under
+    the proposed name, or under `<name>_2` when that name is taken by a
+    different call), and a request of that action exists on the connection
+    (else a one-step scenario is created through the scenario store's own
+    validation and create). A second call changes nothing. One call
+    creates 200 requests at most and answers how many remain. The answer
+    lists what was added, what existed and what failed. The connection is
+    changed in the store under its lock, on the stored document: no masked
+    read is written back. A created request carries one check when the
+    contract documents a 2xx answer: `status_code eq <the lowest 2xx>`.
+37. **Two keys on an `http` action, opt-in, so a generated request is
+    sent correctly.** `query: [names]`: the payload keys of those names
+    are sent as query parameters when the payload holds them. `body_omit:
+    [names]`: those payload keys stay out of the body of a write method
+    (path and query parameters that the body schema does not also name).
+    An action without the keys is sent exactly as before. A worker from
+    before this change ignores both: it sends no query parameter and
+    leaves the names in the body.
+38. **Operation coverage.** An operation is covered when an action step
+    that reaches the connection (the index's rule: pick, group member or
+    type default) resolves to the operation's method and path template.
+    The step's action is resolved the way the adapter resolves it, by one
+    function both call (`payprobe_common/http_actions.py`). Templates are
+    compared with the parameter names removed, the query string cut and a
+    trailing slash dropped. Three states: `request` (a one-step scenario
+    covers it), `scenario` (only a step of a longer scenario does), `none`.
+    The view also lists the connection's actions that match no operation.
+    An `http` node with a typed URL is still not matched (Decision 18).
+39. **Where it shows.** A service's interface row and the list summary
+    carry the counts (`operations`, `covered`). The Requests section shows,
+    on each `http` connection, the contract line and opens the operations:
+    filter, state per operation, "Add" and "Add all". The request editor's
+    action list (`GET /connections/{name}/actions`) gives a contract
+    operation's summary and sample payload on the connection's own action.
+    The same list is the pick list of item 20: there is one list of what a
+    connection can be asked.
+40. **Lifetime.** A contract outlives its connection. Deleting a
+    connection does not delete its contract, because the assistant's
+    journalled delete is reverted from `before` and a cascade would not
+    come back. A contract whose connection is not registered is marked
+    `orphan` in `GET /contracts` and can be deleted there. A connection
+    registered later under the same name shows it again, with its upload
+    date.
+41. **What a contract may hold.** It is uploaded by an authenticated
+    caller and is test content, like a scenario payload. Example values
+    become the sample payload, except under a secret-named key
+    (`crypto.is_secret_key`), where the sample is empty. Security schemes,
+    server hosts and everything else in the document are not kept. The
+    store holds no secret, so nothing in it is encrypted. Both GET routes
+    are in the masked-read sweep. No tool for models uploads, deletes or
+    adds: the read tools show the counts through `get_service`.
 
 ### Decisions taken for the owner
 
@@ -360,6 +481,10 @@ phase starts.
 | T10 | Send keeps no run record and files nothing on the board (Decision 26) | Every Send is a run in the history |
 | T11 | No "run the requests only" (Decision 27) | A run key, or the page sending the ids |
 | T12 | Send asks no confirmation: the button names the environment | A confirmation on every Send, as Run has |
+| T13 | A contract operation is sent through a named action written on the connection (Decision 32) | The orchestrator merges the contract's operations when it builds a run |
+| T14 | The registry keeps what it read from a contract, not the document (Decision 33) | The uploaded file is stored and served back |
+| T15 | Deleting a connection keeps its contract (Decision 40) | A cascade |
+| T16 | The `http` adapter gains `query` and `body_omit` (Decision 37) | No worker change; optional query parameters cannot be sent and path parameters travel in the body |
 
 ## Options considered
 
@@ -438,6 +563,42 @@ with its own payload. It is a report, not a collection.
 | New key on `POST /runs` | yes | no | no |
 | Size | L+ | L | S |
 
+### Options for contracts (details of 2026-12-28)
+
+The question: where do an operation's method and path live when a request
+made from it is sent.
+
+**Option K: a named action on the connection (chosen).** Adding an
+operation writes `actions[name] = {method, path}` on the connection.
+Pros: the adapter already sends exactly that; no orchestrator change; Send,
+Run, the step editor's pick list and an older orchestrator all work;
+deleting the contract breaks nothing. Cons: the registry writes a
+connection from a contract; a connection editor left open in another tab
+and saved afterwards writes its older `actions` back; an environment
+override that carries its own `actions` replaces the generated ones in that
+environment.
+
+**Option L: the orchestrator merges the contract at build.** The registry
+serves the operations and the run's build adds them to the adapter's
+`actions`. Pros: the connection is not written. Cons: one more read on
+every run build; an orchestrator from before the change sends a
+contract-born request to `POST /`; deleting a contract breaks every request
+made from it.
+
+**Option M: the step carries the method and the path.** The action is
+`GET /orders/{id}` and the adapter learns to read it. Pros: no connection
+write, no contract at run time. Cons: a second way to say what an `http`
+action sends; a typed action where Decision 28 says picked; an older worker
+sends it as a path with the method guessed from the payload.
+
+| | K named action (chosen) | L merged at build | M in the step |
+|---|---|---|---|
+| Run path changes | none | one read a run build | adapter parse |
+| An older orchestrator or worker | works | sends `POST /` | wrong method |
+| Deleting the contract | nothing breaks | requests break | nothing breaks |
+| Writes the connection | yes, adds missing actions | no | no |
+| Homes of "what is sent" | 1 (the connection) | 2 | 2 |
+
 ## Trade-off analysis
 
 | | A tags | B label | C record (chosen) | D stored lists | E project | F endpoints | G external |
@@ -508,8 +669,42 @@ with its own payload. It is a report, not a collection.
 - Revisit: a folder level between the connection and the request, when one
   connection holds more requests than a list shows well.
 
+**Details of 2026-12-28 (contracts)**
+
+- Easier: a service with an API description gets its collection in one
+  upload and one click, and the page says which operations nothing calls.
+- Easier: the scenario editor and the request editor pick an `http` action
+  from the same list, with the contract's summary beside it.
+- Harder: what an `http` action sends is now read by two callers, the
+  adapter and the coverage view. Both call
+  `payprobe_common/http_actions.py`; a change to one rule there holds for
+  both, and a second copy would make coverage lie.
+- Harder: "Add" writes on the connection. A connection editor that was
+  open before the add and is saved after it writes its older `actions`
+  back. A request then names an action the connection does not hold and
+  would be sent to the base URL. The contract panel reports it and
+  repairs it without creating a second request; nothing prevents it.
+  Revisit: let the connection save merge `actions` instead of replacing
+  them, or refuse a save that drops an action a request uses.
+- Harder: an `http` action has two more keys (`query`, `body_omit`). A
+  worker image from before this change ignores them: registry and workers
+  are upgraded together, workers first.
+- Revisit: the view reads the connection's base `actions`. An environment
+  override that carries its own `actions` is not compared.
+- Revisit: steps reached through a `call` sub-scenario are not counted as
+  covering an operation (item 23).
+- Revisit: `contracts.json` is one file, rewritten on every upload and
+  delete, and held in memory. A stored contract of 2 000 operations is
+  about 1 MB. When an installation holds hundreds of large contracts it
+  moves to a row per contract.
+- Revisit: who may upload. Today any authenticated caller, like every
+  other registry write (assessment item 9).
+
 **Out of scope here:**
 
+- Generating a mock or a simulator from a contract, and validating an
+  answer against the contract's response schema.
+- Header, cookie and multipart parts of an operation.
 - Service discovery. PayProbe does not find addresses; the operator
   registers them.
 - Live sync with an external catalog.
@@ -844,11 +1039,146 @@ operations as requests (see the note under Decision 31). Items 19 to 21
 keep their numbers; item 20 becomes "operations offered as requests, and
 operation coverage".
 
-19. [ ] Contract store keyed by connection, OpenAPI 3 upload, the 2 MiB
-    bound, operations parser.
-20. [ ] Operation coverage in the service view; operation pick list in the
-    `http` step editor.
-21. [ ] gRPC, ISO 8583 and Avro kinds (Decision 19).
+Details decided 2026-12-28 (Decisions 32 to 41). Items 19, 20 and 30 to 33
+built the same day on `feat/adr-0022-contracts`, merged as PR #34. Verified on the
+build day: scenario-service 578 passed (532 before), worker 1069 passed and
+12 skipped (1064 before; `test_socket_registry` failed in the full run and
+passes alone most times, the timing flake `main` has), orchestrator with
+report_service 816 (815 before), mcp-server 195 (192 before),
+payprobe-assistant 73, agent-hub 275; `ruff check` clean on the worker
+(`black --check` names `tests/test_mcp_adapter.py` with the local black
+25.1.0, on clean `main` too; the file is not touched); portal production
+build exit 0 with the 11 warnings `main` has, `prettier --check` clean, 59
+specs of the three model files pass, the 4 golden-path e2e tests pass
+against the dev server. A headless click-through against a scratch
+stack (registry and orchestrator from source, a local HTTP server that
+answers with what it received): upload refused (Swagger 2) and accepted,
+Add one, Add the rest, three requests sent for real and read on the server
+(`GET /v1/orders/o-7?expand=lines` with no body, `PUT
+/v1/orders/o-7?dry_run=true` with the body `{"note": ...}`, a form body),
+replace with a newer file, delete, the scenario editor's action list, a
+registry without the fields, 1180 px and the dark theme, no console error.
+A second pass after the review: the base-URL warning, the state "In a
+scenario", a connection saved without its added actions (the red block, a
+request then really sent as `POST /` to the base URL, the repair), and the
+scenario editor with the actions call failing (it falls back to the
+catalog, no error).
+Measured the same day on an Apple M2, Python 3.13.2, in-memory stores,
+in-process client: with 20 contracts of 500 operations and 2 000 requests,
+`GET /services` takes 13.8 ms (median of 15), `GET /services/{name}` 4.9 ms,
+`GET /connections/{name}/contract` 5.1 ms; reading a 1.7 MB JSON document
+of 2 000 operations takes 48 ms and a 0.6 MB YAML one 186 ms. Not measured:
+PostgreSQL as the scenario store. The host click-through is owed.
+
+19. [x] Contract store keyed by connection, OpenAPI 3 upload, the 2 MiB
+    bound, operations parser (`api/contract_store.py`,
+    `api/contract_openapi.py`, `api/contract_routes.py`; 46 tests in
+    `scenario-service/tests/test_contracts.py`).
+    *Found while implementing:*
+    - **Defect found by a mutation check, fixed:** the service refuses
+      every request above `MAX_BODY_BYTES` (1 MiB) by its `Content-Length`,
+      and nginx refuses above its default of 1 MB, so a contract between
+      1 and 2 MiB never reached the route. The upload route now has its
+      own limit in the middleware (`_body_limit`), and the four nginx
+      files (three under `infra/nginx/`, one under `deploy/nginx/`) set
+      `client_max_body_size 3m` on `/api/scenarios/`. Two tests:
+      a 1.4 MiB contract is read while the same bytes on another route are
+      a 413, and a chunked body with no `Content-Length` is stopped by the
+      route at the bound.
+    - The middleware trusts `Content-Length`. A chunked body sent straight
+      to port 8000 is not bounded on the other routes; behind nginx it is.
+      So on `main` before this ADR; not changed here.
+    - The store refuses to load a file with a newer format marker or one
+      it cannot read, and never overwrites it. The registry then does not
+      start and the error names the file, as with `services.json`.
+    - `changes` compares a signature of the action, the parameters, the
+      body kind and the documented answers, so a new description alone is
+      not a change.
+    - A wrong `project_id` is a 404 before anything is written.
+    - A sample is bounded: depth 6 and 300 nodes an operation.
+20. [x] Operation coverage in the service view; operation pick list in the
+    `http` step editor (`api/contract_view.py`, `ServiceCoverage.
+    steps_by_connection`, `InterfaceContract`, `operations` and
+    `operations_covered` on the list summary).
+    *Found while implementing:*
+    - The pick list is `GET /connections/{name}/actions`, the list phase 3
+      built: a connection's own action now carries `operation`, `summary`
+      and `sample` when the contract describes it. The scenario editor
+      reads it for the connection a step picks and shows the connection's
+      actions above the catalog's. A step on the type default (no pick)
+      still sees the catalog only.
+    - An operation is matched to an existing action of any name with the
+      same method and path, so a connection that was written by hand
+      before the upload shows as covered without a rename.
+    - The view lists the connection's actions that match no operation,
+      with the number of steps that use each: after a replace, an
+      operation the newer file dropped shows there.
+    - **Found on review:** a step whose action name the connection does
+      not hold is sent by the adapter to the base URL (`POST /` or
+      `GET /`). "Add" makes that state reachable: a connection saved from
+      an editor opened before the add loses the actions. The view reports
+      such names as `lost_actions` with what would be sent, the requests
+      and the operation that writes the action again; the panel shows them
+      in a red block with "Write the actions again". Two tests.
+30. [x] The two keys of an `http` action (Decision 37):
+    `payprobe_common/http_actions.py` (`resolve_action`, `template_key`,
+    `query_and_body`), called by `worker/adapters/http/adapter.py` and by
+    the coverage view. Five tests in `worker/tests/test_http_adapter.py`,
+    one of them a real exchange on a loopback socket.
+    *Found while implementing:*
+    - A write whose `body_omit` leaves nothing is sent with no body.
+    - **Defect found on review, fixed:** a value sent as a query parameter
+      travels in the URL, and the HTTP client logs every request line with
+      the whole URL at INFO. The log filter masked only card numbers that
+      pass the Luhn check, so `cvv=` or `api_key=` in a query was printed
+      in clear by a load worker or a flow host (they log at INFO). So on
+      `main` for an `http` node's `queryParameters`; `query` makes it
+      routine. The filter now redacts the query of every URL in a line by
+      parameter name (`redact.redact_log_text`, in the one redactor).
+      Pinned by `test_the_log_filter_redacts_the_query_of_a_url_by_parameter_name`
+      and by a Send against a loopback server
+      (`test_a_value_sent_as_a_query_parameter_is_kept_nowhere_in_clear`).
+    - The echoed request of an `http` step now carries `query`, the
+      parameters that were sent, so a Send shows them. It passes the one
+      redactor by parameter name. A parameter that an `authentication` of
+      the query kind adds is not echoed.
+    - Not covered: a secret written into the path itself
+      (`/tokens/${request.token}`) is in the logged URL in clear, as before.
+      Only card numbers are masked in a path.
+31. [x] Portal: the contract panel of a connection
+    (`services/service-contract.component.ts`, `contract.models.ts`,
+    `contracts.service.ts`) at `/services/<name>?contract=<connection>`:
+    upload, replace, delete, the coverage meter, the server-path note,
+    filter and state, operations grouped by tag, Add, Add all, the
+    actions outside the contract. The contract chip on the Requests
+    section, the contract line on the interface row, the counts on the
+    list. The request editor inserts the contract's sample.
+    *Found while implementing:*
+    - A refused file stays on the page with the reason until the next
+      file; a toast alone was gone before it was read.
+    - "Add all" sends calls of 200 and shows the progress.
+    - A registry from before this phase sends no `contract` field: the
+      page then shows no contract control.
+    - Not on the page: an orphan contract (Decision 40) is listed and
+      deleted through the API only. A connection that belongs to no
+      service has no contract control, because the panel lives on the
+      Services page.
+32. [x] The masked-read sweep uploads a contract with a canary in a server
+    URL, in a secret-named example and in a security scheme, and reads
+    both GET routes; `mcp-server/tests/test_no_contract_tool.py` holds
+    that no tool in either registry uploads, deletes or adds (Decision
+    41). The descriptions of `list_services` and `get_service` name the
+    counts; the generated MCP catalog did not change.
+33. [x] Docs: `docs/services.md`, ATLAS, `CLAUDE.md`, the skills, the
+    scenario-service README, the page guide and the Docs card.
+21. [ ] gRPC, ISO 8583 and Avro kinds (Decision 19). Not started. The
+    record, the store and the view are neutral (`kind`), and the page
+    shows a contract control on `http` connections only. What each kind
+    needs: an operations reader (gRPC: the methods of the descriptors the
+    adapter loads; ISO 8583: the message types of the bound format; Avro:
+    the subjects of the connection's topics) and a rule that maps a step
+    to an operation the way `template_key` does for `http`. None of the
+    three needs an upload: the source is already registered.
 
 ### Phase 5 (was phase 3): dependencies and builds (M)
 

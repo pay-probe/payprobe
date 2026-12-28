@@ -20,7 +20,9 @@ import { CardComponent } from "../shared/ui/card.component";
 import { IconComponent } from "../shared/ui/icon.component";
 import { PageHeaderComponent } from "../shared/ui/page-header.component";
 import { RequestEditorComponent } from "./request-editor.component";
+import { contractName, coverageText } from "./contract.models";
 import { ServiceAssignComponent } from "./service-assign.component";
+import { ServiceContractComponent } from "./service-contract.component";
 import { ServiceFormComponent, describeError } from "./service-form.component";
 import { ServiceGuideComponent } from "./service-guide.component";
 import { ServiceRequestsComponent } from "./service-requests.component";
@@ -29,6 +31,7 @@ import { ServiceStatusComponent } from "./service-status.component";
 import {
   LIFECYCLES,
   ServiceDetail,
+  ServiceInterface,
   ServiceScenario,
   ServiceStatusRow,
   TIERS,
@@ -48,14 +51,22 @@ import { SERVICES_STYLES } from "./services.styles";
 const NO_STATUS: ServiceStatusRow[] = [];
 
 /** What the right pane shows. */
-type Pane = "none" | "view" | "edit" | "new" | "assign" | "request";
+type Pane =
+  | "none"
+  | "view"
+  | "edit"
+  | "new"
+  | "assign"
+  | "request"
+  | "contract";
 
 /**
  * Services (ADR-0022): the systems under test. The list answers "what
  * exists, who owns it, what is not covered"; the detail answers "how do I
  * reach it in each environment, which requests can I send it and which
  * scenarios cover it". A request opens in the editor beside its collection
- * (`?request=<scenario id>`, or `?request=new&connection=<name>`).
+ * (`?request=<scenario id>`, or `?request=new&connection=<name>`); the
+ * contract of a connection opens the same way (`?contract=<connection>`).
  */
 @Component({
   selector: "app-services",
@@ -70,6 +81,7 @@ type Pane = "none" | "view" | "edit" | "new" | "assign" | "request";
     CardComponent,
     ServiceFormComponent,
     ServiceAssignComponent,
+    ServiceContractComponent,
     ServiceGuideComponent,
     ServiceRequestsComponent,
     ServiceRunComponent,
@@ -265,6 +277,15 @@ type Pane = "none" | "view" | "edit" | "new" | "assign" | "request";
                       >· {{ s.requests }} request(s)</span
                     >
                   }
+                  @if (s.operations) {
+                    <span
+                      title="Operations of its contracts that a request or a step calls"
+                      >· {{ s.operations_covered ?? 0 }}/{{
+                        s.operations
+                      }}
+                      operations</span
+                    >
+                  }
                   <span
                     title="Scenarios of several steps that cover the service"
                     >· {{ s.scenarios - (s.requests ?? 0) }} scenario(s)</span
@@ -352,6 +373,56 @@ type Pane = "none" | "view" | "edit" | "new" | "assign" | "request";
                 />
               </pp-card>
             }
+            @case ("contract") {
+              @if (detail(); as d) {
+                <pp-card
+                  [heading]="'Contract of ' + contractConnection()"
+                  subheading="What this API says it offers, and which of it a request or a scenario already calls."
+                >
+                  <div card-actions>
+                    <button
+                      class="iconbtn"
+                      title="Close"
+                      (click)="closeContract()"
+                    >
+                      <pp-icon name="x" [size]="16" />
+                    </button>
+                  </div>
+                  <div class="rqpane">
+                    <aside class="rqpane__coll">
+                      <app-service-requests
+                        [scenarios]="d.scenarios"
+                        [interfaces]="d.interfaces"
+                        [contractOpen]="contractConnection()"
+                        [contracts]="contractsKnown(d)"
+                        (open)="openRequest($event)"
+                        (create)="newRequest($event)"
+                        (contract)="openContract($event)"
+                      />
+                    </aside>
+                    @if (contractInterface(d); as i) {
+                      <app-service-contract
+                        [connection]="i.connection"
+                        [address]="i.address"
+                        [present]="!!i.contract"
+                        (changed)="afterContractChange()"
+                        (openRequest)="openRequest($event)"
+                      />
+                    } @else {
+                      <p class="empty">
+                        No connection named
+                        <code>{{ contractConnection() }}</code> belongs to this
+                        service.
+                      </p>
+                    }
+                  </div>
+                </pp-card>
+              } @else if (detailError()) {
+                <p class="empty">{{ detailError() }}</p>
+              } @else {
+                <p class="muted pad">Loading…</p>
+              }
+            }
             @case ("request") {
               @if (detail(); as d) {
                 <pp-card
@@ -377,8 +448,10 @@ type Pane = "none" | "view" | "edit" | "new" | "assign" | "request";
                         [scenarios]="d.scenarios"
                         [interfaces]="d.interfaces"
                         [selected]="requestId()"
+                        [contracts]="contractsKnown(d)"
                         (open)="openRequest($event)"
                         (create)="newRequest($event)"
+                        (contract)="openContract($event)"
                       />
                     </aside>
                     <app-request-editor
@@ -536,8 +609,10 @@ type Pane = "none" | "view" | "edit" | "new" | "assign" | "request";
                   <app-service-requests
                     [scenarios]="d.scenarios"
                     [interfaces]="d.interfaces"
+                    [contracts]="contractsKnown(d)"
                     (open)="openRequest($event)"
                     (create)="newRequest($event)"
+                    (contract)="openContract($event)"
                   />
 
                   <!-- interfaces -->
@@ -607,6 +682,32 @@ type Pane = "none" | "view" | "edit" | "new" | "assign" | "request";
                                   }}</span
                                 >
                               }
+                            </span>
+                          }
+                          @if (i.contract; as c) {
+                            <span class="irow__addr">
+                              <button
+                                class="chip"
+                                [class.chip--warn]="c.covered < c.operations"
+                                title="Open the contract: its operations and which of them are called"
+                                (click)="openContract(i.connection)"
+                              >
+                                <pp-icon name="book" [size]="12" />
+                                {{ contractName(c) }}
+                              </button>
+                              <span class="muted">{{
+                                coverageText(c.covered, c.operations)
+                              }}</span>
+                            </span>
+                          } @else if (i.type === "http" && contractsKnown(d)) {
+                            <span class="irow__addr">
+                              <button
+                                class="linkbtn"
+                                title="Upload the OpenAPI file of this API and add its operations as requests"
+                                (click)="openContract(i.connection)"
+                              >
+                                Add a contract
+                              </button>
                             </span>
                           }
                           @if (i.description) {
@@ -1098,6 +1199,10 @@ export class ServicesComponent implements OnInit {
   readonly requestId = signal<string | null>(null);
   /** For a new request: the connection it starts on. */
   readonly requestConnection = signal("");
+  /** The connection whose contract is open (`?contract=`). */
+  readonly contractConnection = signal("");
+  readonly contractName = contractName;
+  readonly coverageText = coverageText;
   readonly scenarioQuery = signal("");
   readonly classFilter = signal("");
 
@@ -1115,11 +1220,23 @@ export class ServicesComponent implements OnInit {
         // the same service with another `?request=` keeps its detail
         if (!name || name !== this.selected()) this.show(name);
         this.showRequest(name ? q.get("request") : null, q.get("connection"));
+        this.showContract(name ? q.get("contract") : null);
       });
   }
 
   /** React to `?request=`: open the editor on a stored request or on a new
    *  one, or go back to the detail. */
+  /** React to `?contract=`: open the contract of a connection beside the
+   *  collection, or go back to the detail. A request in the URL wins. */
+  private showContract(connection: string | null): void {
+    if (!connection || this.pane() === "request") {
+      if (this.pane() === "contract") this.pane.set("view");
+      return;
+    }
+    this.contractConnection.set(connection);
+    this.pane.set("contract");
+  }
+
   private showRequest(request: string | null, connection: string | null): void {
     if (!request) {
       if (this.pane() === "request") this.pane.set("view");
@@ -1227,6 +1344,32 @@ export class ServicesComponent implements OnInit {
     this.svc.reload();
     this.toRequest({});
   }
+  // ---- the contract of a connection --------------------------------------------
+  async openContract(connection: string): Promise<void> {
+    if (this.pane() === "contract" && this.contractConnection() === connection)
+      return;
+    if (!(await this.confirmDiscard())) return;
+    this.toRequest({ contract: connection });
+  }
+  closeContract(): void {
+    this.toRequest({});
+  }
+  /** A contract was uploaded or deleted, or requests were added from it:
+   *  read the collection and the counts again. */
+  afterContractChange(): void {
+    this.refreshDetail();
+    this.svc.reload();
+  }
+  contractInterface(d: ServiceDetail): ServiceInterface | null {
+    const name = this.contractConnection();
+    return d.interfaces.find((i) => i.connection === name) ?? null;
+  }
+  /** False for a registry older than contracts (ADR-0022 phase 4): it does
+   *  not send the field, and the page then shows no contract control. */
+  contractsKnown(d: ServiceDetail): boolean {
+    return d.interfaces.some((i) => i.contract !== undefined);
+  }
+
   requestTotal(d: ServiceDetail): number {
     return d.scenarios.filter((s) => s.request).length;
   }
@@ -1238,7 +1381,8 @@ export class ServicesComponent implements OnInit {
   async select(name: string): Promise<void> {
     if (!(await this.confirmDiscard())) return;
     if (this.selected() === name) {
-      if (this.pane() === "request") this.toRequest({});
+      if (this.pane() === "request" || this.pane() === "contract")
+        this.toRequest({});
       this.pane.set("view");
       this.refreshDetail();
       return;

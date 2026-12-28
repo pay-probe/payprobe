@@ -641,7 +641,7 @@ and need the same auth as the other `/formats` calls.
   an inline `mac.key` in clear text. Only the export file drops it. Use a
   `${key.NAME}` reference.
 
-## Service registry (ADR-0022, phases 1 to 3, 2026-12-27)
+## Service registry (ADR-0022, phases 1 to 4, 2026-12-28)
 
 - What it is: who each system under test is (owner, tier, lifecycle, what it
   depends on). Portal: **Services**, top level, `/services` and
@@ -738,6 +738,51 @@ and need the same auth as the other `/formats` calls.
   nothing. **Run all** on the service runs requests and scenarios together
   and files the row.
 - No tool sends a request (`mcp-server/tests/test_no_send_step_tool.py`).
+- **Contracts (phase 4, OpenAPI only).** A contract is the OpenAPI 3 file of
+  an `http` connection: `PUT /connections/{name}/contract` (the body is the
+  file, JSON or YAML, `?file_name=`), `GET` and `DELETE` on the same path,
+  `GET /contracts` for all. Store: `contracts.json` beside `services.json`
+  (`CONTRACTS` overrides the path), `"format": 1`, same start rules. Portal:
+  the Contract control on an `http` connection of a service,
+  `/services/<name>?contract=<connection>`.
+- A contract is a reference only. A run and Send read the connection's
+  `actions`, never the contract. Deleting or replacing it breaks no request.
+- Add operations to the collection:
+  `POST /connections/{name}/contract/requests` with `{"operations": [ids]}`
+  or `{"all": true}` (optional `project_id`). An id is the method and the
+  path as written, `GET /orders/{orderId}`. It writes the missing named
+  action on the connection and saves a one-step scenario; a second call
+  changes nothing; 200 requests a call, `remaining` says what is left.
+- "Upload answers 400": Swagger 2 (convert it), no `openapi` or `paths`,
+  invalid JSON or YAML, more than 2,000 operations, or the connection is
+  not `http`. "413": above 2 MiB. A 413 with an HTML body at about 1 MB is
+  nginx from before the update: its file needs `client_max_body_size 3m`
+  on `/api/scenarios/` and a reload.
+- "An operation shows Not called though a step calls it": the step must
+  reach this connection (pick, group or type default) and its action must
+  resolve to the operation's method and path. An `http` node with a typed
+  URL, a step inside a `call` sub-scenario and an action that only an
+  environment override defines are not counted.
+- "N steps name an action this connection does not hold" (red block on the
+  contract panel, `lost_actions` in the contract view): the connection was
+  saved from an editor opened before the Add and its older `actions` came
+  back. Until repaired, a run or Send sends those requests to the base URL
+  (`POST /` with the payload, `GET /` without). Press **Write the actions
+  again**, or `POST .../contract/requests` with the operations; no second
+  request is created.
+- "The query parameter is not sent" or "the path parameter is in the body":
+  the worker is older than phase 4 and ignores the action keys `query` and
+  `body_omit`. Update the workers and the orchestrator first.
+- A deleted connection leaves its contract: `GET /contracts` shows
+  `"orphan": true`; `DELETE /connections/{name}/contract` removes it.
+- The echoed request of an `http` step carries `query`, the query
+  parameters sent, redacted by parameter name. The HTTP client's log line
+  has the query of its URL redacted the same way
+  (`redact.redact_log_text`); a secret written into the path itself is
+  not masked there, only card numbers are.
+- No tool uploads or deletes a contract or adds its operations
+  (`mcp-server/tests/test_no_contract_tool.py`). `get_service` shows the
+  counts per interface.
 
 ## Provenance and maintenance
 

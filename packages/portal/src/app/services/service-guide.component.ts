@@ -105,6 +105,62 @@ import { SERVICES_STYLES } from "./services.styles";
           </ul>
         </div>
         <div>
+          <h4>Contracts: fill the collection from an API description</h4>
+          <ul>
+            <li>
+              A <strong>contract</strong> is the OpenAPI 3 file of a REST
+              connection (JSON or YAML, 2 MB at most). Upload it from the
+              <em>Contract</em> control on the connection. Nothing is fetched
+              from a URL, and only the operations are kept: no server host, no
+              security scheme, no example under a secret-named field.
+            </li>
+            <li>
+              Each <strong>operation</strong> shows its state:
+              <span class="chip">Request</span> a request calls it,
+              <span class="chip">In a scenario</span> only a step of a longer
+              scenario does, <span class="chip">Not called</span> nothing does.
+              The chip on the connection counts called operations of all.
+            </li>
+            <li>
+              <strong>Add</strong> makes a request for one operation, and
+              <strong>Add all</strong> for every one shown that has none. It
+              writes the <strong>named action</strong> the connection lacks
+              (method and path) and saves a request with a sample payload and a
+              check on the documented success status. Adding twice changes
+              nothing.
+            </li>
+            <li>
+              A request made from a contract is an ordinary request. Deleting or
+              replacing the contract leaves it, and its action, as they are.
+            </li>
+            <li>
+              The connection's <strong>base URL</strong> stays the address. If
+              the contract's paths start under <code>/v1</code> and the base URL
+              does not end with it, the page says so.
+            </li>
+            <li>
+              Not generated: header and cookie parameters, and a body that is
+              not JSON or a form. Such an operation says so in its row.
+            </li>
+            <li>
+              The sample payload holds the path parameters, the required query
+              parameters and the body. An
+              <strong>optional query parameter</strong> is not in it: add its
+              key to the payload and it is sent in the URL.
+            </li>
+            <li>
+              Adding writes on the connection. If the connection editor was open
+              before and you save it afterwards, its older actions come back. A
+              request then names an action the connection does not hold and
+              would be sent to the base URL. The panel shows a red block with
+              those requests: press
+              <strong>Write the actions again</strong>. No second request is
+              made.
+            </li>
+            <li>Every signed-in user can upload a contract and add from it.</li>
+          </ul>
+        </div>
+        <div>
           <h4>How "covers" is worked out</h4>
           <ul>
             <li>

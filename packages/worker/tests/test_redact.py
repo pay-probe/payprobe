@@ -492,3 +492,26 @@ def test_the_log_filter_masks_a_card_number_and_is_installed_once():
     finally:
         logger.removeHandler(handler)
     assert seen == ["HTTP Request: GET http://host/cards/400000******7899?x=1", "no card here: 42"]
+
+
+def test_the_log_filter_redacts_the_query_of_a_url_by_parameter_name():
+    """An ``http`` action may send payload keys as query parameters (ADR-0022
+    Decision 37). The HTTP client prints the whole URL: a value is redacted
+    there by the name of its parameter, as it is in a stored payload."""
+    from payprobe_common.redact import redact_log_text
+
+    line = (
+        "HTTP Request: GET http://host:8080/v1/cards/c-9?pan=4000001234567890&cvv=837"
+        '&api_key=sk-canary-51f0a2&expand=limits "HTTP/1.1 200 OK"'
+    )
+    out = redact_log_text(line)
+    for clear in ("4000001234567890", "cvv=837", "sk-canary-51f0a2"):
+        assert clear not in out, out
+    assert "pan=400000******7890" in out and "cvv=[removed:cvv]" in out
+    assert out.startswith("HTTP Request: GET http://host:8080/v1/cards/c-9?")
+    assert out.endswith('&expand=limits "HTTP/1.1 200 OK"')
+    # nothing to redact: the line is not touched
+    plain = 'HTTP Request: GET http://host/orders?status=open&limit=5 "HTTP/1.1 200 OK"'
+    assert redact_log_text(plain) == plain
+    assert redact_log_text("a = b ? c : d") == "a = b ? c : d"
+    assert redact_log_text("why? because x=1") == "why? because x=1"

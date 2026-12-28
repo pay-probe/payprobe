@@ -5,8 +5,10 @@ host, a fraud API, an HSM farm. The registry answers three questions: what
 exists and who owns it, how PayProbe reaches it in each environment, and which
 scenarios cover it. A fourth follows from them: what the last run said about
 it in each environment. A service is also a **collection**: the requests you
-can send it, each one call with its checks. Decision record: ADR-0022. This
-page describes phases 1 to 3 (built 2026-12-27).
+can send it, each one call with its checks. An OpenAPI file fills that
+collection and shows which operations nothing calls. Decision record:
+ADR-0022. This page describes phases 1 to 3 (built 2026-12-27) and the
+OpenAPI part of phase 4 (built 2026-12-28).
 
 ## The model in four lines
 
@@ -17,6 +19,7 @@ page describes phases 1 to 3 (built 2026-12-27).
 | Interfaces of a service | The connections that name it, with their address per environment | Derived on every read |
 | Scenarios that cover a service | The scenarios with a step that uses one of those connections | Derived, cached in the process |
 | Requests of a service | The covering scenarios with exactly one step, an action step | Derived: a mark on the row above. No record of its own |
+| Contract of a connection | What an uploaded OpenAPI 3 file says the API offers: its operations. A reference to compare with, never what is sent | `contracts.json` in scenario-service, keyed by connection name |
 | Services a run reached | `services` on the run: `{service: {scenario_ids, build, source}}` | The run record in the orchestrator (`runs.services`) |
 | Last result of a service | One row per service and environment | `service_status` in the run database |
 
@@ -146,6 +149,10 @@ curl -X POST http://localhost:8100/playground/send-step \
 - A real send that reached a registered connection or group is added to the
   caller's Playground history, by the connection's name. A mock answer is
   not.
+- For an `http` step the echoed request carries `query`, the query
+  parameters that were sent, redacted by parameter name like every other
+  field. A parameter added by an `authentication` of the query kind is not
+  echoed.
 - Cost: one dial to the step's target and one exchange. Timeouts are the
   connection's.
 
@@ -157,6 +164,98 @@ curl -X POST http://localhost:8100/playground/send-step \
 | a step that is not an action, or has no target or action | 400 |
 | a `${...}` that only a run can know, such as an earlier step's response | 400 naming the field path and each reference, never the text around it. Nothing is sent |
 | an attack option (ADR-0021) | 400, as on every ordinary entry point |
+
+## Contracts: fill the collection from an API description
+
+A **contract** is the OpenAPI 3 file of an `http` connection. PayProbe reads
+its operations, offers each one as a request and shows which of them a
+request or a scenario step already calls.
+
+1. Open the service. On an `http` connection press **Contract** (Requests
+   section) or **Add a contract** (Connections section).
+2. **Upload a contract**: a `.json`, `.yaml` or `.yml` file, 2 MiB at most.
+   The file is read from your disk. Nothing is fetched from a URL.
+3. The panel lists the operations by tag. Each has a state:
+
+   | State | Meaning |
+   |---|---|
+   | Request | A request (a one-step scenario) on this connection calls it. The chip opens it |
+   | In a scenario | Only a step of a longer scenario calls it |
+   | Not called | Nothing calls it |
+   | Not offered | No request can be made from it; the line says why |
+
+4. **Add** on a row, or **Add all N**, creates the requests. With a filter
+   set the button adds the operations shown.
+5. Open a request, pick an environment and **Send**.
+
+What **Add** does, for each operation, and nothing else:
+
+- It makes sure the connection holds a named action with that method and
+  path. An action you wrote by hand with the same method and path is used as
+  it is, whatever its name. Otherwise the action is written on the
+  connection under the operation's name.
+- It makes sure a request of that action exists. Otherwise it saves a
+  `component` scenario of one step with the sample payload and one check,
+  `status_code eq <the lowest 2xx the contract documents>`.
+- A second Add changes nothing. One call creates 200 requests at most; the
+  page sends the rest in further calls.
+
+**The connection stays the home of what is sent.** A run and Send read the
+connection's `actions`, never the contract. Deleting or replacing a contract
+breaks no request and no scenario; only the list of operations and the
+counts change.
+
+How an operation becomes an action:
+
+| In the contract | On the connection |
+|---|---|
+| `operationId` matching `^[A-Za-z0-9_.-]{1,80}$` | The action's name. Otherwise `<method>_<path words>`, and `_2` for a second use |
+| `/orders/{orderId}` | `path: /orders/${request.orderId}`. The value comes from the payload |
+| query parameters | `query: [names]`. A payload key of that name is sent as a query parameter when the payload holds it |
+| a path or query parameter the body does not also name | `body_omit: [names]`: kept out of the body of a write |
+| `application/json` body, an object | The payload |
+| `application/x-www-form-urlencoded` body | `content_type: form` |
+| any other body, or a JSON body that is not an object | Listed with the reason. The request is created with the parameters only |
+| header and cookie parameters | Listed, not sent. Headers belong to the connection |
+| a path parameter named outside `[A-Za-z0-9_-]` | Not offered |
+| `servers` | Not applied. The connection's `base_url` is the address. The panel shows the contract's server path (`/v1`) beside it and warns when the base URL does not end with it |
+
+The sample payload holds the path parameters, the required query parameters
+and the body's sample, from `example`, `default`, `const` and `enum` where
+the contract gives them. An optional query parameter is not in the sample:
+add its key to the payload and it is sent. A value under a secret-named key
+(`password`, `client_secret`, `api_key` and the like) is left empty.
+
+```bash
+# upload (the body is the file itself, JSON or YAML)
+curl -X PUT 'http://localhost:8000/connections/orders_api/contract?file_name=orders.yaml' \
+  --data-binary @orders.yaml
+# add two operations, or every offered one with {"all": true}
+curl -X POST http://localhost:8000/connections/orders_api/contract/requests \
+  -H 'content-type: application/json' \
+  -d '{"operations": ["GET /orders/{orderId}", "POST /orders"]}'
+```
+
+What is read and what is refused:
+
+| Document | Answer |
+|---|---|
+| OpenAPI 3.0 or 3.1, JSON or YAML | 200 with the contract, its operations and `changes` against the upload it replaced |
+| Swagger 2, or no `openapi` field | 400 that says so. Convert it first |
+| larger than 2 MiB | 413. The bound is counted while the body is read |
+| more than 2,000 operations | 400 |
+| not valid JSON or YAML, or no `paths` | 400 with the reason |
+| a `$ref` to another file or a URL | Read as an empty value. Nothing is fetched. Local `#/...` references are followed, 8 levels deep at most |
+| a connection that is not `http` | 400 naming its type |
+
+Where the counts show: `x/y operations` on a service row of the list, a
+contract line on the interface, a chip on the connection in the Requests
+section. A service whose contract has operations nothing calls gets the
+gap chip "N operations not called".
+
+In the scenario editor, the **Action** list of a step that picks an `http`
+connection shows that connection's own actions first, with the contract's
+summary under the list.
 
 ## What a run reached: the stamp
 
@@ -268,8 +367,16 @@ show, without chips, with the reason and a "Try again".
 | `GET /connections?service=<name>` | The connections of one service; `none` gives the ones with no service |
 | `PUT /connections/{name}` with `service` | 400 when the name is not registered, 422 when it is not a valid name |
 | `GET /connections/{name}/usage` | `{connection, scenarios, total}`: the scenarios with a step that reaches the connection. Each is `{id, name, how}`; `how` lists `pick`, `group`, `default`. 404 when unknown |
+| `GET /connections/{name}/actions` | `{connection, type, mode, service, actions}`: what a request on this connection can pick. Each action is `{target, name, label, source, group, payload_hint, params, response_fields}`; `source` is `connection` for the connection's own named actions and queries, `catalog` for the step catalog. An own action that the contract describes also carries `operation`, `summary` and `sample`. Names and shapes only, no configuration value. An empty list for a type with no catalog target. 404 when unknown |
+| `PUT /connections/{name}/contract` | The body is the OpenAPI 3 document, JSON or YAML; `?file_name=` is kept for display. 200 with the contract view plus `changes` (`added`, `removed`, `changed`, 100 ids each at most, and the whole counts). 404, 400, 413 as in the table above |
+| `GET /connections/{name}/contract` | `{connection, kind, title, version, openapi, file_name, sha256, size, uploaded_at, uploaded_by, server_paths, operation_count, covered, with_request, operations, unmatched_actions}`. An operation is `{id, name, method, path, summary, tag, deprecated, params, body, payload, responses, issue, offered, state, action, requests, scenarios}`; `state` is `request`, `scenario` or `none`. `lost_actions` lists the action names that steps use and the connection does not hold: `{name, sends, steps, requests, operation}`. 404 when the connection has no contract |
+| `DELETE /connections/{name}/contract` | 204. Requests and actions stay. 404 when there is none |
+| `POST /connections/{name}/contract/requests` | Body `{operations: [ids]}` (200 at most) or `{all: true}`, optional `project_id`. 200 with `{actions_added, requests_created, existing, skipped, failed, remaining}`. 404 for an unknown connection, contract or project; nothing is written then |
+| `GET /contracts` | `{contracts}`: every contract without its operations, with the counts. `orphan` is `true` when no connection of that name is registered |
 
-| `GET /connections/{name}/actions` | `{connection, type, mode, service, actions}`: what a request on this connection can pick. Each action is `{target, name, label, source, group, payload_hint, params, response_fields}`; `source` is `connection` for the connection's own named actions and queries, `catalog` for the step catalog. Names and shapes only, no configuration value. An empty list for a type with no catalog target. 404 when unknown |
+`GET /services` adds `operations` and `operations_covered` to each service,
+and an interface in `GET /services/{name}` carries `contract`
+(`{title, version, operations, covered, with_request}`) or `null`.
 
 On the orchestrator (port 8100): `POST /runs` with `service`,
 `GET /services/status`, `services` in `GET /runs/{id}` and
@@ -285,7 +392,9 @@ On the orchestrator (port 8100): `POST /runs` with `service`,
 
 Both service tools are read tools. No tool creates, changes or deletes a
 service. A workflow starts a run by service only through a `run` node.
-`get_service` shows which covering scenarios are requests. No tool sends a
+`get_service` shows which covering scenarios are requests, and the contract
+counts of each interface. No tool uploads or deletes a contract or adds its
+operations (`mcp-server/tests/test_no_contract_tool.py`). No tool sends a
 request: `mcp-server/tests/test_no_send_step_tool.py` holds that for the
 assistant, the agents and MCP. A model that may write scenarios can save a
 one-step scenario through the journalled scenario tool, and it is then a
@@ -349,6 +458,38 @@ document as before. An orchestrator from before phase 3 answers 404 on
 points to Run. A scenario-service from before phase 3 answers 404 on
 `GET /connections/{name}/actions`; the editor then lets you type the action.
 
+Phase 4 adds the file `contracts.json` beside `services.json`
+(`/data/contracts.json` in the compose files; the setting `CONTRACTS`
+overrides the path). It starts with `"format": 1` and follows the rules of
+`services.json`: a newer format or invalid JSON stops the start, and the
+file is never overwritten. Nothing is added to the connection record. With
+a PostgreSQL `DATABASE_URL` and no `CONTRACTS` path the contracts are in
+memory and lost on restart; the actions and the requests made from them
+stay. Every compose file gives a file path by default.
+
+- **Update the workers and the orchestrator before the registry and the
+  portal.** A request added from a contract uses the action keys `query`
+  and `body_omit`. A worker from before phase 4 ignores both: it sends no
+  query parameter and leaves the path and query names in the body. Requests
+  with neither a query parameter nor a path parameter on a write are sent
+  the same by both.
+- A downgrade of the registry keeps working: the older version ignores
+  `contracts.json`, and the actions and requests already added stay, being
+  ordinary connection and scenario data.
+- The four nginx files (`infra/nginx/nginx.conf`, `nginx.dev.conf`,
+  `nginx.minimal.conf` and `deploy/nginx/nginx.conf`) set
+  `client_max_body_size 3m` on `/api/scenarios/`, so a contract of up to
+  2 MiB passes and the registry gives the 413 itself.
+  **Reload nginx after the update**, or an upload above 1 MB answers 413
+  from nginx. The registry's own request limit, `MAX_BODY_BYTES` (1 MiB),
+  still holds for every other route.
+- A registry from before phase 4 sends no `contract` field. The page then
+  shows no contract control.
+- A contract outlives its connection. Deleting a connection keeps its
+  contract; `GET /contracts` marks it `orphan` and
+  `DELETE /connections/{name}/contract` removes it. A connection registered
+  again under the same name shows it again.
+
 ## Cost
 
 The coverage index is built on the first read after a scenario, a connection
@@ -371,6 +512,18 @@ the run build for one scenario (the registry reads of the environment, the
 connections and the variables). It is a person's click, not a load path. Not
 measured.
 
+The contract counts are computed on each read of the list and the detail,
+from the stored operations and the steps the index already holds. Measured
+2026-12-28 on an Apple M2, Python 3.13.2, in-memory stores, in-process
+client, with 20 contracts of 500 operations each and 2,000 requests:
+`GET /services` 13.8 ms (median of 15 reads), `GET /services/{name}` 4.9 ms,
+`GET /connections/{name}/contract` 5.1 ms, `GET /contracts` 13.7 ms. Reading
+an upload runs off the event loop: 48 ms for a 1.7 MB JSON document of 2,000
+operations, 186 ms for a 0.6 MB YAML one. Adding 100 requests took 24 ms.
+`contracts.json` is rewritten whole on every upload and delete; a stored
+contract of 2,000 operations is about 1 MB. Not measured: PostgreSQL as the
+scenario store.
+
 ## Limits of this version
 
 - **A run does not wire the steps of a `call` sub-scenario.** A step inside
@@ -389,8 +542,37 @@ measured.
   or renamed environment stays; nothing removes it.
 - A run with an inline environment, a run on the default environment, a load
   run and a security run file no result.
-- No build under test, no impact view, no contracts. Contracts are phase 4,
-  impact and builds phase 5.
+- No build under test and no impact view: phase 5.
+- **A contract is an OpenAPI 3 file on an `http` connection.** gRPC,
+  ISO 8583 and Avro contracts are not built (ADR-0022 item 21).
+- A contract is not a validator. An answer is not checked against the
+  contract's response schema; the generated request checks the status code
+  only. No mock or simulator is generated from a contract.
+- Header and cookie parameters, multipart bodies and JSON bodies that are
+  not an object are listed and not generated.
+- Coverage of an operation reads the connection's base `actions`. An
+  environment override that carries its own `actions` is not compared. A
+  step inside a `call` sub-scenario and an `http` node with a typed URL are
+  not counted.
+- **A connection editor that was open before an Add and is saved after it
+  writes its older `actions` back.** A request then names an action the
+  connection does not hold, and the `http` adapter sends such a step to the
+  base URL: `POST /` with the payload, `GET /` without one. That is a wrong
+  call to a real system. The contract panel shows it in a red block ("N
+  steps name an action this connection does not hold") with the requests
+  and **Write the actions again**; `lost_actions` in
+  `GET /connections/{name}/contract` carries the same. The repair writes
+  the actions and creates no second request. Without a contract nothing
+  warns.
+- The contract panel is on the Services page, so a connection that belongs
+  to no service has no contract control. An orphan contract is listed and
+  deleted through the API only.
+- In the scenario editor a step that picks no connection (the type default)
+  sees the catalog's actions only.
+- Every signed-in user can upload, replace and delete a contract. A contract
+  is test content: do not upload a file with real credentials in its
+  examples. Values under secret-named keys are dropped; other example
+  values are kept and shown.
 - **A request sends one step.** A reference to an earlier step's answer
   cannot be sent alone: Send answers 400 and names it. Chain the calls in a
   scenario.

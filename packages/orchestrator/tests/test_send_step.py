@@ -351,3 +351,84 @@ async def test_an_attack_option_is_refused_as_on_every_ordinary_entry_point(acli
     draft["steps"][0]["config"][option] = True
     resp = await _send(aclient, draft)
     assert resp.status_code == 400 and "attack option" in resp.json()["detail"]
+
+
+# -- an http action with ``query`` (ADR-0022 Decision 37) -------------------------------
+
+
+@pytest.fixture()
+async def http_target():
+    """A loopback HTTP server that keeps each request line and body."""
+    import asyncio
+    import json
+
+    seen: list[tuple[str, str]] = []
+
+    async def handle(reader, writer):
+        head = (await reader.readuntil(b"\r\n\r\n")).decode("latin-1")
+        length = 0
+        for line in head.split("\r\n")[1:]:
+            name, _, value = line.partition(":")
+            if name.strip().lower() == "content-length":
+                length = int(value.strip())
+        body = (await reader.readexactly(length)).decode() if length else ""
+        seen.append((head.split("\r\n", 1)[0], body))
+        out = json.dumps({"found": True}).encode()
+        writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                     b"Connection: close\r\nContent-Length: %d\r\n\r\n" % len(out) + out)
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    yield seen, server.sockets[0].getsockname()[1]
+    server.close()
+    await server.wait_closed()
+
+
+async def test_a_value_sent_as_a_query_parameter_is_kept_nowhere_in_clear(
+        aclient, registry, http_target, monkeypatch, caplog):
+    """A contract makes query parameters routine. Their values travel in the
+    URL, where no field name protects them: the echo, the history and the
+    log lines must still hold no card number, CVV or secret (invariant 8)."""
+    import logging
+
+    seen, port = http_target
+    cvv, key = "837", "sk-canary-51f0a2"
+    conn = {"name": "cards_api", "adapter": "http", "base_url": f"http://127.0.0.1:{port}/v1",
+            "service": "cards", "actions": {"findCard": {
+                "method": "GET", "path": "/cards/${request.id}",
+                "query": ["pan", "cvv", "api_key", "expand"], "body_omit": ["id"]}}}
+    inner = m._http_get_json
+
+    async def fake_get(url):
+        path = url.split("://", 1)[-1].split("/", 1)[-1].split("?", 1)[0]
+        if path == "connections":
+            return [*await inner(url), copy.deepcopy(conn)]
+        if path == "connections/cards_api":
+            return copy.deepcopy(conn)
+        return await inner(url)
+
+    monkeypatch.setattr(m, "_http_get_json", fake_get)
+    draft = _draft("cards_api", payload={"id": "c-9", "pan": PAN, "cvv": cvv, "api_key": key,
+                                         "expand": "limits"},
+                   assertions=[{"field": "status_code", "operator": "eq", "expected": 200}])
+    draft["steps"][0].update(target="http", action="findCard")
+    with caplog.at_level(logging.DEBUG):
+        resp = await _send(aclient, draft)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["ok"] is True and body["connection"] == "cards_api", body
+    # the values did travel, in the URL and not in a body
+    line, sent_body = seen[0]
+    assert line.startswith("GET /v1/cards/c-9?") and sent_body == ""
+    for pair in (f"pan={PAN}", f"cvv={cvv}", f"api_key={key}", "expand=limits"):
+        assert pair in line
+    # and they are kept nowhere
+    kept = resp.text + str(_history()) + caplog.text
+    for value in (PAN, key, f"cvv={cvv}", f'"cvv": "{cvv}"', f"'cvv': '{cvv}'"):
+        assert value not in kept, value
+    # the answer shows what was sent in the URL, redacted by parameter name
+    assert body["request"]["url"].endswith("/v1/cards/c-9")
+    assert body["request"]["query"] == {
+        "pan": "400000******7890", "cvv": "[removed:cvv]",
+        "api_key": "*" * len(key), "expand": "limits"}

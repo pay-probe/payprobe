@@ -132,7 +132,7 @@ Drift check:
 | `SCENARIO_SEED_DIR` | `<repo>/examples/scenarios` | Seed scenarios imported on FIRST start (only when the store is empty). Compose mounts `examples/scenarios` at `/seed`. | prod | `packages/scenario-service/api/main.py:SEED_DIR` |
 | `ENV_SEED_DIR` | sibling of SEED_DIR: `<repo>/examples/environments` | First-start seeding of the Environments registry. Compose mounts at `/environments`. | prod | `packages/scenario-service/api/main.py:ENV_SEED_DIR` |
 | `CONN_SEED_DIR` | `<repo>/examples/connections` | First-start seeding of the Connections registry. Compose mounts at `/connections`. | prod | `packages/scenario-service/api/main.py:CONN_SEED_DIR` |
-| `MAX_BODY_BYTES` | `1048576` (1 MiB) | Request body size cap. | prod | `packages/scenario-service/api/main.py:MAX_BODY_BYTES` (~line 128) |
+| `MAX_BODY_BYTES` | `1048576` (1 MiB) | Request body size cap. `PUT /connections/{name}/contract` has its own cap, 2 MiB, set in code (`contract_openapi.MAX_BYTES`). | prod | `packages/scenario-service/api/main.py:MAX_BODY_BYTES` (~line 128) |
 | `CATALOG_FILE` | sibling of SQLite DB (`catalog.json`) else `:memory:` | Step-catalog persistence. | prod | `packages/scenario-service/api/main.py:_default_catalog_file` |
 | `ASSIST_LLM_KEY` / `OPENAI_API_KEY` | unset | Env-provided LLM key for the in-service `/agent/chat` + scenario assistant (checked before the Settings-stored key). | prod | `packages/scenario-service/api/main.py` (~lines 1234, 1277) |
 | `ASSIST_SESSION_TTL` | `86400` (24 h, seconds) | Idle agent-session journal TTL. | prod | `packages/scenario-service/api/agent_session.py:SESSION_TTL_S` |
@@ -162,6 +162,7 @@ name (unusual — no prefix):
 | `ENVIRONMENTS` | `<db-dir>/environments.json` | Environments registry |
 | `NATS_SERVERS` | `<db-dir>/nats_servers.json` | NATS server records (ADR-0006) |
 | `SERVICES` | `<db-dir>/services.json` | Service registry (ADR-0022): who each system under test is. Starts with `"format": 1`; a newer format or invalid JSON stops the start, the file is never overwritten. Empty on a fresh installation, nothing seeds it |
+| `CONTRACTS` | `<db-dir>/contracts.json` | Contracts (ADR-0022 phase 4): the operations read from the OpenAPI file of each `http` connection, keyed by connection name. Same format marker and start rules as `SERVICES`. Holds no secret and is not encrypted. Empty on a fresh installation |
 
 Where read: `packages/scenario-service/api/main.py:_sibling_file` (~line 168)
 and the `*_FILE` constants below it (lines 176 to 190 on 2026-12-27).

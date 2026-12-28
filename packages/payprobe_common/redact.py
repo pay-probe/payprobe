@@ -722,16 +722,37 @@ def redact_at(path: Any, value: Any) -> Any:
     return out
 
 
+#: a URL (or a path) with a query string inside a line of text.
+_URL_WITH_QUERY = re.compile(r"""[^\s"'<>]+\?[^\s"'<>]*=[^\s"'<>]*""")
+
+
+def redact_log_text(text: str) -> str:
+    """A log line: the query string of every URL in it is redacted pair by
+    pair, by the name of each parameter, the way a stored payload is
+    (``cvv=`` is removed, ``api_key=`` is starred, ``pan=`` keeps first 6 and
+    last 4). Then every card number left anywhere in the line is masked."""
+    if "?" in text and "=" in text:
+
+        def url(m: re.Match) -> str:
+            head, _, query = m.group().partition("?")
+            if _FORM_TEXT.fullmatch(query):
+                query = _redact_form(query, 0)
+            return f"{head}?{query}"
+
+        text = _URL_WITH_QUERY.sub(url, text)
+    return redact_text(text)
+
+
 class CardLogFilter(logging.Filter):
-    """A logging filter that masks card numbers in a log line. For a logger
-    this code does not own and that prints what it was given, such as the
-    HTTP client's request line with the whole URL. Install it with
-    :func:`mask_cards_in_logger`."""
+    """A logging filter that masks card numbers in a log line, and the
+    sensitive values of a URL's query string. For a logger this code does not
+    own and that prints what it was given, such as the HTTP client's request
+    line with the whole URL. Install it with :func:`mask_cards_in_logger`."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         try:
             text = record.getMessage()
-            masked = redact_text(text)
+            masked = redact_log_text(text)
             if masked != text:
                 record.msg, record.args = masked, None
         except Exception:  # noqa: BLE001 - a log filter never breaks the caller

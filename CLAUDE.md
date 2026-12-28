@@ -155,6 +155,19 @@ in `docs/adr/`.
    `connection_resolution.targets_for_type` (the inverse of
    `target_type_key`, same file) through `GET /connections/{name}/actions`.
    No tool sends a step (`mcp-server/tests/test_no_send_step_tool.py`).
+   **A contract is a reference, never what is sent** (phase 4): an OpenAPI
+   file is kept per connection in `contracts.json` (scenario-service), and a
+   run and Send do not read it. The connection's own `actions` stay the one
+   home of what an `http` step sends; adding an operation writes the action
+   there and saves a one-step scenario. **What an `http` action sends lives
+   once**, in `payprobe_common/http_actions.py` (`resolve_action`,
+   `template_key`, `query_and_body`): the worker's `http` adapter and the
+   coverage view both call it. Never write that rule a second time, and
+   never read a contract in the orchestrator or the worker. No tool uploads
+   or deletes a contract or adds its operations
+   (`mcp-server/tests/test_no_contract_tool.py`). A value sent as a query
+   parameter is in the URL: the echo carries it as `query` (redacted by
+   name) and the HTTP client's log line passes `redact.redact_log_text`.
 8. **Secrets never round-trip in plaintext.** SecretBox encrypts at rest,
    APIs mask, the vault page never reveals. Don't "fix" masking. Outside a
    dev `PAYPROBE_ENV` the services that store secrets refuse to start
@@ -412,9 +425,19 @@ in `docs/adr/`.
   clicked through headless against a scratch stack, host click-through
   owed; two findings open for David (a run does not wire the steps of
   `call` sub-scenarios; the REST and MCP connection delete ask no usage);
-  next in order: phase 4 (contracts fill the collection), phase 5
-  (dependencies, builds, provenance), phase 6 (bulk registration); statuses
-  in the files are kept truthful.
+  phase 4, contracts fill the collection (an OpenAPI 3 file per `http`
+  connection in `contracts.json`, `PUT|GET|DELETE
+  /connections/{name}/contract`, `POST /connections/{name}/contract/requests`,
+  `GET /contracts`, operation coverage on the Services page, the `http`
+  action keys `query` and `body_omit`, the connection's own actions in the
+  scenario editor's Action list) built 2026-12-28, merged the same day
+  (PR #34), backend green (scenario-service 578,
+  worker 1069, orchestrator + report 816, mcp-server 195, payprobe-assistant
+  73, agent-hub 275), portal build clean and clicked through headless
+  against a scratch stack with real sends, host click-through owed; the
+  gRPC, ISO 8583 and Avro contract kinds (item 21) are open; next in order:
+  phase 5 (dependencies, builds, provenance), phase 6 (bulk registration);
+  statuses in the files are kept truthful.
 - `.claude/skills/payprobe-run-and-operate`, `payprobe-config-and-flags` and
   `payprobe-agents` — operator-grade API/env-flag/agent reference, kept current.
 - `docs/history/` — finished build specs, plans and working notes (accurate at

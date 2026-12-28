@@ -106,6 +106,13 @@ attaches it as a bearer; the `client_secret` is stored encrypted.
   this the step fails on the non-2xx before assertions run.
 - **`headers: {...}`** (per action) — merges over connection headers; used for
   the provider's negative-testing header (e.g. PayPal's `PayPal-Mock-Response`).
+- **`query: ["status", "limit"]`** (per action): the payload keys of those
+  names are sent as query parameters when the payload holds them. A boolean
+  is sent as `true` or `false`, a list joined with commas.
+- **`body_omit: ["id"]`** (per action): those payload keys stay out of the
+  body of a write, for a value that only fills `${request.id}` in the path
+  or the query. Both keys are opt-in (ADR-0022): an action without them is
+  sent as before, and a worker from before 2026-12-28 ignores them.
 - **`health_any_status: True`** (connection-level) — a provider API root answers
   401/404 to an anonymous GET, which *proves it's reachable*. Without this the
   health probe reads that as "down" and blocks the run's component-health phase.

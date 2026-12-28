@@ -157,6 +157,20 @@ This area burned the most iterations; the current model is the third design.
   of a full run. A third way to execute a step with rules of its own
   (`/playground/execute` takes no assertions and no `${...}`,
   `/nodes/execute` wires no connection) would have drifted from the run.
+- **A contract is a reference, the connection is what is sent.** An uploaded
+  OpenAPI file (ADR-0022 phase 4) is parsed into operations and kept in
+  `contracts.json`, keyed by connection. It is compared with the
+  connection's `actions`; a run and Send never read it, so deleting it
+  breaks nothing. Executing a contract at run time was rejected: it would
+  be a second home for what an `http` step sends, and the worker would need
+  the document. Adding an operation therefore writes the named action on
+  the connection and saves the request as a one-step scenario. **What an
+  `http` action sends is written once**, in
+  `payprobe_common/http_actions.py`: the adapter builds the request with it
+  and the coverage view matches a step to an operation with it. The upload
+  is a file body, bounded at 2 MiB and 2,000 operations, read with the safe
+  YAML loader, local `$ref` only: the registry opens no outbound connection
+  for a contract.
 
 ## 5. Simulators, chaos, and the verdict machinery
 
@@ -762,8 +776,10 @@ delete guard on the index; revised the same day into a collection of
 requests, a request being a scenario with one action step; phase 3 merged
 2026-12-28 (PR #33): the request mark, the actions a connection offers,
 Send of one step with the run's own build, the Requests section and the
-request editor; contracts are phase 4, impact, builds and provenance phase
-5, bulk registration phase 6). The finished build specs of the major
+request editor; phase 4 merged 2026-12-28 (PR #34): an OpenAPI 3 contract per `http` connection, its operations offered
+as requests, operation coverage, the action keys `query` and `body_omit`;
+the gRPC, ISO 8583 and Avro contract kinds are open; impact, builds and
+provenance are phase 5, bulk registration phase 6). The finished build specs of the major
 subsystems live in `docs/history/`, in the order they landed;
 `docs/history/PROGRESS.md` and `docs/history/project-review.md` capture the
 mid-project hardening pass. The

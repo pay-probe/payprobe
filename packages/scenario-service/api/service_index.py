@@ -60,6 +60,13 @@ class ServiceCoverage:
     #: mask of :data:`_WAYS`. Kept raw: the build visits every step of every
     #: scenario, a reader asks for one connection (:meth:`for_connection`).
     by_connection: dict[str, list[tuple[str, str, int]]] = field(default_factory=dict)
+    #: connection name -> the action steps that reach it, in no order. Each
+    #: entry: ``(scenario id, scenario name, action, has payload, is request)``.
+    #: The contract view reads it to say which operations a step already
+    #: calls (Decision 38).
+    steps_by_connection: dict[str, list[tuple[str, str, str, bool, bool]]] = field(
+        default_factory=dict
+    )
     #: Active scenarios read.
     scenarios: int = 0
     #: Wall time of the build, milliseconds.
@@ -119,17 +126,25 @@ def build_coverage(
     direct: dict[str, set[str]] = {}
     calls: dict[str, set[str]] = {}
     by_connection: dict[str, list[tuple[str, str, int]]] = {}
+    steps_by_connection: dict[str, list[tuple[str, str, str, bool, bool]]] = {}
     for row in scenarios:
         doc = row["document"]
         ways: dict[str, int] = {}
-        for step in doc.get("steps") or []:
+        steps = doc.get("steps") or []
+        is_request = len(steps) == 1 and resolution.is_action(steps[0])
+        for step in steps:
             names = resolution.step_connections(step, connections, groups, defaults=defaults)
             if not names:
                 continue
             pick = (step.get("config") or {}).get("connection")
             how = _DEFAULT if not pick else _PICK if names == [pick] else _GROUP
+            called = (
+                row["id"], doc.get("name", ""), str(step.get("action") or ""),
+                bool(step.get("payload")), is_request,
+            )
             for name in names:
                 ways[name] = ways.get(name, 0) | how
+                steps_by_connection.setdefault(name, []).append(called)
         direct[row["id"]] = set(ways)
         calls[row["id"]] = resolution.call_ids(doc)
         title = doc.get("name", "")
@@ -179,6 +194,7 @@ def build_coverage(
     return ServiceCoverage(
         by_service=by_service,
         by_connection=by_connection,
+        steps_by_connection=steps_by_connection,
         scenarios=len(scenarios),
         build_ms=round((time.perf_counter() - started) * 1000, 2),
     )

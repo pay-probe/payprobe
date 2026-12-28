@@ -32,6 +32,7 @@ from models.catalog import ParamSpec, TargetSpec
 from payprobe_common import connection_resolution as resolution
 
 from .auth import require_auth
+from . import contract_view
 from .connection_store import ConnectionStore, type_key
 from .service_index import ServiceCoverage, ServiceIndex
 from .service_store import (
@@ -60,6 +61,10 @@ class ServiceSummary(Service):
     scenarios: int = 0
     #: How many of ``scenarios`` are requests: one step, an action.
     requests: int = 0
+    #: Operations of the contracts of its connections, and how many of them
+    #: a request or a step already calls (Decision 38). Zero without a contract.
+    operations: int = 0
+    operations_covered: int = 0
     used_by: int = 0
 
 
@@ -78,6 +83,18 @@ class EnvironmentAddress(BaseModel):
     environment: str
     address: str
     channel: str = ""
+
+
+class InterfaceContract(BaseModel):
+    """The contract of a connection, as a line (ADR-0022, Decision 39)."""
+
+    title: str = ""
+    version: str = ""
+    operations: int = 0
+    #: Operations a request or a step already calls.
+    covered: int = 0
+    #: Operations a request calls.
+    with_request: int = 0
 
 
 class ServiceInterface(BaseModel):
@@ -99,6 +116,8 @@ class ServiceInterface(BaseModel):
     channel: str = ""
     #: The environments whose override changes the address or the channel.
     environments: list[EnvironmentAddress] = Field(default_factory=list)
+    #: The contract uploaded for this connection, with its counts, or ``None``.
+    contract: InterfaceContract | None = None
 
 
 class ServiceScenario(BaseModel):
@@ -168,6 +187,11 @@ class ConnectionAction(BaseModel):
     payload_hint: dict[str, str] = Field(default_factory=dict)
     params: list[ParamSpec] = Field(default_factory=list)
     response_fields: list[str] = Field(default_factory=list)
+    #: From the connection's contract, when an operation matches the action:
+    #: the operation's id, its summary and a sample payload to start from.
+    operation: str = ""
+    summary: str = ""
+    sample: dict[str, Any] | None = None
 
 
 class ConnectionActions(BaseModel):
@@ -266,7 +290,34 @@ def interface_channel(cfg: dict[str, Any]) -> str:
     return ""
 
 
-def _interface(name: str, doc: dict[str, Any]) -> ServiceInterface:
+def _contract_counts(
+    state: Any, coverage: ServiceCoverage, name: str, doc: dict[str, Any]
+) -> tuple[int, int, int]:
+    """``(operations, covered, with a request)`` of a connection's contract."""
+    contracts = getattr(state, "contracts", None)
+    contract = contracts.get(name) if contracts is not None else None
+    return contract_view.counts(contract, doc, coverage.steps_by_connection.get(name, []))
+
+
+def _interface_contract(
+    state: Any, coverage: ServiceCoverage, name: str, doc: dict[str, Any]
+) -> InterfaceContract | None:
+    contracts = getattr(state, "contracts", None)
+    contract = contracts.get(name) if contracts is not None else None
+    if contract is None:
+        return None
+    total, covered, with_request = contract_view.counts(
+        contract, doc, coverage.steps_by_connection.get(name, [])
+    )
+    return InterfaceContract(
+        title=str(contract.get("title") or ""), version=str(contract.get("version") or ""),
+        operations=total, covered=covered, with_request=with_request,
+    )
+
+
+def _interface(
+    name: str, doc: dict[str, Any], contract: InterfaceContract | None = None
+) -> ServiceInterface:
     overrides = doc.get("environment_overrides") or {}
     base = {k: v for k, v in doc.items() if k != "environment_overrides"}
     address, channel = interface_address(base), interface_channel(base)
@@ -293,6 +344,7 @@ def _interface(name: str, doc: dict[str, Any]) -> ServiceInterface:
         address=address,
         channel=channel,
         environments=environments,
+        contract=contract,
     )
 
 
@@ -334,15 +386,22 @@ def summarize(
     everything = services.list()
     interfaces: dict[str, int] = {}
     stand_ins: dict[str, int] = {}
+    operations: dict[str, int] = {}
+    covered: dict[str, int] = {}
     unassigned = 0
-    for doc in state.connections.docs().values():
+    for conn, doc in state.connections.docs().items():
         name = doc.get("service")
         if not name:
             unassigned += 1
-        elif doc.get("mode") == "inbound":
+            continue
+        if doc.get("mode") == "inbound":
             stand_ins[name] = stand_ins.get(name, 0) + 1
         else:
             interfaces[name] = interfaces.get(name, 0) + 1
+        total, called, _ = _contract_counts(state, coverage, conn, doc)
+        if total:
+            operations[name] = operations.get(name, 0) + total
+            covered[name] = covered.get(name, 0) + called
     out = []
     for svc in everything:
         if owner is not None and svc.owner != owner:
@@ -362,6 +421,8 @@ def summarize(
                 stand_ins=stand_ins.get(svc.name, 0),
                 scenarios=coverage.count(svc.name),
                 requests=coverage.requests(svc.name),
+                operations=operations.get(svc.name, 0),
+                operations_covered=covered.get(svc.name, 0),
                 used_by=len(services.dependents(svc.name)),
             )
         )
@@ -385,7 +446,8 @@ def describe(state: Any, coverage: ServiceCoverage, name: str) -> ServiceDetail 
     return ServiceDetail(
         **svc.model_dump(),
         interfaces=[
-            _interface(n, doc) for n, doc in sorted(conn_docs.items())
+            _interface(n, doc, _interface_contract(state, coverage, n, doc))
+            for n, doc in sorted(conn_docs.items())
             if doc.get("service") == name
         ],
         scenarios=[ServiceScenario(**entry) for entry in coverage.for_service(name)],
@@ -432,6 +494,37 @@ def _own_actions(doc: dict[str, Any], target: str, group: str) -> list[Connectio
     return out
 
 
+def _from_contract(
+    state: Any, name: str, doc: dict[str, Any], own: list[ConnectionAction]
+) -> None:
+    """Give each of the connection's own actions what its contract says about
+    the operation it sends: the id, the summary, the parameters and a sample
+    payload (Decision 39). Without a contract nothing changes."""
+    contracts = getattr(state, "contracts", None)
+    contract = contracts.get(name) if contracts is not None else None
+    if contract is None or not own:
+        return
+    by_action = {
+        s.action: s.operation
+        for s in contract_view.compare(contract, doc, []).operations
+        if s.action
+    }
+    for action in own:
+        operation = by_action.get(action.name)
+        if operation is None:
+            continue
+        action.operation = operation["id"]
+        action.summary = operation.get("summary") or ""
+        action.sample = operation.get("payload") or {}
+        action.params = [
+            ParamSpec(
+                name=p["name"], label=f"{p['name']} ({p['location']})",
+                required=bool(p.get("required")),
+            )
+            for p in operation.get("params") or []
+        ]
+
+
 def connection_actions(
     state: Any, catalog: list[TargetSpec], name: str
 ) -> ConnectionActions | None:
@@ -459,6 +552,7 @@ def connection_actions(
         first.target if first else str(doc.get("adapter") or "tcp").lower(),
         first.label if first else "",
     )
+    _from_contract(state, name, doc, own)
     named = {a.name for a in own}
     listed = list(own)
     for spec in fitting:

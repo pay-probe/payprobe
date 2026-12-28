@@ -24,6 +24,15 @@ Config (worker-shaped, e.g. an environment ``adapters`` entry)::
 ``base_url``, sends ``payload`` as the JSON body (for write methods), and returns
 the parsed response as a :class:`StepResult` (``response_payload`` =
 ``{status_code, headers, body}``).
+
+Two opt-in keys of an action (ADR-0022, Decision 37)::
+
+    "list_orders": {"method": "GET", "path": "/orders", "query": ["status", "limit"]},
+    "update_order": {"method": "PUT", "path": "/orders/${request.id}",
+                     "body_omit": ["id"]}
+
+``query`` names the payload keys sent as query parameters when the payload
+holds them; ``body_omit`` names the payload keys kept out of the body.
 """
 
 from __future__ import annotations
@@ -31,6 +40,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from payprobe_common.http_actions import WRITE_METHODS, query_and_body, resolve_action
 from payprobe_common.redact import mask_cards_in_logger
 
 from ..base.base_adapter import BaseAdapter, StepResult
@@ -73,12 +83,19 @@ class HttpAdapter(BaseAdapter):
     async def execute(self, action: str, payload: dict) -> StepResult:
         from ...engine.http_runner import run_http  # lazy: avoid import cycle
 
-        spec = self.actions.get(action) or {}
         # Unknown action: fall back to the action name as a path (so a bare
         # "GET /health" style call still works without a declared action).
-        method = str(spec.get("method") or ("POST" if payload else "GET")).upper()
-        path = spec.get("path", action if "/" in action else "/")
-        write = method in ("POST", "PUT", "PATCH", "DELETE")
+        # The rule lives in payprobe_common.http_actions: the registry's
+        # contract view resolves a step with the same function (ADR-0022).
+        spec, method, path = resolve_action(self.actions, action, bool(payload))
+        write = method in WRITE_METHODS
+        # ``query`` and ``body_omit`` (opt-in, ADR-0022 Decision 37): payload
+        # keys sent as query parameters, and payload keys kept out of the
+        # body. Without them the whole payload is the body, as before.
+        query, body = query_and_body(spec, payload)
+        send_body = write and body is not None
+        if body is not payload and not body:
+            send_body = False  # every key was a path or query parameter
         # Per-action headers (ADR-0009): an action may carry headers of its
         # own — e.g. PayPal's documented ``PayPal-Mock-Response`` negative-
         # testing header on a *_expecting_decline action. They win over
@@ -91,9 +108,11 @@ class HttpAdapter(BaseAdapter):
             "sendHeaders": bool(headers),
             "headers": [{"name": k, "value": v} for k, v in headers.items()],
             "authentication": self.auth,
-            "sendBody": write and payload is not None,
+            "sendQueryParameters": bool(query),
+            "queryParameters": [{"name": k, "value": v} for k, v in query],
+            "sendBody": send_body,
             "contentType": str(spec.get("content_type") or self.content_type),
-            "body": payload,
+            "body": body,
             "options": self.options,
         }
         # context lets the url/headers/body interpolate ${request.*} from payload

@@ -11,6 +11,11 @@ import { FormsModule } from "@angular/forms";
 import { BadgeComponent } from "../shared/ui/badge.component";
 import { IconComponent } from "../shared/ui/icon.component";
 import {
+  InterfaceContract,
+  contractName,
+  coverageText,
+} from "./contract.models";
+import {
   filterRequests,
   requestCount,
   requestsByConnection,
@@ -71,6 +76,32 @@ import { SERVICES_STYLES } from "./services.styles";
                 >
               }
               <span class="spacer"></span>
+              @if (g.type === "http" && contracts()) {
+                @if (g.contract; as c) {
+                  <button
+                    class="chip grp__contract"
+                    [class.chip--on]="contractOpen() === g.connection"
+                    [class.chip--warn]="c.covered < c.operations"
+                    [title]="contractHint(g.connection, c)"
+                    (click)="contract.emit(g.connection)"
+                  >
+                    <pp-icon name="book" [size]="12" />
+                    {{ c.covered }}/{{ c.operations }}
+                  </button>
+                } @else {
+                  <button
+                    class="linkbtn"
+                    [title]="
+                      'Upload the OpenAPI file of ' +
+                      g.connection +
+                      ' and add its operations as requests'
+                    "
+                    (click)="contract.emit(g.connection)"
+                  >
+                    <pp-icon name="book" [size]="12" /> Contract
+                  </button>
+                }
+              }
               <button
                 class="linkbtn"
                 [title]="'Add a request to ' + g.connection"
@@ -177,6 +208,14 @@ import { SERVICES_STYLES } from "./services.styles";
         text-decoration: none;
         font-size: 0.78rem;
       }
+      .grp__contract {
+        flex: none;
+        white-space: nowrap;
+      }
+      .chip--on {
+        border-color: var(--color-brand, #4a6fa5);
+        box-shadow: 0 0 0 1px var(--color-brand, #4a6fa5);
+      }
       .req .chip,
       .req pp-icon {
         flex: none;
@@ -243,14 +282,28 @@ export class ServiceRequestsComponent {
   /** The request open in the editor, if any. */
   readonly selected = input<string | null>(null);
 
+  /** The connection whose contract is open beside the list, if any. */
+  readonly contractOpen = input<string | null>(null);
+  /** False when the registry is older than contracts: no control is shown. */
+  readonly contracts = input(true);
+
   /** A request was clicked: its scenario id. */
   readonly open = output<string>();
+  /** The contract control of a connection was clicked: its name. */
+  readonly contract = output<string>();
   /** "New request" on a connection: its name. */
   readonly create = output<string>();
 
   readonly typeIcon = typeIcon;
   readonly typeLabel = typeLabel;
   readonly query = signal("");
+
+  contractHint(connection: string, c: InterfaceContract): string {
+    return (
+      `${contractName(c)}: ${coverageText(c.covered, c.operations)}. ` +
+      `Open the contract of ${connection}.`
+    );
+  }
 
   private readonly groups = computed(() =>
     requestsByConnection(this.scenarios(), this.interfaces()),
