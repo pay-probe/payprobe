@@ -31,6 +31,9 @@ ALLOWED_KEYS: dict[str, frozenset[str]] = {
             # ADR-0022: every scenario that covers a registered service. Frozen
             # at the gate as a name and resolved by the orchestrator at start.
             "service",
+            # ADR-0022 Decision 47: beside ``service``, also the scenarios of
+            # every service that depends on it. Not a selector.
+            "with_dependents",
             "environment_name",
             "label",
             "data_table",
@@ -163,6 +166,11 @@ def key_problems(kind: str | None, request: dict) -> list[str]:
                 f"'{key}' selects the scenarios of the run: remove {', '.join(beside)} "
                 f"or remove '{key}'"
             )
+    if "with_dependents" in request and "service" not in request:
+        problems.append(
+            "'with_dependents' widens a run by service: add 'service' or remove "
+            "'with_dependents'"
+        )
     return problems
 
 
@@ -191,6 +199,10 @@ def value_problems(kind: str | None, request: Any) -> list[str]:
         v = request.get(key)
         if v is not None and not isinstance(v, str):
             problems.append(f"{key} must be a string")
+    if request.get("with_dependents") is not None and not isinstance(
+        request["with_dependents"], bool
+    ):
+        problems.append("with_dependents must be true or false")
     if request.get("mix") is not None:
         mix = request["mix"]
         ok = (

@@ -161,7 +161,7 @@ name (unusual — no prefix):
 | `TEST_DATA` | `<db-dir>/test_data.json` | Card pools, BIN ranges, terminal pools, test keys |
 | `ENVIRONMENTS` | `<db-dir>/environments.json` | Environments registry |
 | `NATS_SERVERS` | `<db-dir>/nats_servers.json` | NATS server records (ADR-0006) |
-| `SERVICES` | `<db-dir>/services.json` | Service registry (ADR-0022): who each system under test is. Starts with `"format": 1`; a newer format or invalid JSON stops the start, the file is never overwritten. Empty on a fresh installation, nothing seeds it |
+| `SERVICES` | `<db-dir>/services.json` | Service registry (ADR-0022): who each system under test is. Starts with `"format": 1`; a newer format or invalid JSON stops the start, the file is never overwritten. Empty on a fresh installation, nothing seeds it. Since phase 5 a service document also holds `builds` (the declared build per environment); the format stays 1 |
 | `CONTRACTS` | `<db-dir>/contracts.json` | Contracts (ADR-0022 phase 4): the operations read from the OpenAPI file of each `http` connection, keyed by connection name. Same format marker and start rules as `SERVICES`. Holds no secret and is not encrypted. Empty on a fresh installation |
 
 Where read: `packages/scenario-service/api/main.py:_sibling_file` (~line 168)

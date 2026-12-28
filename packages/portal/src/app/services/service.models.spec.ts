@@ -1,21 +1,32 @@
 import {
+  ServiceBuild,
+  ServiceImpact,
   ServiceStatusRow,
   ServiceSummary,
   applyFilter,
   blankDraft,
   blankFilter,
   bodyOf,
+  buildProblems,
+  buildRows,
+  buildState,
+  buildStateLabel,
+  buildStateTone,
   changedFields,
   compactStatus,
+  dependents,
   draftOf,
   draftProblems,
   gaps,
+  impactSentence,
   linkProblem,
   parseTags,
   runBlocker,
   statusByService,
   statusTitle,
   suggestName,
+  uncoveredDependents,
+  untestedBuilds,
   verdictIcon,
   verdictRank,
   verdictTone,
@@ -235,5 +246,208 @@ describe("service models", () => {
     expect(runBlocker(3, [], "")).toContain("no environment");
     expect(runBlocker(3, envs, "")).toContain("Pick the environment");
     expect(runBlocker(3, envs, "uat")).toBe("");
+  });
+
+  // -- builds (ADR-0022 phase 5) ---------------------------------------------
+
+  const build = (version: string, over: Partial<ServiceBuild> = {}) => ({
+    version,
+    source: "",
+    set_by: "ci",
+    set_at: "2026-12-28T08:00:00+00:00",
+    ...over,
+  });
+
+  it("calls a declared build tested only when the last run judged that build", () => {
+    expect(buildState(undefined, st({ build: "1.4.0" }))).toBe("none");
+    expect(buildState(build("1.4.0"), st({ build: "1.4.0" }))).toBe("tested");
+    expect(buildState(build("1.5.0"), st({ build: "1.4.0" }))).toBe("untested");
+    // the last run declared no build: the declared one is not judged
+    expect(buildState(build("1.5.0"), st({ build: null }))).toBe("untested");
+    // no run reached the service in that environment
+    expect(buildState(build("1.5.0"), null)).toBe("untested");
+    // an orchestrator older than builds does not say what its run judged
+    expect(buildState(build("1.5.0"), st({}))).toBe("unknown");
+  });
+
+  it("names every build state and never paints an unjudged build green", () => {
+    expect(buildStateLabel("tested", true)).toBe("Tested");
+    expect(buildStateLabel("untested", true)).toBe("Not tested yet");
+    expect(buildStateLabel("untested", false)).toBe("No run yet");
+    expect(buildStateLabel("unknown", true)).toBe("Unknown");
+    expect(buildStateLabel("none", true)).toBe("No build declared");
+    expect(buildStateTone("tested")).toBe("success");
+    expect(buildStateTone("untested")).toBe("warning");
+    expect(buildStateTone("unknown")).toBe("neutral");
+    expect(buildStateTone("none")).toBe("neutral");
+  });
+
+  it("lists every environment that holds a build or a result, in name order", () => {
+    const rows = buildRows(
+      { uat: build("1.5.0"), sit: build("1.5.0"), gone: build("0.9") },
+      [
+        st({ environment: "uat", build: "1.4.0" }),
+        st({ environment: "sit", build: "1.5.0" }),
+        st({ environment: "perf", build: null }),
+      ],
+      ["sit", "uat", "perf"],
+    );
+    expect(rows.map((r) => r.environment)).toEqual([
+      "gone",
+      "perf",
+      "sit",
+      "uat",
+    ]);
+    expect(rows.map((r) => r.state)).toEqual([
+      "untested",
+      "none",
+      "tested",
+      "untested",
+    ]);
+    // a build of an environment the registry no longer has can only be cleared
+    expect(rows.map((r) => r.stale)).toEqual([true, false, false, false]);
+    expect(rows[1].declared).toBeNull();
+    expect(rows[0].row).toBeNull();
+    // while the environments are not known, nothing is called stale
+    expect(
+      buildRows({ gone: build("0.9") }, [], null).map((r) => r.stale),
+    ).toEqual([false]);
+    // a registry older than builds sends no `builds` key
+    expect(buildRows(undefined, [st({})], null).map((r) => r.state)).toEqual([
+      "none",
+    ]);
+  });
+
+  it("counts the environments whose declared build no run has judged", () => {
+    const status = [
+      st({ environment: "uat", build: "1.4.0" }),
+      st({ environment: "sit", build: "1.5.0" }),
+    ];
+    expect(
+      untestedBuilds({ uat: build("1.5.0"), sit: build("1.5.0") }, status),
+    ).toBe(1);
+    expect(untestedBuilds(undefined, status)).toBe(0);
+    expect(untestedBuilds({ dev: build("1") }, [])).toBe(1);
+  });
+
+  it("refuses a build the registry would refuse", () => {
+    expect(buildProblems("1.5.0", "")).toEqual([]);
+    expect(buildProblems(" 1.5.0 ", "https://ci.example/pipelines/9")).toEqual(
+      [],
+    );
+    expect(buildProblems("  ", "")[0]).toContain("Give the version");
+    expect(buildProblems("v".repeat(201), "")[0]).toContain("200 characters");
+    expect(buildProblems("1", "s".repeat(201))[0]).toContain("200 characters");
+    expect(buildProblems("1.5\n0", "")[0]).toContain("One line of text");
+    expect(buildProblems("1", "https://user:pw@ci.example/x")[0]).toContain(
+      "holds no credential",
+    );
+    // text that is not a URL is kept as text
+    expect(buildProblems("1", "pipeline 9 :// main")).toEqual([]);
+  });
+
+  it("says in a chip's tooltip which build the verdict is about", () => {
+    const now = new Date("2026-12-27T13:00:00+00:00").getTime();
+    const judged = statusTitle(st({ build: "1.4.0" }), now, build("1.4.0"));
+    expect(judged).toContain("It judged build 1.4.0.");
+    expect(judged.includes("no run has judged")).toBe(false);
+    const stale = statusTitle(st({ build: "1.4.0" }), now, build("1.5.0"));
+    expect(stale).toContain("It judged build 1.4.0.");
+    expect(stale).toContain(
+      "Build 1.5.0 is declared now and no run has judged it.",
+    );
+    // an older orchestrator: nothing is claimed about the build
+    const old = statusTitle(st({}), now, build("1.5.0"));
+    expect(old.includes("build")).toBe(false);
+  });
+
+  // -- impact (ADR-0022 phase 5) ---------------------------------------------
+
+  const impact = (over: Partial<ServiceImpact> = {}): ServiceImpact => ({
+    service: "hsm",
+    depth: 5,
+    truncated: false,
+    services: [
+      {
+        name: "hsm",
+        title: "HSM",
+        lifecycle: "active",
+        tier: "critical",
+        depth: 0,
+        through: "",
+        scenarios: 2,
+      },
+    ],
+    scenarios: [],
+    ...over,
+  });
+  const dep = (name: string, depth: number, scenarios: number, over = {}) => ({
+    name,
+    title: name,
+    lifecycle: "active",
+    tier: "standard",
+    depth,
+    through: "hsm",
+    scenarios,
+    ...over,
+  });
+  const sc = (id: string) => ({
+    id,
+    name: id,
+    test_class: "component",
+    project_id: null,
+    services: ["hsm"],
+    via: "direct" as const,
+    request: false,
+  });
+
+  it("says who depends on a service and how much covers them", () => {
+    expect(impactSentence(impact())).toBe(
+      "No registered service depends on it. 0 scenarios and requests cover it.",
+    );
+    expect(impactSentence(impact({ scenarios: [sc("s1")] }))).toBe(
+      "No registered service depends on it. 1 scenario or request covers it.",
+    );
+    const one = impact({
+      services: [...impact().services, dep("switch", 1, 3)],
+      scenarios: [sc("s1"), sc("s2")],
+    });
+    expect(impactSentence(one)).toBe(
+      "1 service depends on it. 2 scenarios and requests cover this service and it.",
+    );
+    const chain = impact({
+      services: [
+        ...impact().services,
+        dep("switch", 1, 3),
+        dep("acquirer", 2, 0, { through: "switch" }),
+      ],
+      scenarios: [sc("s1"), sc("s2"), sc("s3")],
+    });
+    expect(impactSentence(chain)).toBe(
+      "2 services depend on it, 1 of them through another. " +
+        "3 scenarios and requests cover this service and them.",
+    );
+    expect(dependents(chain).map((s) => s.name)).toEqual([
+      "switch",
+      "acquirer",
+    ]);
+  });
+
+  it("names the dependents a change would reach untested, never a retired one", () => {
+    const view = impact({
+      services: [
+        ...impact().services,
+        dep("switch", 1, 3),
+        dep("acquirer", 2, 0),
+        dep("old-gateway", 1, 0, { lifecycle: "retired" }),
+      ],
+    });
+    expect(uncoveredDependents(view).map((s) => s.name)).toEqual(["acquirer"]);
+    // the changed service itself is not a dependent
+    expect(
+      uncoveredDependents(
+        impact({ services: [{ ...impact().services[0], scenarios: 0 }] }),
+      ),
+    ).toEqual([]);
   });
 });

@@ -45,11 +45,43 @@ def _fixture_outcomes(detail: dict) -> dict[str, dict[str, Any]]:
     }
 
 
+def _services(detail: dict) -> list[dict[str, Any]]:
+    """The services the run covered, each with the build it was stamped with
+    (ADR-0022 Decision 45): ``{service, build, source, set_by, set_at}``,
+    sorted by name, ``[]`` when the run covered none. Read from the run's own
+    stamp, frozen when the run started: never from the registry, so a build
+    declared after the run is not credited to it."""
+    stamp = detail.get("services")
+    if not isinstance(stamp, dict):
+        return []
+    out = []
+    for name in sorted(stamp):
+        entry = stamp[name] if isinstance(stamp[name], dict) else {}
+        out.append({
+            "service": str(name),
+            "build": entry.get("build"),
+            "source": entry.get("source"),
+            "set_by": entry.get("set_by"),
+            "set_at": entry.get("set_at"),
+        })
+    return out
+
+
+def _system_under_test(services: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """``{build, source}`` when the run covered exactly one service and that
+    service had a build. A run that reached two services names no single
+    system under test, even when only one of them had a build."""
+    if len(services) != 1 or not services[0].get("build"):
+        return None
+    return {"build": services[0]["build"], "source": services[0].get("source")}
+
+
 def provenance(detail: dict, ctx: dict | None = None) -> dict:
     """Build the provenance stamp for a run.
 
     ``ctx`` supplies what the run detail can't: ``system_under_test`` (build +
-    source), ``triggered_by``, ``endpoints`` (runtime-resolved host/port per
+    source; when absent it is read from the run's service stamp, see
+    :func:`_system_under_test`), ``triggered_by``, ``endpoints`` (runtime-resolved host/port per
     target — already masked by the caller), ``baseline_run_id``, the
     ``pack`` {id, version}, and ``playground_traffic`` (ADR-0007: ad-hoc
     Playground fires that hit a live simulator inside this run's window, which
@@ -58,13 +90,16 @@ def provenance(detail: dict, ctx: dict | None = None) -> dict:
     than omitted, so the shape (and therefore the hash) is stable.
     """
     ctx = ctx or {}
+    services = _services(detail)
     return {
         "run_id": detail.get("id"),
         "scenario_versions": _scenario_versions(detail),
         "pack": ctx.get("pack"),
         "environment": detail.get("environment"),
         "endpoints": ctx.get("endpoints") or [],
-        "system_under_test": ctx.get("system_under_test"),
+        "system_under_test": ctx.get("system_under_test") or _system_under_test(services),
+        # ADR-0022: every service the run covered and the build it judged
+        "services": services,
         "triggered_by": ctx.get("triggered_by"),
         "started_at": detail.get("started_at"),
         "completed_at": detail.get("completed_at"),

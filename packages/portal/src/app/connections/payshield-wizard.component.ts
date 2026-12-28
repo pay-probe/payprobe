@@ -6,6 +6,7 @@ import {
   signal,
 } from "@angular/core";
 import { FormsModule } from "@angular/forms";
+import { Router } from "@angular/router";
 
 import { ServicesService } from "../services/services.service";
 import { UiService } from "../shared/ui.service";
@@ -23,7 +24,7 @@ import {
 import { WizardProblemsComponent } from "./wizard/wizard-problems.component";
 import { WizardSaveService } from "./wizard/wizard-save.service";
 import { WizardShellComponent } from "./wizard/wizard-shell.component";
-import { slugName } from "./wizard/wizard.model";
+import { serviceFromUrl, slugName } from "./wizard/wizard.model";
 
 /**
  * payShield HSM connection wizard (/connections/new/payshield, ADR-0017).
@@ -295,6 +296,7 @@ export class PayShieldWizardComponent implements OnInit {
   private readonly ui = inject(UiService);
   /** Registered services, for the Service pick list (ADR-0022). */
   readonly services = inject(ServicesService);
+  private readonly router = inject(Router);
 
   readonly stepLabels = [
     "Name",
@@ -314,6 +316,7 @@ export class PayShieldWizardComponent implements OnInit {
   ngOnInit(): void {
     this.services.reload();
     this.api.reload();
+    this.f.service = serviceFromUrl(this.router.url) || this.f.service;
   }
 
   nameProblems(): string[] {

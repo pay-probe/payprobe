@@ -118,6 +118,16 @@ report proves what was tested against what:
 Endpoints are the **runtime-resolved** host/port (not config names), reusing the
 same resolution the orchestrator already performs at run start.
 
+*Added 2026-12-28 by ADR-0022 phase 5 (Decision 45):* the stamp gains
+`services`, one entry `{service, build, source, set_by, set_at}` for every
+registered service the run covered, read from the run's own record and
+sorted by name; `[]` when the run covered none. `system_under_test` is
+filled from it when the run covered exactly one service and that service
+had a declared build; a value the caller gives still wins. The build is a
+declared value, frozen when the run started. Both are inside
+`content_hash` for sign-offs frozen from that date. A sign-off frozen
+earlier is not hashed again: it keeps its hash and has no `services` key.
+
 ### 3. Two renderings over one run
 
 A `mode` selects how the same `run_detail` is rendered:

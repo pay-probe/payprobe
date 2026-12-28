@@ -145,8 +145,14 @@ def get_service(name: str) -> dict:
     service), what it depends on and what depends on it. ``status`` is added from the
     orchestrator: per environment, the verdict of the last finished run that
     covered the service (``passed``, ``blocked``, ``error`` or ``failed``)
-    with its run id. Coverage is a forecast from the registry; ``status`` is
-    what runs recorded. To run what covers it: ``run_scenario(service=name)``."""
+    with its run id and ``build``, the build that run judged. ``builds`` on
+    the record is the build declared per environment (``version``,
+    ``source``, ``set_by``, ``set_at``): a person or a deploy pipeline
+    declares it, no tool does. When ``status`` names another build than
+    ``builds`` for an environment, the declared build is not tested yet.
+    Coverage is a forecast from the registry; ``status`` is
+    what runs recorded. To run what covers it: ``run_scenario(service=name)``,
+    with ``with_dependents=True`` to add the scenarios of its dependents."""
     seg = urllib.parse.quote(name, safe="")
     svc = _request("GET", f"{SCENARIO_API}/services/{seg}")
     try:
@@ -362,12 +368,16 @@ def run_scenario(environment_name: str = "mock",
                  scenarios: list[dict] | None = None,
                  label: str | None = None, debug: bool = False,
                  fixtures: dict[str, list[str]] | None = None,
-                 service: str | None = None) -> dict:
+                 service: str | None = None,
+                 with_dependents: bool = False) -> dict:
     """Start a run against an environment (default: mock). Provide saved
     ``scenario_ids``, inline ``scenarios``, or ``service``: the name of a
     registered service (see :func:`list_services`), which runs every scenario
     that covers it. ``service`` is a selector of its own: with
     ``scenario_ids`` or ``scenarios`` beside it the orchestrator answers 400.
+    ``with_dependents=True`` beside ``service`` also runs the scenarios of
+    every service that depends on it ("this service changed, what do I
+    run"); without ``service`` the orchestrator answers 400.
     Pass ``debug=True`` to start a
     step-through run you then drive with the ``debug_*`` tools. ``fixtures``
     (``{"before": [scenario ids], "after": [scenario ids]}``, ADR-0012) names
@@ -377,6 +387,8 @@ def run_scenario(environment_name: str = "mock",
     body: dict = {"environment_name": environment_name}
     if service:
         body["service"] = service
+    if with_dependents:
+        body["with_dependents"] = True
     if scenario_ids:
         body["scenario_ids"] = scenario_ids
     if scenarios:

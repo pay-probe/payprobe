@@ -856,6 +856,10 @@ def test_run_scenario_by_service(calls):
     assert body == {"environment_name": "uat", "service": "card-switch"}
     tools.run_scenario(scenario_ids=["a"])
     assert "service" not in calls[-1][2]
+    assert "with_dependents" not in calls[-1][2]
+    tools.run_scenario(environment_name="uat", service="card-switch", with_dependents=True)
+    assert calls[-1][2] == {
+        "environment_name": "uat", "service": "card-switch", "with_dependents": True}
 
 
 def test_no_mcp_tool_writes_a_service():

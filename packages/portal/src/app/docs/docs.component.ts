@@ -986,7 +986,7 @@ export class DocsComponent {
       title: "Register the systems you test",
       icon: "layers",
       route: "/services",
-      desc: "Services: who owns a system, which connections reach it in each environment, its requests (one call each, with checks, sent to an environment you pick; an uploaded OpenAPI contract offers its operations as requests and shows which are called), which scenarios cover it, its last result per environment, and a Run of everything that covers it. The page has its own guide.",
+      desc: "Services: who owns a system, which connections reach it in each environment, its requests (one call each, with checks, sent to an environment you pick; an uploaded OpenAPI contract offers its operations as requests and shows which are called), which scenarios cover it, its last result per environment, the build declared per environment beside the build the last run judged, who is affected when it changes, and a Run of everything that covers it or its dependents. New service is a guided setup of four steps. The page has its own guide.",
     },
     {
       title: "Configure a connection",

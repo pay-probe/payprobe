@@ -6,7 +6,8 @@ import { SERVICES_STYLES } from "./services.styles";
 /**
  * The guide that ships with the Services page (ADR-0022): what a service
  * is, how membership and coverage work, what a request is and what Send
- * does, what is not counted, who may edit. It changes with the page.
+ * does, what a declared build and the impact of a change are, what is not
+ * counted, who may edit. It changes with the page.
  */
 @Component({
   selector: "app-service-guide",
@@ -63,6 +64,15 @@ import { SERVICES_STYLES } from "./services.styles";
             <li>
               The <strong>name</strong> never changes after creation. The
               <strong>title</strong> is the display name and can change.
+            </li>
+            <li>
+              <strong>New service</strong> opens a guided setup of four steps:
+              identity, its connections, what it depends on with the build
+              deployed per environment, then a review. Nothing is saved before
+              <em>Create the service</em> on the last step. It then writes the
+              service, each picked connection and each build, and shows the
+              result of every write. A write that failed can be tried again; the
+              ones that worked are kept.
             </li>
           </ul>
         </div>
@@ -205,6 +215,73 @@ import { SERVICES_STYLES } from "./services.styles";
               scenario that covers the service, against the environment you
               pick. Every signed-in user can start it. What covers the service
               is read when the run starts.
+            </li>
+          </ul>
+        </div>
+        <div>
+          <h4>Builds: which version was tested</h4>
+          <ul>
+            <li>
+              A <strong>build</strong> is the version of the service deployed in
+              one environment: a tag, a number or a commit, with an optional
+              source (a pipeline or release link). It is
+              <strong>declared</strong>, by a person in the Builds panel or by
+              the deploy pipeline with the call shown under
+              <em>From a pipeline</em>. PayProbe does not ask the running system
+              and does not verify it.
+            </li>
+            <li>
+              A run that names the environment is
+              <strong>stamped at its start</strong> with the build declared
+              then. A build declared while the run is going does not change it.
+              A run with an inline environment has no build.
+            </li>
+            <li>
+              The panel puts the declared build beside the build the last run
+              judged. <span class="chip">Tested</span> they are the same.
+              <span class="chip">Not tested yet</span> a build was declared
+              after the last run, or that run had none: the result chip of that
+              environment turns dashed until a run finishes.
+            </li>
+            <li>
+              A <strong>sign-off</strong> lists the services its run covered
+              with the build of each, who declared it and when. When the run
+              covered exactly one service with a build, that build is the
+              sign-off's system under test. A sign-off made earlier is not
+              changed.
+            </li>
+            <li>
+              Saving the service form does not touch its builds. Clearing a
+              build changes no earlier run and no sign-off. A service holds
+              builds for 50 environments at most.
+            </li>
+            <li>
+              Every signed-in user can declare and clear a build, and the record
+              says who did. No assistant or agent tool declares one.
+            </li>
+          </ul>
+        </div>
+        <div>
+          <h4>If this service changes</h4>
+          <ul>
+            <li>
+              Under <em>Dependencies</em>, a service that others depend on shows
+              <strong>who is affected</strong>: the services that depend on it,
+              directly or through another (5 levels at most), and every request
+              and scenario that covers any of them.
+            </li>
+            <li>
+              <strong>Run with dependents</strong> starts one run of all of
+              those against the environment you pick.
+              <strong>Run all</strong> on the header stays the service alone.
+            </li>
+            <li>
+              A dependent with <strong>no scenario</strong> is named in a
+              warning: a change here reaches it untested.
+            </li>
+            <li>
+              "Depends on" is what people typed on the service records. A
+              dependency nobody recorded is not in the list.
             </li>
           </ul>
         </div>

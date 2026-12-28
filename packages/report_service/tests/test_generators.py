@@ -126,6 +126,42 @@ def test_signoff_html_is_self_contained_and_shows_verdict():
     assert "abcd123" in html  # SUT build stamped
 
 
+def test_signoff_html_lists_the_covered_services_and_their_builds():
+    snap = _snapshot("GO")
+    snap["provenance"]["services"] = [
+        {"service": "hsm", "build": None, "source": None, "set_by": None, "set_at": None},
+        {"service": "switch", "build": "4.2.0", "source": "pipeline 811",
+         "set_by": "anna", "set_at": "2026-12-28T09:00:00+00:00"},
+        {"service": "<b>x</b>", "build": "<i>1</i>", "source": "", "set_by": "", "set_at": None},
+    ]
+    html = signoff_html(snap)
+    assert "Services covered" in html
+    assert "switch: 4.2.0 (pipeline 811)" in html and "declared by anna" in html
+    assert "hsm: <span style='color:#888'>no build declared</span>" in html
+    assert "<b>x</b>" not in html and "&lt;b&gt;x&lt;/b&gt;: &lt;i&gt;1&lt;/i&gt;" in html
+
+
+def test_a_declared_build_cannot_put_markup_or_a_link_into_the_signoff():
+    # version, source and set_by are free text from any caller of the build route
+    hostile = "<img src=x onerror=alert(1)>"
+    snap = _snapshot("GO")
+    snap["provenance"]["services"] = [
+        {"service": "switch", "build": hostile, "source": "https://evil.example/\"><script>x</script>",
+         "set_by": "<script>who</script>", "set_at": "<u>when</u>"}]
+    snap["provenance"]["system_under_test"] = {"build": hostile, "source": hostile}
+    html = signoff_html(snap)
+    assert "<img" not in html and "<script>" not in html and "<u>when</u>" not in html
+    assert html.count("&lt;img src=x onerror=alert(1)&gt;") == 3
+    # a source is text, never a link
+    assert "href" not in html
+
+
+def test_a_signoff_frozen_before_the_services_list_still_renders():
+    # the snapshot of _snapshot() has no "services" key, as every stored one has
+    html = signoff_html(_snapshot("GO"))
+    assert "Services covered" not in html and "abcd123" in html
+
+
 def test_signoff_html_renders_nogo():
     html = signoff_html(_snapshot("NO_GO"))
     assert "NO-GO" in html

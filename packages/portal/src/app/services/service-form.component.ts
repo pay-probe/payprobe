@@ -27,15 +27,15 @@ import {
   draftProblems,
   linkProblem,
   snapshot,
-  suggestName,
 } from "./service.models";
 import { ServicesService } from "./services.service";
 import { SERVICES_STYLES } from "./services.styles";
 
 /**
- * Create or edit one service record. The form knows the saved record and
- * marks every field that differs from it; a new service suggests its name
- * from the title until the user types a name.
+ * Edit one service record. The form knows the saved record and marks every
+ * field that differs from it. A service is created in the wizard
+ * (`service-wizard.component.ts`, ADR-0022 Decision 50), so the name here is
+ * always the stored key and never changes.
  */
 @Component({
   selector: "app-service-form",
@@ -51,7 +51,6 @@ import { SERVICES_STYLES } from "./services.styles";
             <input
               type="text"
               [(ngModel)]="d.title"
-              (ngModelChange)="onTitle(d)"
               placeholder="Card switch"
               [attr.maxlength]="limits.title"
             />
@@ -59,23 +58,8 @@ import { SERVICES_STYLES } from "./services.styles";
           </label>
           <label class="fld" [class.fld--changed]="changed('name')">
             <span>Name</span>
-            <input
-              type="text"
-              [(ngModel)]="d.name"
-              (ngModelChange)="nameTyped = true"
-              [disabled]="!isNew"
-              placeholder="card-switch"
-              maxlength="63"
-            />
-            @if (isNew) {
-              <small
-                >The key connections refer to. Lower-case letters, digits and
-                '-'.
-                <strong>It cannot be changed after creation.</strong></small
-              >
-            } @else {
-              <small>The key. It never changes.</small>
-            }
+            <input type="text" [ngModel]="d.name" disabled />
+            <small>The key connections refer to. It never changes.</small>
           </label>
         </div>
 
@@ -241,7 +225,7 @@ import { SERVICES_STYLES } from "./services.styles";
             icon="check"
             [disabled]="saving()"
             (click)="save(d)"
-            >{{ isNew ? "Create service" : "Save" }}</pp-button
+            >Save</pp-button
           >
           <pp-button variant="ghost" (click)="cancelled.emit()"
             >Cancel</pp-button
@@ -249,7 +233,7 @@ import { SERVICES_STYLES } from "./services.styles";
           @if (isDirty()) {
             <span class="unsaved" title="Unsaved changes">unsaved</span>
           }
-          @if (!isNew && changedCount()) {
+          @if (changedCount()) {
             <span class="muted"
               >{{ changedCount() }} field(s) differ from the saved record.</span
             >
@@ -289,11 +273,11 @@ export class ServiceFormComponent implements OnChanges {
   private readonly svc = inject(ServicesService);
   private readonly ui = inject(UiService);
 
-  /** The record being edited, or null for a new service. */
-  @Input() record: ServiceRecord | null = null;
+  /** The record being edited. */
+  @Input({ required: true }) record!: ServiceRecord;
   /** Owners already in the registry, offered while typing. */
   @Input() owners: string[] = [];
-  /** Names of every registered service (duplicate check, dependency picker). */
+  /** Names of every registered service (the dependency picker). */
   @Input() serviceNames: string[] = [];
   @Output() readonly saved = new EventEmitter<string>();
   @Output() readonly cancelled = new EventEmitter<void>();
@@ -306,23 +290,16 @@ export class ServiceFormComponent implements OnChanges {
   readonly draft = signal<ServiceDraft | null>(null);
   readonly saving = signal(false);
   readonly showProblems = signal(false);
-  /** True once the user typed a name: the title stops suggesting one. */
-  nameTyped = false;
   private baseline: ServiceDraft = blankDraft();
 
-  get isNew(): boolean {
-    return this.record === null;
-  }
-
   ngOnChanges(): void {
-    // a different record (or "new") resets the form; owners and names may
-    // change under an open form without touching what the user typed
-    const key = this.record?.name ?? "";
+    // a different record resets the form; owners and names may change under
+    // an open form without touching what the user typed
+    const key = this.record.name;
     if (this.draft() !== null && key === this.loadedKey) return;
     this.loadedKey = key;
-    this.baseline = this.record ? draftOf(this.record) : blankDraft();
-    this.draft.set(this.record ? draftOf(this.record) : blankDraft());
-    this.nameTyped = false;
+    this.baseline = draftOf(this.record);
+    this.draft.set(draftOf(this.record));
     this.showProblems.set(false);
   }
   private loadedKey = "";
@@ -334,12 +311,8 @@ export class ServiceFormComponent implements OnChanges {
     return list.find((x) => x.value === value)?.hint ?? "";
   }
 
-  onTitle(d: ServiceDraft): void {
-    if (this.isNew && !this.nameTyped) d.name = suggestName(d.title);
-  }
-
   problems(d: ServiceDraft): string[] {
-    return draftProblems(d, this.isNew, this.serviceNames);
+    return draftProblems(d, false, this.serviceNames);
   }
 
   isDirty(): boolean {
@@ -348,7 +321,7 @@ export class ServiceFormComponent implements OnChanges {
 
   changed(field: DraftField): boolean {
     const d = this.draft();
-    return !!d && !this.isNew && changedFields(d, this.baseline).has(field);
+    return !!d && changedFields(d, this.baseline).has(field);
   }
 
   changedCount(): number {
@@ -380,17 +353,11 @@ export class ServiceFormComponent implements OnChanges {
     const name = d.name.trim();
     const body = bodyOf(d);
     this.saving.set(true);
-    const op = this.isNew
-      ? this.svc.create(name, body)
-      : this.svc.save(name, body);
-    op.subscribe({
+    this.svc.save(name, body).subscribe({
       next: () => {
         this.saving.set(false);
         this.baseline = { ...d, links: d.links.map((l) => ({ ...l })) };
-        this.ui.toast(
-          "success",
-          this.isNew ? `Registered "${name}".` : `Saved "${name}".`,
-        );
+        this.ui.toast("success", `Saved "${name}".`);
         this.saved.emit(name);
       },
       error: (e) => {

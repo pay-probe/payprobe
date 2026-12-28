@@ -135,6 +135,8 @@ export class ConnectionsComponent implements OnInit {
         // `?service=<name|none>`: the Services page links here
         const svc = q.get("service");
         if (svc !== null) this.serviceFilter.set(svc);
+        // `?new=1`: the New service wizard links here to create a connection
+        if (q.get("new") !== null) this.pickerOpen.set(true);
       });
     this.store.reload();
     this.services.reload();
@@ -950,8 +952,16 @@ export class ConnectionsComponent implements OnInit {
 
   /** A blank draft in the full editor, for `adapter` (the picker's *Full
    *  editor*); the port follows the adapter's default as on a switch. */
+  /** The service a connection created now starts in: the one the list is
+   *  filtered by, when it is a service ("none" and "" are not). */
+  readonly newService = computed(() => {
+    const svc = this.serviceFilter();
+    return svc && svc !== "none" ? svc : "";
+  });
+
   newConnection(adapter: AdapterImpl = "tcp"): void {
     const blank = blankConnection();
+    if (this.newService()) blank.service = this.newService();
     if (adapter !== "tcp") {
       blank.adapter = adapter;
       blank.port =

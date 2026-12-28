@@ -110,6 +110,8 @@ def test_no_get_route_returns_a_secret_except_material(client):
     assert [i["connection"] for i in described] == ["acq"]  # the view is not empty
     # ADR-0022 phase 2: the usage view of the same connection, with content
     assert "/connections/acq/usage" in paths
+    # ADR-0022 phase 5: the impact view of the same service
+    assert "/services/acquirer/impact" in paths
     step = {"id": "s1", "kind": "action", "target": "http", "action": "send",
             "config": {"connection": "acq"}}
     made = client.post("/scenarios", json={"scenario": {"name": "uses acq", "steps": [step]}})

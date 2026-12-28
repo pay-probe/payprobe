@@ -191,6 +191,17 @@ export const routes: Routes = [
           ),
       },
       {
+        // ADR-0022 Decision 50: the New service wizard. Three segments,
+        // because servicesMatcher takes every `/services/<name>` and `new`
+        // is a legal service name.
+        path: "services/new/wizard",
+        data: { title: "New service" },
+        loadComponent: () =>
+          import("./services/service-wizard.component").then(
+            (m) => m.ServiceWizardComponent,
+          ),
+      },
+      {
         // ADR-0022: the systems under test. One config for the list and
         // the detail (see servicesMatcher).
         matcher: servicesMatcher,

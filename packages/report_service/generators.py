@@ -371,6 +371,29 @@ def signoff_html(snapshot: dict) -> str:
 
     pk = prov.get("pack") or {}
     sut = prov.get("system_under_test") or {}
+    # ADR-0022: the services the run covered and the build each was judged on.
+    # A sign-off frozen before that change has no such key and shows no row.
+    svc_rows = "".join(
+        f"<div class='mono'>{escape(str(sv.get('service', '')))}: "
+        + (
+            f"{escape(str(sv.get('build')))}"
+            + (f" ({escape(str(sv.get('source')))})" if sv.get("source") else "")
+            + (
+                f" <span style='color:#888'>declared by {escape(str(sv.get('set_by')))}"
+                + (f" at {escape(str(sv.get('set_at')))}" if sv.get("set_at") else "")
+                + "</span>"
+                if sv.get("set_by") else ""
+            )
+            if sv.get("build")
+            else "<span style='color:#888'>no build declared</span>"
+        )
+        + "</div>"
+        for sv in (prov.get("services") or [])
+        if isinstance(sv, dict)
+    )
+    services_html = (
+        f"<dt>Services covered</dt><dd>{svc_rows}</dd>\n" if svc_rows else ""
+    )
     eps = prov.get("endpoints") or []
     ep_html = "".join(
         f"<div class='mono'>{escape(str(e.get('target', '')))}: "
@@ -512,7 +535,7 @@ def signoff_html(snapshot: dict) -> str:
 <dt>Pack</dt><dd>{escape(str(pk.get('id') or '—'))} {escape(str(pk.get('version') or ''))}</dd>
 <dt>System under test</dt><dd class='mono'>{escape(str(sut.get('build') or '—'))}
  ({escape(str(sut.get('source') or '—'))})</dd>
-<dt>Triggered by</dt><dd>{escape(str(prov.get('triggered_by') or '—'))}</dd>
+{services_html}<dt>Triggered by</dt><dd>{escape(str(prov.get('triggered_by') or '—'))}</dd>
 <dt>Baseline run</dt><dd class='mono'>{escape(str(prov.get('baseline_run_id') or 'none'))}</dd>
 <dt>Started</dt><dd>{escape(str(prov.get('started_at') or '—'))}</dd>
 <dt>Completed</dt><dd>{escape(str(prov.get('completed_at') or '—'))}</dd>

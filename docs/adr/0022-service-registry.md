@@ -1,6 +1,6 @@
 # ADR-0022: A service registry: the systems under test, their interfaces and their coverage
 
-**Status:** Accepted (2026-12-27, on the owner's "start phase 1"). Phase 1 was built the same day and merged as PR #30. Phase 2 (runs and status) was built the same day and merged as PR #32 (57de997); its host click-through and a run against a live stack are owed. **Revised 2026-12-27** on the owner's word that the registry "is like a Postman with collections of methods call" and his choice "calls first": Decisions 24 to 31 make a service a collection of requests, and the remaining phases are reordered (the collection, then contracts as an import into it, then dependencies and builds, then bulk registration). Decisions 1 to 23 and action items 1 to 24 keep their numbers. Phase 3 (the collection) was built the same day and merged on 2026-12-28 as PR #33; its host click-through is owed. Phase 4 (contracts fill the collection) had its details decided on 2026-12-28 (Decisions 32 to 41) and items 19 and 20 were built the same day and merged as PR #34; its host click-through is owed; item 21 (the other contract kinds) is open. Phases 5 and 6 are not built. The owner asked for a decision ("how to manage the services, I am thinking like a registry"); the decisions of table T1 to T7 were taken for him and stay his to overrule, point by point.
+**Status:** Accepted (2026-12-27, on the owner's "start phase 1"). Phase 1 was built the same day and merged as PR #30. Phase 2 (runs and status) was built the same day and merged as PR #32 (57de997); its host click-through and a run against a live stack are owed. **Revised 2026-12-27** on the owner's word that the registry "is like a Postman with collections of methods call" and his choice "calls first": Decisions 24 to 31 make a service a collection of requests, and the remaining phases are reordered (the collection, then contracts as an import into it, then dependencies and builds, then bulk registration). Decisions 1 to 23 and action items 1 to 24 keep their numbers. Phase 3 (the collection) was built the same day and merged on 2026-12-28 as PR #33; its host click-through is owed. Phase 4 (contracts fill the collection) had its details decided on 2026-12-28 (Decisions 32 to 41) and items 19 and 20 were built the same day and merged as PR #34; its host click-through is owed; item 21 (the other contract kinds) is open. Phase 5 (dependencies, builds and provenance) had its details decided on 2026-12-28 (Decisions 42 to 50, with the New service wizard the owner asked for that day) and items 16 to 18 and 34 to 38 were built the same day and merged as PR #35; its host click-through is owed. Phase 6 is not built. The owner asked for a decision ("how to manage the services, I am thinking like a registry"); the decisions of table T1 to T7 were taken for him and stay his to overrule, point by point.
 **Date:** 2026-12-27
 **Deciders:** David (platform owner)
 
@@ -465,6 +465,97 @@ as `GET` when the payload is empty.
     are in the masked-read sweep. No tool for models uploads, deletes or
     adds: the read tools show the counts through `get_service`.
 
+### Builds, impact and the wizard (details of 2026-12-28, phase 5)
+
+Decisions 11, 13 and 16 say what phase 5 adds. The points below say how,
+and add what the owner asked for on 2026-12-28: "adding new service will be
+more advanced experience if it will be provided by wizard style".
+
+42. **Where a build is kept.** `builds` is a key of the service document:
+    `{environment: {version, source, set_by, set_at}}`, 50 environments a
+    service at most. Only the two build routes write it. `PUT
+    /services/{name}` neither takes it nor drops it: a body with `builds`
+    is a 422, like any unknown key, and a save keeps the stored builds as it
+    keeps `created_at`. `services.json` stays format 1: the key is additive
+    and a file without it reads as before.
+43. **The build routes.** `PUT /services/{name}/builds/{environment}` takes
+    `{version, source}`: `version` 1 to 200 characters, `source` 0 to 200.
+    The environment must be registered: an unknown name is a 400, so a
+    pipeline with a typing error is told. A `source` that is a URL with user
+    information is refused with a 422, like a link with a credential
+    (Decision 3). A 51st environment on one service is a 400. The store sets `set_by` from the
+    verified token (`sub`, else `email`) and `set_at`. A PUT with the stored
+    `version` and `source` writes nothing and keeps `set_by` and `set_at`:
+    they say who declared this build first, and when. `DELETE` on the same
+    path removes the entry and accepts any stored key, so the stale key of a
+    renamed environment can be cleared. A build write does not rebuild the
+    coverage index.
+44. **The stamp carries who declared.** An entry of the run stamp is
+    `{scenario_ids, build, source, set_by, set_at}` (Decision 12 named the
+    first three). The orchestrator reads the declared builds once when it
+    starts a run: one `GET /services`, only for a run that covers a service
+    and names a registry environment. A run on an inline environment has no
+    build: builds are keyed by registry environment names, as the status
+    board is. When the registry does not answer, the stamp holds nulls, the
+    log gets one WARNING and the run starts: a missing build never stops a
+    test. Nothing reads the registry for a build after the start.
+45. **Provenance reads the stamp.** `provenance()` gains `services`: one
+    entry `{service, build, source, set_by, set_at}` for every service of
+    the stamp, sorted by name, `[]` without a stamp. `system_under_test` is
+    `{build, source}` when the run covered exactly one service and that
+    service had a build; in every other case it stays as the caller gave it
+    (`null` today). A run that covered two services names no single system
+    under test, even when only one of them had a build. Both values enter
+    the content hash of a sign-off frozen from now on. A stored sign-off is
+    never hashed again, so the sign-offs from before the change keep their
+    hash and read as before, with no `services` key.
+46. **Impact.** `GET /services/{name}/impact` returns `service`, `depth`
+    (5 at most, `?depth=` may lower it), `truncated` (a dependent exists
+    beyond the depth), `services` (the service itself at depth 0, then every
+    service reached over `used by`, breadth first, each with `depth` and
+    `through`: the service it was reached from) and `scenarios` (every
+    scenario that covers one of them, once, with the services of the set it
+    covers, the `direct` / `via call` mark and the request mark). A visited
+    set makes a cycle harmless.
+47. **Run with dependents.** `CreateRunRequest.with_dependents`, a flag
+    that is valid only beside `service`: without `service` it is a 400. The
+    orchestrator then takes the scenarios from the impact route instead of
+    the service view. `service` stays the only selector (Decision 14). The
+    rule "never falls back to another selection" holds: a registry that
+    does not know the impact route is a 502, not a run of the service
+    alone. A schedule stores the flag with the request. The MCP tool
+    `run_scenario` and a workflow `run` node carry it too, so the four
+    entry points of Decision 14 keep one request shape.
+48. **A verdict names the build it judged.** A row of `GET
+    /services/status` gains `build`: the build in the stamp of the row's
+    run, read by a join, with no new column. The Services page compares it
+    with the build declared now. When they differ, the chip of that
+    environment says the declared build is not tested yet. This is the
+    reason to declare a build at all: the board stops saying "passed" for
+    a version it never saw.
+49. **No tool for models declares a build.** A declared build enters a
+    signed hash. `get_service` shows the builds; no tool in
+    `agent_toolkit.REGISTRY` or the MCP registry writes one
+    (`mcp-server/tests/test_no_contract_tool.py` gains the check).
+50. **A new service is created in a wizard.** "New service" opens
+    `/services/new/wizard` in the shell the connection wizards share
+    (ADR-0017 Decision 1). Four steps: *Identity* (title, name, owner,
+    contact, tier, lifecycle, description, tags, links), *Interfaces* (pick
+    from the registered connections; one that belongs to another service is
+    shown and can be moved, marked as a move), *Dependencies and builds*
+    (the services it calls; the build deployed in each environment),
+    *Review and create*. Steps 2 and 3 may stay empty. Nothing is written
+    before the last step. Create then writes in this order: the service,
+    the membership of each picked connection, each build. The membership
+    needs the service to exist (Decision 6), so the order is fixed. Each
+    write is listed with its result. When one fails the service exists, the
+    failed writes are named and can be tried again, and nothing is rolled
+    back. The last screen offers the next actions: open the service, upload
+    a contract when an `http` interface was picked, create a connection for
+    it. Editing a service stays the form that marks what differs from the
+    saved record. The path has three segments because `/services/<name>`
+    takes every two-segment path and `new` is a legal service name.
+
 ### Decisions taken for the owner
 
 | # | Taken | The other way |
@@ -485,6 +576,10 @@ as `GET` when the payload is empty.
 | T14 | The registry keeps what it read from a contract, not the document (Decision 33) | The uploaded file is stored and served back |
 | T15 | Deleting a connection keeps its contract (Decision 40) | A cascade |
 | T16 | The `http` adapter gains `query` and `body_omit` (Decision 37) | No worker change; optional query parameters cannot be sent and path parameters travel in the body |
+| T17 | A service is created in a wizard and edited in the form (Decision 50) | One form for both, or a wizard for both |
+| T18 | "Run with dependents" is a flag beside `service` (Decision 47) | The page sends the scenario ids of the impact view |
+| T19 | `system_under_test` is filled only when the run covered exactly one service (Decision 45) | The one covered service that has a build, whatever else the run reached |
+| T20 | A build is declared for a registered environment only (Decision 43) | Any key, as the override matrix accepts |
 
 ## Options considered
 
@@ -599,6 +694,36 @@ sends it as a path with the method guessed from the payload.
 | Writes the connection | yes, adds missing actions | no | no |
 | Homes of "what is sent" | 1 (the connection) | 2 | 2 |
 
+### Options for phase 5 (details of 2026-12-28)
+
+**How "Run with dependents" starts a run.**
+
+- **Option N: a flag beside `service` (chosen).** `with_dependents` on the
+  run request; the orchestrator reads the impact route. Pros: a schedule
+  and a workflow resolve the set at each start, so a dependency added later
+  is in the next run; the label and the stamp say what was asked. Cons: one
+  more key on four entry points.
+- **Option O: the page sends the scenario ids.** Pros: no orchestrator
+  change. Cons: the set is frozen in the browser; a schedule cannot use it;
+  the run looks like an ad-hoc pick of ids.
+- **Option P: a second selector `impact_of`.** Pros: one key says it. Cons:
+  a fifth selector with its own exclusion rule, for what is the fourth
+  selector with one more hop.
+
+**How a service is created in the portal.**
+
+- **Option Q: a wizard to create, the form to edit (chosen).** Pros: the
+  first registration is guided through the three things a record needs to
+  be useful (who it is, its interfaces, what it calls and which build
+  runs); the form keeps its changed-field marks for edits. Cons: two
+  screens write a service, so a new field is added in both.
+- **Option R: keep the form.** Pros: one screen. Cons: a new service ends
+  with a record and no interface; the next actions are found by reading
+  the guide.
+- **Option S: a wizard for create and edit.** Pros: one screen. Cons: an
+  edit of one field walks four steps, and the changed-field marks have no
+  place.
+
 ## Trade-off analysis
 
 | | A tags | B label | C record (chosen) | D stored lists | E project | F endpoints | G external |
@@ -700,8 +825,53 @@ sends it as a path with the method guessed from the payload.
 - Revisit: who may upload. Today any authenticated caller, like every
   other registry write (assessment item 9).
 
+**Details of 2026-12-28 (builds, impact, the wizard)**
+
+- Easier: a sign-off names the services its run covered and the build of
+  each, with who declared it and when.
+- Easier: after a deploy the board stops saying "passed" for a build it
+  never saw. The environment is marked "not tested yet" until a run
+  finishes there.
+- Easier: "this service changed, what do I run" is one button and one
+  request, `{service, with_dependents: true}`.
+- Easier: a new service is registered with its connections, dependencies
+  and builds in one guided flow.
+- Harder: a declared build is a statement, not a measurement. A pipeline
+  that declares the wrong version puts the wrong version in a signed
+  record. The page and the sign-off say "declared by" and never
+  "verified".
+- Harder: the stamp of a run has five keys an entry. A stamp written
+  before phase 5 has three; every reader takes the missing ones as null.
+- Harder: the sign-off hash now covers `services`. Two sign-offs of one run
+  differ in hash when one was frozen before the upgrade and one after.
+  Stored sign-offs are not touched.
+- Harder: a run start with a covered service costs one more registry read
+  (`GET /services`, 6 ms for 200 services, measured in process on
+  2026-12-28). It is not on any message path.
+- Harder: the wizard writes several documents and has no transaction. A
+  failed write leaves a service that exists with less than was asked. The
+  last step lists every write with its result and retries the rest.
+- Harder: rollback of the registry to a version before phase 5 loses
+  builds on the next save of a service, because that version rewrites the
+  document from the form's fields. Roll the portal back with it.
+- Revisit: `builds` is declared per environment name. An installation
+  where one environment hosts two deployments of a service (blue and
+  green) cannot say which one a run reached.
+- Revisit: a build read from the system itself (a version endpoint, a
+  header) instead of a declaration, as a check of the declared value.
+- Revisit: impact follows `depends_on` only. A dependency that exists in
+  traffic and that nobody recorded is not found; the network canvas knows
+  some of them.
+- Revisit: the status board reads the judged build through a join on the
+  run. When the run record is deleted the row reads `build: null`, and a
+  declared build then reads "not tested yet". That is the safe side; a
+  stored column would keep the value.
+
 **Out of scope here:**
 
+- Verifying a declared build against the running system.
+- A wizard for editing a service. Editing stays the form.
+- Rolling back the writes of the New service wizard.
 - Generating a mock or a simulator from a contract, and validating an
   answer against the contract's response schema.
 - Header, cookie and multipart parts of an operation.
@@ -1182,11 +1352,149 @@ PostgreSQL as the scenario store. The host click-through is owed.
 
 ### Phase 5 (was phase 3): dependencies and builds (M)
 
-16. [ ] `GET /services/{name}/impact`; "Run with dependents" on the page.
-17. [ ] `PUT /services/{name}/builds/{environment}`; Builds panel.
-18. [ ] `provenance()` gains `services` and fills `system_under_test`
-    (Decision 13); a test that a sign-off stored before this change still
-    reads; the report and the sign-off page show the list.
+Details decided 2026-12-28 (Decisions 42 to 50). Items 16 to 18 and 34 to
+38 built the same day, merged as PR #35. Verified on the
+build day, per package from `packages/`: scenario-service 603 passed (578
+before), orchestrator with report_service 845 (816 before), mcp-server 198
+(195 before), payprobe-assistant 73, agent-hub 276 (275 before, on a
+throwaway PostgreSQL), worker 1070 passed and 12 skipped (no worker file
+changed; `ruff check` clean); portal production build exit 0 with the 11
+warnings `main` has, `prettier --check` clean, model specs 82 passed
+(service models 23, wizard model 11, wizard shell 4, request models 22,
+contract models 22), run with a node shim because the portal has no test
+runner. Ten mutations of the new guards were each caught by a test: a
+record save that drops the builds, an identical build written again, a
+build for an unregistered environment, `with_dependents` without
+`service`, a fall back to the service alone, two services naming a system
+under test (this one survived first and got a test), a build the last run
+did not judge read as tested, a retry that repeats finished writes,
+members written before the service, any text taken from `?service=`.
+Clicked through headless (Chrome, 1440 and 1180 px, light and dark)
+against a scratch registry and orchestrator with a real HTTP target: the
+wizard end to end with one write failed on purpose and retried, and
+with the first write refused (nothing created, back to the steps, then
+created), a real run with dependents, its stamp, the board, a certify and
+the sign-off page, a newer build declared and marked not tested, a build
+refused by the form and a build cleared, a service with a build edited
+and saved (the build stays), the page against a registry and an
+orchestrator without the new fields. Measured in process
+on the same day, on the development Mac, with 200 services, 400
+connections and 1 000 one-step scenarios: the impact route 3.2 ms median
+for 63 services and 315 scenarios, `GET /services` 6 ms median. Not done:
+the host click-through against the running stack.
+
+16. [x] `GET /services/{name}/impact` (`service_routes.impact`, Decision
+    46) and "Run with dependents": `CreateRunRequest.with_dependents`,
+    `_service_scenario_ids(name, with_dependents)` in
+    `orchestrator/api/main.py`, the block "If this service changes" on the
+    page (`services/service-impact.component.ts`), the run control with
+    the flag (`service-run.component.ts`).
+    *Found while implementing:*
+    - The run answer echoes the flag (`CreateRunResponse.with_dependents`).
+      An orchestrator from before this phase ignores the unknown key and
+      starts the service alone. The page reads the echo: without it, it
+      stays on the service and says the run is narrower than asked, with a
+      link to it.
+    - An impact row carries the `direct` / `via call` mark. The block
+      says how many scenarios reach the set only through a call node,
+      because a run does not wire those steps yet (item 23).
+    - A dependent with no request and no scenario is named in a warning:
+      the run says nothing about it. A retired dependent is not named.
+    - A negative `depth` is a 400. `depth=0` is the service alone.
+    - The impact route is in the masked-read sweep
+      (`test_secrets_masked.py`). It returns names and counts only.
+17. [x] `PUT` and `DELETE /services/{name}/builds/{environment}`
+    (`service_store.set_build`, `delete_build`, Decisions 42 and 43) and
+    the Builds panel (`services/service-builds.component.ts`): per
+    environment the declared build, the build the last run judged and the
+    state, a form, and the pipeline call.
+    *Found while implementing:*
+    - `ServiceStore.update` rebuilt the document from the draft. It would
+      have dropped `builds` on every save of the form. It now keeps the
+      stored key, and a test holds it.
+    - The clear control stays on a build whose environment is not
+      registered any more, marked "not registered". The edit control does
+      not: the registry would refuse the write.
+    - A registry from before this phase sends no `builds` key. The panel
+      then says so and offers no form.
+    - `set_by` is `sub`, else `email`, else `unknown`. In a dev stack it
+      reads `dev`.
+34. [x] The stamp and the board (Decisions 44 and 48):
+    `_declared_builds` and `_service_stamp` in `orchestrator/api/main.py`,
+    `service_status` with the judged build in `run_store.py`, the dashed
+    chip "not tested" in `service-status.component.ts`.
+    *Found while implementing:*
+    - The registry is read only when the run covers a service and names a
+      registry environment. A run that reaches no registered service
+      costs nothing more.
+    - A board row from a run before this phase, and a row whose run
+      record was deleted, read `build: null`. A declared build then reads
+      "not tested yet", never "tested".
+    - An orchestrator from before this phase sends no `build` on a row.
+      The panel then shows the state "Unknown" for a declared build, and
+      the chip is not marked, instead of guessing.
+18. [x] `provenance()` gains `services` and fills `system_under_test`
+    (Decision 45, `report_service/provenance.py`); the certification HTML
+    has a "Services covered" row (`generators.py`); the sign-off page
+    lists the services as chips that open each service
+    (`run-monitor/run-signoff.component.ts`).
+    *Found while implementing:*
+    - Nothing in the code hashes a stored sign-off again, and no test
+      pins a hash value. A test reads a sign-off stored without the key
+      through `GET /signoffs/{id}` and its HTML and compares the hash.
+    - A certify of a run that reached two services, one with a build,
+      names no system under test. Verified against a real run.
+    - `version`, `source` and `set_by` are free text from any caller of
+      the build route and are printed in the certification HTML. All are
+      escaped and a source is never a link; a test holds it with markup
+      in each.
+    - Release-visible change (change control): the content of new
+      sign-offs grows by one key. Gate semantics, the verdict and the
+      immutability of ADR-0003 are unchanged.
+35. [x] The other entry points carry the flag (Decision 47): a schedule
+    stores it with the request and is refused at creation without
+    `service`; the MCP tool `run_scenario` has `with_dependents`; a
+    workflow `run` node accepts the key beside `service` and refuses it
+    alone or with a value that is not a boolean
+    (`agent-hub/agent_hub/runs.py`).
+36. [x] The New service wizard (Decision 50):
+    `services/service-wizard.component.ts`, `.model.ts`, `.scss`, the
+    route `services/new/wizard`. The shell of ADR-0017 gains three inputs
+    with defaults that keep the connection wizards as they are:
+    `backLink`, `backLabel`, `locked`.
+    *Found while implementing:*
+    - The last step freezes the plan when Create is pressed. A retry runs
+      the writes that are not done, in the same order.
+    - A membership is a save of the whole connection. Each pass of writes
+      reads the connections from the registry once, just before its first
+      membership (`ConnectionsService.fresh`), so it does not write back a
+      copy the page loaded minutes earlier and undo an action added since.
+      The window between that read and the write stays, as on every
+      connection save.
+    - While the writes run and afterwards the steps are locked: going
+      back would edit a service that already exists.
+    - When the first write fails nothing exists. The screen then offers
+      "Back to the steps".
+    - The review lists the identity and what the service depends on. The
+      connections and the builds are in the list of writes.
+    - The last screen offers four next actions, each only when it can
+      work: open the service, upload a contract (an `http` interface was
+      assigned), write a request (an interface was assigned), create a
+      connection. The last one opens the type picker with the service
+      carried: the four connection wizards and the full editor start with
+      the Service field set (`serviceFromUrl` in `wizard.model.ts`, the
+      query `?service=<name>&new=1` on `/connections`).
+    - The build step lists every registered environment, the bundled
+      ones too. With none registered it says so and the step stays empty.
+    - `service-form.component.ts` is now the edit form only.
+37. [x] No tool for models declares a build (Decision 49):
+    `mcp-server/tests/test_no_contract_tool.py` holds that no tool layer
+    names the build route and no registered tool has "build" in its name
+    except the two ISO 8583 encoders. The descriptions of `get_service`
+    (both registries) name `builds` and the judged `build`. The generated
+    MCP catalog did not change.
+38. [x] Docs: `docs/services.md`, ATLAS, `CLAUDE.md`, the README, the
+    skills, ADR-0003, the page guide and the Docs card.
 
 ### Phase 6 (was phase 5): bulk registration (S)
 

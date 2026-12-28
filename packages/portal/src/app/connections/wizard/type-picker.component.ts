@@ -2,6 +2,7 @@ import {
   ChangeDetectionStrategy,
   Component,
   EventEmitter,
+  Input,
   HostListener,
   Output,
 } from "@angular/core";
@@ -67,6 +68,7 @@ import {
                   <a
                     class="btn btn--primary btn--sm"
                     [routerLink]="t.wizard"
+                    [queryParams]="service ? { service: service } : {}"
                     (click)="closed.emit()"
                     >Guided setup</a
                   >
@@ -204,6 +206,9 @@ import {
 })
 export class ConnectionTypePickerComponent {
   readonly families = CONNECTION_FAMILIES;
+  /** The service the new connection starts in (the page was opened from a
+   *  service): the guided setups get it as `?service=`. */
+  @Input() service = "";
   @Output() readonly closed = new EventEmitter<void>();
   /** Open the full editor on a blank connection of this adapter. */
   @Output() readonly editor = new EventEmitter<AdapterImpl>();

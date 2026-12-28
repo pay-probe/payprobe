@@ -4,6 +4,7 @@ import {
   hostProblem,
   nameProblems,
   portProblem,
+  serviceFromUrl,
   slugName,
 } from "./wizard.model";
 
@@ -12,6 +13,21 @@ describe("wizard shell model", () => {
   it("slugs names like scenario-service", () => {
     expect(slugName("Acq Host-UAT")).toBe("acq_host_uat");
     expect(slugName("!!!")).toBe("connection");
+  });
+
+  it("reads the service a wizard was opened for from the address", () => {
+    expect(serviceFromUrl("/connections/new/kafka?service=card-switch")).toBe(
+      "card-switch",
+    );
+    expect(serviceFromUrl("/connections/new/nats?a=1&service=hsm#top")).toBe(
+      "hsm",
+    );
+    expect(serviceFromUrl("/connections/new/kafka")).toBe("");
+    // only a name the registry could hold is taken from an address
+    expect(serviceFromUrl("/connections/new/kafka?service=Card%20Switch")).toBe(
+      "",
+    );
+    expect(serviceFromUrl("/connections/new/kafka?service=x")).toBe("");
   });
 
   it("checks names, hosts, ports and server lists", () => {

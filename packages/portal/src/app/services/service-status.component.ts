@@ -8,8 +8,10 @@ import { RouterLink } from "@angular/router";
 
 import { IconComponent } from "../shared/ui/icon.component";
 import {
+  ServiceBuild,
   ServiceStatusRow,
   ago,
+  buildState,
   compactStatus,
   statusTitle,
   verdictIcon,
@@ -22,6 +24,10 @@ import {
  * the service. Color and icon say the verdict; the chip opens that run's
  * report. `compact` is the list-row form: no link (the row is a button),
  * at most three chips, the worst first.
+ *
+ * With `builds` (the record's declared builds) a chip whose verdict is about
+ * another build than the one declared now is dashed and says so
+ * (Decision 48): the verdict is true, and it is not about what is deployed.
  */
 @Component({
   selector: "app-service-status",
@@ -33,11 +39,20 @@ import {
       @for (r of short().shown; track r.environment) {
         <span
           class="st"
+          [class.st--stale]="stale(r)"
           [attr.data-tone]="tone(r.verdict)"
           [title]="title(r)"
-          [attr.aria-label]="r.environment + ': ' + r.verdict"
+          [attr.aria-label]="
+            r.environment +
+            ': ' +
+            r.verdict +
+            (stale(r) ? ', declared build not tested' : '')
+          "
         >
           <pp-icon [name]="icon(r.verdict)" [size]="11" />{{ r.environment }}
+          @if (stale(r)) {
+            <pp-icon name="clock" [size]="10" />
+          }
         </span>
       }
       @if (short().hidden) {
@@ -54,6 +69,7 @@ import {
       @for (r of rows(); track r.environment) {
         <a
           class="st st--full"
+          [class.st--stale]="stale(r)"
           [attr.data-tone]="tone(r.verdict)"
           [routerLink]="['/reports', r.run_id]"
           [title]="title(r) + ' Opens the run report.'"
@@ -61,8 +77,17 @@ import {
           <pp-icon [name]="icon(r.verdict)" [size]="13" />
           <strong>{{ r.environment }}</strong>
           <span>{{ r.verdict }}</span>
+          @if (r.build) {
+            <small class="mono">{{ r.build }}</small>
+          }
           @if (ago(r.finished_at)) {
             <small>{{ ago(r.finished_at) }}</small>
+          }
+          @if (stale(r)) {
+            <em class="st__stale"
+              ><pp-icon name="clock" [size]="11" />
+              {{ declared(r)?.version }} not tested</em
+            >
           }
         </a>
       }
@@ -100,8 +125,20 @@ import {
       .st[data-tone="danger"] {
         color: var(--color-danger, #dc2626);
       }
-      .st--more {
+      .st--more,
+      .st--stale {
         border-style: dashed;
+      }
+      .st__stale {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        font-style: normal;
+        font-size: 0.7rem;
+        color: var(--color-warning, #b4690e);
+      }
+      .mono {
+        font-family: var(--font-mono, ui-monospace, monospace);
       }
       .st--full {
         gap: 6px;
@@ -130,13 +167,24 @@ import {
 export class ServiceStatusComponent {
   readonly rows = input<readonly ServiceStatusRow[]>([]);
   readonly compact = input(false);
+  /** The declared builds of the service, by environment. */
+  readonly builds = input<Record<string, ServiceBuild> | undefined>(undefined);
   readonly short = computed(() => compactStatus(this.rows(), 3));
 
   readonly tone = verdictTone;
   readonly icon = verdictIcon;
   readonly ago = ago;
 
+  declared(r: ServiceStatusRow): ServiceBuild | undefined {
+    return this.builds()?.[r.environment];
+  }
+
+  /** The verdict is about another build than the one declared now. */
+  stale(r: ServiceStatusRow): boolean {
+    return buildState(this.declared(r), r) === "untested";
+  }
+
   title(r: ServiceStatusRow): string {
-    return statusTitle(r);
+    return statusTitle(r, Date.now(), this.declared(r));
   }
 }

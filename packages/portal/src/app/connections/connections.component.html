@@ -16,6 +16,7 @@
   </pp-page-header>
   @if (pickerOpen()) {
     <pp-connection-type-picker
+      [service]="newService()"
       (closed)="pickerOpen.set(false)"
       (editor)="pickerOpen.set(false); newConnection($event)"
     />

@@ -86,6 +86,18 @@ def service_verdicts(
     return out
 
 
+def _stamped_build(stamp: str | None, service: str) -> str | None:
+    """The build a run's stored stamp names for ``service``, or None."""
+    if not stamp:
+        return None
+    try:
+        entry = (json.loads(stamp) or {}).get(service)
+    except (ValueError, AttributeError):
+        return None
+    build = entry.get("build") if isinstance(entry, dict) else None
+    return str(build) if build else None
+
+
 def _counts(summary: dict | None) -> dict:
     """Roll up per-scenario outcomes for the registry list."""
     scenarios = (summary or {}).get("scenarios", []) or []
@@ -275,19 +287,33 @@ class RunStore:
         self, service: str | None = None, environment: str | None = None,
     ) -> list[dict]:
         """The board, by service then environment. A projection of run
-        history: nothing writes it except :meth:`record_service_status`."""
-        q = "SELECT service, environment, run_id, verdict, finished_at FROM service_status"
+        history: nothing writes it except :meth:`record_service_status`.
+
+        Each row carries ``build``: the build the row's run was stamped with
+        for that service (Decision 48), read from the run by a join. ``None``
+        when the run declared none, was stamped before phase 5 or is no
+        longer stored."""
+        q = (
+            "SELECT s.service, s.environment, s.run_id, s.verdict, s.finished_at, "
+            "r.services AS stamp FROM service_status s LEFT JOIN runs r ON r.id = s.run_id"
+        )
         where, params = [], []
         if service:
-            where.append("service = ?")
+            where.append("s.service = ?")
             params.append(service)
         if environment:
-            where.append("environment = ?")
+            where.append("s.environment = ?")
             params.append(environment)
         if where:
             q += " WHERE " + " AND ".join(where)
-        q += " ORDER BY service, environment"
-        return [dict(r) for r in self._conn.execute(q, params).fetchall()]
+        q += " ORDER BY s.service, s.environment"
+        rows = []
+        for r in self._conn.execute(q, params).fetchall():
+            row = dict(r)
+            stamp = row.pop("stamp", None)
+            row["build"] = _stamped_build(stamp, row["service"])
+            rows.append(row)
+        return rows
 
     def trend(self, days: int = 30, label: str | None = None) -> list[dict]:
         """Per-day run-outcome trend (the most recent ``days`` buckets with data).

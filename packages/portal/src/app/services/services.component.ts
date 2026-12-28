@@ -22,9 +22,11 @@ import { PageHeaderComponent } from "../shared/ui/page-header.component";
 import { RequestEditorComponent } from "./request-editor.component";
 import { contractName, coverageText } from "./contract.models";
 import { ServiceAssignComponent } from "./service-assign.component";
+import { ServiceBuildsComponent } from "./service-builds.component";
 import { ServiceContractComponent } from "./service-contract.component";
 import { ServiceFormComponent, describeError } from "./service-form.component";
 import { ServiceGuideComponent } from "./service-guide.component";
+import { ServiceImpactComponent } from "./service-impact.component";
 import { ServiceRequestsComponent } from "./service-requests.component";
 import { ServiceRunComponent } from "./service-run.component";
 import { ServiceStatusComponent } from "./service-status.component";
@@ -51,14 +53,7 @@ import { SERVICES_STYLES } from "./services.styles";
 const NO_STATUS: ServiceStatusRow[] = [];
 
 /** What the right pane shows. */
-type Pane =
-  | "none"
-  | "view"
-  | "edit"
-  | "new"
-  | "assign"
-  | "request"
-  | "contract";
+type Pane = "none" | "view" | "edit" | "assign" | "request" | "contract";
 
 /**
  * Services (ADR-0022): the systems under test. The list answers "what
@@ -81,8 +76,10 @@ type Pane =
     CardComponent,
     ServiceFormComponent,
     ServiceAssignComponent,
+    ServiceBuildsComponent,
     ServiceContractComponent,
     ServiceGuideComponent,
+    ServiceImpactComponent,
     ServiceRequestsComponent,
     ServiceRunComponent,
     ServiceStatusComponent,
@@ -302,6 +299,7 @@ type Pane =
                   <app-service-status
                     [compact]="true"
                     [rows]="statusRows(s.name)"
+                    [builds]="s.builds"
                   />
                 }
               </div>
@@ -327,20 +325,6 @@ type Pane =
 
         <section class="sv__pane">
           @switch (pane()) {
-            @case ("new") {
-              <pp-card
-                heading="New service"
-                subheading="Who the system is. Its addresses stay on its connections."
-              >
-                <app-service-form
-                  [record]="null"
-                  [owners]="svc.list()?.owners ?? []"
-                  [serviceNames]="svc.names()"
-                  (saved)="afterSave($event)"
-                  (cancelled)="closePane()"
-                />
-              </pp-card>
-            }
             @case ("edit") {
               @if (detail(); as d) {
                 <pp-card
@@ -576,7 +560,10 @@ type Pane =
                       />
                     </div>
                     @if (statusRows(d.name).length) {
-                      <app-service-status [rows]="statusRows(d.name)" />
+                      <app-service-status
+                        [rows]="statusRows(d.name)"
+                        [builds]="d.builds"
+                      />
                       @if (svc.boardError(); as be) {
                         <p class="muted note">
                           Not refreshed. {{ be }}
@@ -604,6 +591,14 @@ type Pane =
                       </p>
                     }
                   </div>
+
+                  <!-- builds: what is deployed, and what the last run judged -->
+                  <app-service-builds
+                    [service]="d.name"
+                    [builds]="d.builds"
+                    [status]="statusRows(d.name)"
+                    (changed)="refreshDetail()"
+                  />
 
                   <!-- the collection: the requests of the service -->
                   <app-service-requests
@@ -836,6 +831,15 @@ type Pane =
                         <span class="muted">no registered service</span>
                       }
                     </div>
+                    @if (d.used_by.length) {
+                      <app-service-impact
+                        [service]="d.name"
+                        [label]="d.title || d.name"
+                        [unsupported]="svc.boardMissing()"
+                        [revision]="d"
+                        (open)="select($event)"
+                      />
+                    }
                   </div>
                 </pp-card>
               } @else if (detailError()) {
@@ -1396,6 +1400,14 @@ export class ServicesComponent implements OnInit {
 
   async open(pane: "new" | "assign"): Promise<void> {
     if (!(await this.confirmDiscard())) return;
+    if (pane === "new") {
+      // a service is created in the wizard (ADR-0022 Decision 50)
+      this.agreedToLeave = true;
+      this.router
+        .navigate(["/services", "new", "wizard"])
+        .finally(() => (this.agreedToLeave = false));
+      return;
+    }
     this.pane.set(pane);
   }
 

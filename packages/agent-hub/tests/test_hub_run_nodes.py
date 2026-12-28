@@ -507,6 +507,30 @@ def test_a_run_node_may_select_by_service_and_still_needs_its_gate():
     assert runs.value_problems("scenario_run", {"service": ["a"], "environment_name": "uat"})
 
 
+def test_a_run_node_may_widen_a_service_to_its_dependents():
+    """ADR-0022 Decision 47: ``with_dependents`` is a flag beside ``service``,
+    not a selector. The orchestrator answers 400 for it without ``service``:
+    the same refusal at publish time."""
+    wide = {"service": "card-switch", "with_dependents": True, "environment_name": "uat"}
+    assert _problems(_gated_run(request=wide)) == []
+    assert runs.value_problems("scenario_run", wide) == []
+    for other in ({"scenario_ids": ["s"]}, {"project_id": "p"}):
+        bad = {"with_dependents": True, "environment_name": "uat", **other}
+        assert any("with_dependents" in p and "service" in p
+                   for p in _problems(_gated_run(request=bad))), other
+    # still a selector of its own
+    assert any("'service'" in p for p in _problems(
+        _gated_run(request={**wide, "set_id": "smoke"})))
+    # a rendered value is a boolean, not a word
+    for value in ("true", 1, ["x"]):
+        assert runs.value_problems("scenario_run", {**wide, "with_dependents": value}) == [
+            "with_dependents must be true or false"], value
+    assert runs.value_problems("scenario_run", {**wide, "with_dependents": False}) == []
+    # a load run takes no service, so it takes no dependents
+    assert any("not allowed" in p and "with_dependents" in p
+               for p in _problems(_gated_run(kind="load_run", request=wide)))
+
+
 def test_a_service_is_frozen_at_the_gate_as_a_name_and_sent_as_it_was_shown(client):
     wf = _gated_run(request={"service": "${inputs.service}", "environment_name": "${inputs.env}"})
     wf["inputs"] = {"env": "environment name", "service": "service name"}

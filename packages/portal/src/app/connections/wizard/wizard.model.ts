@@ -13,6 +13,15 @@ export function slugName(text: string): string {
   return s || "connection";
 }
 
+/** The service a link asked the new connection to belong to
+ *  (`?service=<name>`, set by the Services page and its wizard), or "". Only
+ *  a text the service registry could hold as a name is taken. */
+export function serviceFromUrl(url: string): string {
+  const query = url.split("#")[0].split("?")[1] ?? "";
+  const name = new URLSearchParams(query).get("service") ?? "";
+  return /^[a-z0-9][a-z0-9-]{1,62}$/.test(name) ? name : "";
+}
+
 /** Why a wizard's name cannot be used; empty = it can. */
 export function nameProblems(
   name: string,

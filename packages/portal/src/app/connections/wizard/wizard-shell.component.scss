@@ -71,6 +71,9 @@
     transparent
   );
 }
+.steps li.done.locked {
+  cursor: default;
+}
 .steps li.on {
   color: var(--color-text);
   font-weight: 600;

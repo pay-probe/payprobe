@@ -1,11 +1,14 @@
 import { HttpClient } from "@angular/common/http";
 import { Injectable, computed, inject, signal } from "@angular/core";
-import { Observable, tap } from "rxjs";
+import { Observable, map, tap } from "rxjs";
 
 import { RuntimeConfigService } from "../shared/runtime-config.service";
 import {
   ListFilter,
+  ServiceBody,
+  ServiceBuild,
   ServiceDetail,
+  ServiceImpact,
   ServiceList,
   ServiceRecord,
   ServiceStatusRow,
@@ -117,22 +120,53 @@ export class ServicesService {
     );
   }
 
-  create(
-    name: string,
-    body: Omit<ServiceRecord, "name">,
-  ): Observable<ServiceRecord> {
+  create(name: string, body: ServiceBody): Observable<ServiceRecord> {
     return this.http
       .post<ServiceRecord>(this.base, { name, ...body })
       .pipe(tap(() => this.reload()));
   }
 
-  save(
-    name: string,
-    body: Omit<ServiceRecord, "name">,
-  ): Observable<ServiceRecord> {
+  save(name: string, body: ServiceBody): Observable<ServiceRecord> {
     return this.http
       .put<ServiceRecord>(`${this.base}/${encodeURIComponent(name)}`, body)
       .pipe(tap(() => this.reload()));
+  }
+
+  /** "This service changed, what do I run" (Decision 46). A registry older
+   *  than phase 5 answers 404. */
+  impact(name: string): Observable<ServiceImpact> {
+    return this.http.get<ServiceImpact>(
+      `${this.base}/${encodeURIComponent(name)}/impact`,
+    );
+  }
+
+  /** Declare the build deployed in one registered environment (Decision 43). */
+  setBuild(
+    name: string,
+    environment: string,
+    body: { version: string; source: string },
+  ): Observable<ServiceBuild> {
+    return this.http
+      .put<ServiceBuild>(this.buildUrl(name, environment), body)
+      .pipe(tap(() => this.reload()));
+  }
+
+  deleteBuild(name: string, environment: string): Observable<void> {
+    return this.http
+      .delete<void>(this.buildUrl(name, environment))
+      .pipe(tap(() => this.reload()));
+  }
+
+  private buildUrl(name: string, environment: string): string {
+    return `${this.base}/${encodeURIComponent(name)}/builds/${encodeURIComponent(environment)}`;
+  }
+
+  /** The names of the registry's environments: a build is declared for one
+   *  of these (bundled environments are not in the registry). */
+  registryEnvironments(): Observable<string[]> {
+    return this.http
+      .get<{ name: string }[]>(`${this.cfg.scenarioApiBase}/environments`)
+      .pipe(map((list) => (list ?? []).map((e) => e.name).sort()));
   }
 
   remove(name: string): Observable<void> {
