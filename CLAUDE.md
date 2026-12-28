@@ -454,8 +454,8 @@ in `docs/adr/`.
   `with_dependents` on `POST /runs`, schedules, the MCP `run_scenario` and
   workflow `run` nodes, the Builds panel and the block "If this service
   changes" on the Services page, and the New service wizard at
-  `/services/new/wizard` in the shell of ADR-0017) built 2026-12-28 on
-  `feat/adr-0022-builds-impact`, backend green (scenario-service 603,
+  `/services/new/wizard` in the shell of ADR-0017) built 2026-12-28, merged the same day
+  (PR #35), backend green (scenario-service 603,
   orchestrator + report 845, mcp-server 198, payprobe-assistant 73,
   agent-hub 276, worker 1070), portal build clean and clicked through
   headless against a scratch stack with a real run and a certify, host

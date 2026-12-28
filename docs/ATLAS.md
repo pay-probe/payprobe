@@ -802,8 +802,8 @@ requests, a request being a scenario with one action step; phase 3 merged
 Send of one step with the run's own build, the Requests section and the
 request editor; phase 4 merged 2026-12-28 (PR #34): an OpenAPI 3 contract per `http` connection, its operations offered
 as requests, operation coverage, the action keys `query` and `body_omit`;
-the gRPC, ISO 8583 and Avro contract kinds are open; phase 5 built
-2026-12-28 on `feat/adr-0022-builds-impact`: a declared build per service
+the gRPC, ISO 8583 and Avro contract kinds are open; phase 5 merged
+2026-12-28 (PR #35): a declared build per service
 and environment, frozen into the run stamp and named by the sign-off, the
 judged build on the status board, the impact view with "Run with
 dependents", the New service wizard; bulk registration is phase 6). The finished build specs of the major
