@@ -485,7 +485,11 @@ def _list_services(ctx: ToolContext, args: dict) -> Any:
        "`target`, `action` and number of `checks`: the requests of the "
        "service), what it depends on, what depends on it, and `status`: per "
        "environment, the verdict of the last finished run that covered it "
-       "(passed, blocked, error or failed) with its run id. Coverage is a "
+       "(passed, blocked, error or failed) with its run id and `build`, the "
+       "build that run judged. `builds` on the record is the build declared "
+       "per environment (version, source, set_by, set_at); a person or a "
+       "deploy pipeline declares it. When `status` names another build than "
+       "`builds`, the declared build is not tested yet. Coverage is a "
        "forecast from the registry; `status` is what runs recorded.",
        _obj({"name": _STR}, ["name"]))
 def _get_service(ctx: ToolContext, args: dict) -> Any:

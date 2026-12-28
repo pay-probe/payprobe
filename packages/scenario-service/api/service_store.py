@@ -13,7 +13,13 @@ A service holds no address and no secret, so this store does not encrypt and
 Stored as one JSON document (``SERVICES`` env var or ``services.json`` beside
 the other registries; ``:memory:`` in tests)::
 
-    {"format": 1, "services": {name: {title, owner, tier, ...}}}
+    {"format": 1, "services": {name: {title, owner, tier, ..., builds}}}
+
+``builds`` says which build of the service is deployed in an environment
+(Decision 42): ``{environment: {version, source, set_by, set_at}}``. It is
+declared by a caller and verified by nothing. Only :meth:`ServiceStore.set_build`
+and :meth:`ServiceStore.delete_build` write it; a save of the record keeps it.
+The key is additive: a file written before it existed reads as before.
 
 ``format`` is the shape version. A file with a higher number was written by a
 newer release: the store refuses to load it instead of dropping what it does
@@ -50,6 +56,9 @@ LIFECYCLES: tuple[str, ...] = ("planned", "active", "deprecated", "retired")
 MAX_TAGS = 20
 MAX_LINKS = 20
 MAX_DEPENDS_ON = 50
+#: Environments a service may hold a declared build for.
+MAX_BUILDS = 50
+MAX_BUILD_TEXT = 200
 
 
 def check_name(name: str) -> str:
@@ -135,6 +144,62 @@ class ServiceDraft(BaseModel):
         return out
 
 
+class BuildDraft(BaseModel):
+    """What a caller declares: the build deployed in one environment."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: A version, a tag, a commit: whatever names the build for its owner.
+    version: str = Field(min_length=1, max_length=MAX_BUILD_TEXT)
+    #: Where the value comes from (a pipeline, a repository, a person's note).
+    source: str = Field(default="", max_length=MAX_BUILD_TEXT)
+
+    @field_validator("version", "source")
+    @classmethod
+    def _one_line(cls, v: str) -> str:
+        text = str(v).strip()
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+            raise ValueError("no control characters (one line of text)")
+        return text
+
+    @field_validator("version")
+    @classmethod
+    def _not_blank(cls, v: str) -> str:
+        if not v:
+            raise ValueError("version must not be blank")
+        return v
+
+    @field_validator("source")
+    @classmethod
+    def _no_credential(cls, v: str) -> str:
+        """A source may be a URL (a pipeline run, a commit). Like a link, it
+        must not carry user information: the record holds no credential."""
+        if "://" not in v:
+            return v
+        try:
+            parts = urlsplit(v)
+        except ValueError:
+            return v
+        if parts.username is not None or parts.password is not None:
+            raise ValueError(
+                "source must not carry user information (user:password@host): "
+                "a service record holds no credential"
+            )
+        return v
+
+
+class ServiceBuild(BaseModel):
+    """A stored build declaration. ``set_by`` and ``set_at`` say who declared
+    this version first, and when; the store sets both."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    version: str = ""
+    source: str = ""
+    set_by: str = ""
+    set_at: str | None = None
+
+
 class ServiceCreate(ServiceDraft):
     name: str
 
@@ -152,6 +217,8 @@ class Service(ServiceDraft):
     name: str
     created_at: str | None = None
     updated_at: str | None = None
+    #: Declared build per environment (Decision 42). Not part of the draft.
+    builds: dict[str, ServiceBuild] = Field(default_factory=dict)
 
 
 class ServiceExists(Exception):
@@ -164,6 +231,16 @@ class UnknownDependency(ValueError):
     def __init__(self, names: list[str]) -> None:
         super().__init__(f"depends_on names no registered service: {', '.join(names)}")
         self.names = names
+
+
+class TooManyBuilds(ValueError):
+    """A service holds a build for ``MAX_BUILDS`` environments already."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(
+            f"service '{name}' holds a build for {MAX_BUILDS} environments, the most "
+            "it may; delete one first"
+        )
 
 
 class ServiceInUse(Exception):
@@ -274,9 +351,64 @@ class ServiceStore:
                 "created_at": existing.get("created_at"),
                 "updated_at": _now(),
             }
+            # the draft does not carry the builds: a save of the record keeps them
+            if existing.get("builds"):
+                doc["builds"] = existing["builds"]
             self._services[name] = doc
             self._save()
         return Service(name=name, **doc)
+
+    def set_build(
+        self, name: str, environment: str, draft: BuildDraft, set_by: str
+    ) -> ServiceBuild:
+        """Declare the build of ``name`` deployed in ``environment``.
+
+        The same ``version`` and ``source`` as stored writes nothing:
+        ``set_by`` and ``set_at`` keep saying who declared this build first.
+        ``KeyError`` when the service is not registered."""
+        with self._lock:
+            doc = self._services.get(name)
+            if doc is None:
+                raise KeyError(name)
+            builds = dict(doc.get("builds") or {})
+            stored = builds.get(environment)
+            if (
+                isinstance(stored, dict)
+                and stored.get("version") == draft.version
+                and (stored.get("source") or "") == draft.source
+            ):
+                return ServiceBuild(**stored)
+            if environment not in builds and len(builds) >= MAX_BUILDS:
+                raise TooManyBuilds(name)
+            entry = {
+                "version": draft.version,
+                "source": draft.source,
+                "set_by": set_by,
+                "set_at": _now(),
+            }
+            builds[environment] = entry
+            # a new dictionary, so a reader that holds the old document keeps it whole
+            self._services[name] = {**doc, "builds": builds}
+            self._save()
+        return ServiceBuild(**entry)
+
+    def delete_build(self, name: str, environment: str) -> bool:
+        """Remove a declared build. ``False`` when none was stored for the
+        environment; ``KeyError`` when the service is not registered."""
+        with self._lock:
+            doc = self._services.get(name)
+            if doc is None:
+                raise KeyError(name)
+            builds = dict(doc.get("builds") or {})
+            if environment not in builds:
+                return False
+            builds.pop(environment)
+            fresh = {k: v for k, v in doc.items() if k != "builds"}
+            if builds:
+                fresh["builds"] = builds
+            self._services[name] = fresh
+            self._save()
+        return True
 
     def delete(self, name: str, connections: list[str] | None = None) -> None:
         """Delete a service. Refused while a connection names it (the caller

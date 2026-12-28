@@ -81,6 +81,10 @@ SERVICE_SCENARIOS = {
 }
 
 
+#: a stamp entry of a service that declared no build
+NO_BUILD = {"build": None, "source": None, "set_by": None, "set_at": None}
+
+
 def _http_error(url: str, status: int, body: dict) -> httpx.HTTPStatusError:
     request = httpx.Request("GET", url)
     return httpx.HTTPStatusError(
@@ -91,7 +95,11 @@ def _http_error(url: str, status: int, body: dict) -> httpx.HTTPStatusError:
 def registry(monkeypatch):
     """A scenario-service that holds the fixtures above. ``state['down']``
     makes every read fail like an unreachable host."""
-    state = {"down": False, "services": copy.deepcopy(SERVICE_SCENARIOS), "route": True}
+    state = {"down": False, "services": copy.deepcopy(SERVICE_SCENARIOS), "route": True,
+             # phase 5: {service: {environment: build}}, the impact view per
+             # service, and whether the registry knows those two answers
+             "builds": {}, "impact": {}, "impact_route": True, "list_down": False,
+             "reads": []}
     conns = {c["name"]: c for c in CONNECTIONS}
 
     async def fake_get(url):
@@ -99,6 +107,22 @@ def registry(monkeypatch):
             raise httpx.ConnectError("connection refused", request=httpx.Request("GET", url))
         path = url.split("://", 1)[-1].split("/", 1)[-1].split("?", 1)[0]
         parts = path.split("/")
+        state["reads"].append(path)
+        if path == "services":
+            if state["list_down"]:
+                raise httpx.ConnectError("connection refused", request=httpx.Request("GET", url))
+            if not state["route"]:
+                raise _http_error(url, 404, {"detail": "Not Found"})
+            return {"services": [
+                {"name": n, "builds": copy.deepcopy(state["builds"].get(n, {}))}
+                for n in sorted(set(state["services"]) | set(state["builds"]))]}
+        if parts[0] == "services" and len(parts) == 3 and parts[2] == "impact":
+            if not (state["route"] and state["impact_route"]):
+                raise _http_error(url, 404, {"detail": "Not Found"})
+            if parts[1] not in state["services"]:
+                raise _http_error(url, 404, {"detail": f"no service '{parts[1]}'"})
+            return {"service": parts[1],
+                    "scenarios": [{"id": i} for i in state["impact"].get(parts[1], [])]}
         if path == "connections":
             return copy.deepcopy(CONNECTIONS)
         if path == "participant-groups":
@@ -141,9 +165,9 @@ async def test_the_stamp_names_what_each_scenario_reaches(registry):
     }
     # an http node dials a typed URL, and "plain" names no service: neither is stamped
     assert m._service_stamp(covers) == {
-        "issuer-a": {"scenario_ids": ["sc-group"], "build": None, "source": None},
-        "issuer-b": {"scenario_ids": ["sc-group"], "build": None, "source": None},
-        "switch": {"scenario_ids": ["sc-bare", "sc-pick"], "build": None, "source": None},
+        "issuer-a": {"scenario_ids": ["sc-group"], **NO_BUILD},
+        "issuer-b": {"scenario_ids": ["sc-group"], **NO_BUILD},
+        "switch": {"scenario_ids": ["sc-bare", "sc-pick"], **NO_BUILD},
     }
 
 
@@ -385,7 +409,8 @@ def test_the_board_keeps_the_run_that_finished_last():
     store.record_service_status("run-1", "uat", {"switch": "failed"}, "2026-12-27T10:05:00+00:00")
     assert store.service_status() == [{
         "service": "switch", "environment": "uat", "run_id": "run-2",
-        "verdict": "passed", "finished_at": "2026-12-27T10:06:00+00:00"}]
+        "verdict": "passed", "finished_at": "2026-12-27T10:06:00+00:00",
+        "build": None}]  # no run row is stored for it: the build is unknown
     store.record_service_status("run-3", "uat", {"switch": "failed", "hsm": "passed"},
                                 "2026-12-27T10:07:00+00:00")
     store.record_service_status("run-4", "sit", {"switch": "blocked"}, "2026-12-27T10:08:00+00:00")
@@ -439,7 +464,7 @@ async def test_a_finished_run_is_stamped_and_filed_on_the_board(registry):
     assert green.status == "passed"
     detail = m.run_store.get(green.id)
     assert detail["services"] == {
-        "switch": {"scenario_ids": ["sc-bare", "sc-pick"], "build": None, "source": None}}
+        "switch": {"scenario_ids": ["sc-bare", "sc-pick"], **NO_BUILD}}
     assert "services" not in detail["summary"]  # the summary is what a sign-off hashes
 
     red = await _run(scenario_ids=["sc-red", "sc-pick"])
@@ -501,3 +526,168 @@ def test_a_board_that_cannot_be_written_does_not_fail_the_run(registry, monkeypa
     with caplog.at_level("WARNING"):
         m._record_service_status(rec)
     assert "service status board was not updated" in caplog.text
+
+
+# -- phase 5: the declared build in the stamp (Decision 44) ---------------------------
+
+BUILD = {"version": "4.2.0", "source": "pipeline 811", "set_by": "anna",
+         "set_at": "2026-12-28T09:00:00+00:00"}
+STAMPED = {"build": "4.2.0", "source": "pipeline 811", "set_by": "anna",
+           "set_at": "2026-12-28T09:00:00+00:00"}
+
+
+async def test_the_stamp_names_the_build_declared_for_the_environment_of_the_run(registry):
+    registry["builds"] = {"switch": {"mock": BUILD, "uat": {**BUILD, "version": "9.9.9"}},
+                          "fraud-api": {"uat": BUILD}}  # declared for another environment
+    rec = await _run(scenario_ids=["sc-pick", "sc-red"])
+    assert m.run_store.get(rec.id)["services"] == {
+        "fraud-api": {"scenario_ids": ["sc-red"], **NO_BUILD},
+        "switch": {"scenario_ids": ["sc-pick"], **STAMPED},
+    }
+
+
+async def test_the_stamp_is_frozen_when_the_run_starts(registry):
+    registry["builds"] = {"switch": {"mock": BUILD}}
+    rec = await _run(service="switch")
+    registry["builds"]["switch"]["mock"] = {**BUILD, "version": "4.3.0"}  # deployed afterwards
+    assert m.run_store.get(rec.id)["services"]["switch"]["build"] == "4.2.0"
+    later = await _run(service="switch")
+    assert m.run_store.get(later.id)["services"]["switch"]["build"] == "4.3.0"
+
+
+async def test_a_run_on_an_inline_environment_has_no_build(registry):
+    registry["builds"] = {"switch": {"mock": BUILD, "uat": BUILD}}
+    env = {"name": "uat", "mode": "mock", "adapters": {}}
+    resp = await m.create_run(m.CreateRunRequest(
+        environment=env, environment_name="uat", scenario_ids=["sc-pick"]))
+    await m.RUNS[resp.run_id].task
+    assert m.run_store.get(resp.run_id)["services"] == {
+        "switch": {"scenario_ids": ["sc-pick"], **NO_BUILD}}
+    assert "services" not in registry["reads"]  # and the registry was not asked
+
+
+async def test_a_run_that_covers_no_service_does_not_read_the_builds(registry):
+    rec = await _run(scenario_ids=["sc-plain"])
+    assert rec.services == {} and "services" not in registry["reads"]
+    await _run(scenario_ids=["sc-pick"])
+    assert registry["reads"].count("services") == 1  # one read a run start
+
+
+@pytest.mark.parametrize("broken", ["list_down", "older"])
+async def test_a_registry_that_cannot_name_the_builds_does_not_stop_the_run(
+        registry, caplog, broken):
+    registry["builds"] = {"switch": {"mock": BUILD}}
+    if broken == "older":
+        registry["route"] = False  # a scenario-service from before the registry
+    else:
+        registry["list_down"] = True
+    with caplog.at_level("WARNING"):
+        rec = await _run(scenario_ids=["sc-pick"])
+    assert rec.status == "passed"
+    assert m.run_store.get(rec.id)["services"] == {
+        "switch": {"scenario_ids": ["sc-pick"], **NO_BUILD}}
+    assert "stamped without a build" in caplog.text
+
+
+def test_a_build_without_a_version_is_no_build():
+    covers = {"a": ["switch"]}
+    assert m._service_stamp(covers, {"switch": {"source": "ci", "set_by": "x"}}) == {
+        "switch": {"scenario_ids": ["a"], **NO_BUILD}}
+    assert m._service_stamp(covers, {"switch": {"version": "1"}}) == {
+        "switch": {"scenario_ids": ["a"], "build": "1", "source": None,
+                   "set_by": None, "set_at": None}}
+
+
+# -- phase 5: the board names the build a verdict judged (Decision 48) ----------------
+
+
+async def test_a_board_row_names_the_build_its_run_judged(registry):
+    registry["builds"] = {"switch": {"mock": BUILD}}
+    rec = await _run(scenario_ids=["sc-pick", "sc-red"])
+    registry["builds"]["switch"]["mock"] = {**BUILD, "version": "4.3.0"}  # not run yet
+    with TestClient(m.app) as c:
+        rows = {r["service"]: r for r in c.get("/services/status").json()}
+    assert rows["switch"]["build"] == "4.2.0" and rows["switch"]["run_id"] == rec.id
+    assert rows["fraud-api"]["build"] is None
+    assert set(rows["switch"]) == {
+        "service", "environment", "run_id", "verdict", "finished_at", "build"}
+
+
+def test_a_board_row_of_a_run_stamped_before_the_builds_reads_no_build():
+    store = RunStore(":memory:")
+    store.create("old", "uat", 1, services={"switch": {"scenario_ids": ["a"]}})
+    store.record_service_status("old", "uat", {"switch": "passed"})
+    store.record_service_status("gone", "sit", {"switch": "passed"})  # its run row is not stored
+    assert [(r["environment"], r["build"]) for r in store.service_status("switch")] == [
+        ("sit", None), ("uat", None)]
+
+
+# -- phase 5: run with dependents (Decision 47) ----------------------------------------
+
+
+async def test_a_run_with_dependents_runs_the_scenarios_of_the_impact_view(registry):
+    registry["impact"] = {"switch": ["sc-pick", "sc-bare", "sc-red"]}
+    _env, scs, label, covers = await m._resolve_run_covered(
+        _req(service="switch", with_dependents=True))
+    assert [s["id"] for s in scs] == ["sc-pick", "sc-bare", "sc-red"]
+    assert label == "service: switch with dependents"
+    assert covers == {"sc-pick": ["switch"], "sc-bare": ["switch"], "sc-red": ["fraud-api"]}
+    # without the flag: the service alone, as before
+    _env, scs, label, _covers = await m._resolve_run_covered(_req(service="switch"))
+    assert [s["id"] for s in scs] == ["sc-pick", "sc-bare"] and label == "service: switch"
+
+
+async def test_with_dependents_needs_a_service(registry):
+    for other in ({}, {"scenario_ids": ["sc-pick"]}, {"project_id": "p1"}):
+        with pytest.raises(HTTPException) as exc:
+            await m._resolve_run_covered(_req(with_dependents=True, **other))
+        assert exc.value.status_code == 400 and "with_dependents" in exc.value.detail
+
+
+async def test_a_run_with_dependents_never_falls_back_to_the_service_alone(registry):
+    registry["impact"] = {"switch": ["sc-pick"]}
+    registry["impact_route"] = False  # a registry from before phase 5
+    with pytest.raises(HTTPException) as exc:
+        await m._resolve_run_covered(_req(service="switch", with_dependents=True))
+    assert exc.value.status_code == 502 and "no impact route" in exc.value.detail
+    registry["impact_route"] = True
+    with pytest.raises(HTTPException) as exc:
+        await m._resolve_run_covered(_req(service="ghost", with_dependents=True))
+    assert exc.value.status_code == 404
+    with pytest.raises(HTTPException) as exc:  # registered, nothing covers it or a dependent
+        await m._resolve_run_covered(_req(service="idle", with_dependents=True))
+    assert exc.value.status_code == 400 and "or a service that depends on it" in exc.value.detail
+
+
+async def test_a_schedule_keeps_the_flag_and_resolves_the_dependents_at_each_firing(registry):
+    registry["impact"] = {"switch": ["sc-pick", "sc-red"]}
+    sched = {"kind": "run", "label": "switch and dependents",
+             "request": {"service": "switch", "with_dependents": True,
+                         "environment_name": "mock"}}
+    run_id = await m._trigger_schedule(sched)
+    await m.RUNS[run_id].task
+    assert sorted(m.run_store.get(run_id)["services"]) == ["fraud-api", "switch"]
+    registry["impact"]["switch"] = ["sc-pick"]  # the dependency was removed since
+    run_id = await m._trigger_schedule(sched)
+    await m.RUNS[run_id].task
+    assert sorted(m.run_store.get(run_id)["services"]) == ["switch"]
+
+
+def test_a_schedule_with_the_flag_and_no_service_is_refused_when_saved(registry):
+    with TestClient(m.app) as c:
+        bad = c.post("/schedules", json={
+            "label": "x", "interval_sec": 3600,
+            "request": {"with_dependents": True, "environment_name": "mock"}})
+        assert bad.status_code == 400 and "with_dependents" in bad.json()["detail"]
+
+
+async def test_the_answer_says_that_the_dependents_were_taken(registry):
+    """An orchestrator from before the flag ignores it and answers without
+    the key: the page reads the echo to know which run it started."""
+    registry["impact"] = {"switch": ["sc-pick"]}
+    wide = await m.create_run(_req(service="switch", with_dependents=True))
+    await m.RUNS[wide.run_id].task
+    assert wide.with_dependents is True
+    plain = await m.create_run(_req(service="switch"))
+    await m.RUNS[plain.run_id].task
+    assert plain.with_dependents is False

@@ -471,6 +471,10 @@ class CreateRunRequest(BaseModel):
     #: selector of its own: with ``scenarios``, ``scenario_ids``, ``project_id``
     #: or ``set_id`` beside it the request is a 400.
     service: str | None = None
+    #: ADR-0022 Decision 47: beside ``service``, also run the scenarios of
+    #: every service that depends on it (the registry's impact view). Not a
+    #: selector: without ``service`` the request is a 400.
+    with_dependents: bool = False
     label: str | None = None                        # human label for the registry
     debug: bool = False                             # start a step-through debug run
     breakpoints: list[str] = []                     # node ids to pause at
@@ -485,6 +489,10 @@ class CreateRunRequest(BaseModel):
 class CreateRunResponse(BaseModel):
     run_id: str
     status: str
+    #: Echo of the request's flag (ADR-0022 Decision 47). An orchestrator from
+    #: before the flag ignores it and answers without this key, so a caller
+    #: can tell that the run covers the service alone.
+    with_dependents: bool = False
 
 
 class FlowDebugRunRequest(BaseModel):
@@ -1498,6 +1506,9 @@ def _service_selector_problem(body: Any) -> str | None:
     (ADR-0022 Decision 14). ``body`` is a request model or its stored dict."""
     get = body.get if isinstance(body, dict) else lambda k: getattr(body, k, None)
     if not get("service"):
+        if get("with_dependents"):
+            return ("'with_dependents' widens a run by service: name the 'service', "
+                    "or remove 'with_dependents'")
         return None
     # an empty inline list still says "run exactly these": it is a selector
     other = [k for k in _RUN_SELECTORS if get(k) or (k == "scenarios" and get(k) is not None)]
@@ -1507,16 +1518,28 @@ def _service_selector_problem(body: Any) -> str | None:
     return None
 
 
-async def _service_scenario_ids(name: str) -> list[str]:
+async def _service_scenario_ids(name: str, with_dependents: bool = False) -> list[str]:
     """The scenarios that cover a registered service, from the registry's
-    index (ADR-0022 Decision 14). Every failure is an error for the caller:
-    a run by service never falls back to another selection."""
+    index (ADR-0022 Decision 14). With ``with_dependents`` the scenarios of
+    its impact view: the service and every service that depends on it
+    (Decision 47). Every failure is an error for the caller: a run by service
+    never falls back to another selection, and a run with dependents never
+    falls back to the service alone."""
     import httpx
+    url = f"{SCENARIO_API_URL}/services/{quote(name, safe='')}"
+    if with_dependents:
+        url += "/impact"
     try:
-        doc = await _http_get_json(f"{SCENARIO_API_URL}/services/{quote(name, safe='')}")
+        doc = await _http_get_json(url)
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 404 and not _is_missing_route(exc.response):
             raise HTTPException(404, f"no service '{name}' in the service registry") from exc
+        if with_dependents and exc.response.status_code == 404:
+            raise HTTPException(
+                502, "scenario-service has no impact route (older version): the "
+                     f"dependents of service '{name}' could not be read and the run "
+                     "was not started. Upgrade scenario-service, or run the service "
+                     "without 'with_dependents'") from exc
         raise HTTPException(
             502, f"scenario-service HTTP {exc.response.status_code} on the service "
                  f"registry: the scenarios of service '{name}' could not be read") from exc
@@ -1528,9 +1551,45 @@ async def _service_scenario_ids(name: str) -> list[str]:
     ids = [str(r["id"]) for r in rows or [] if isinstance(r, dict) and r.get("id")]
     if not ids:
         raise HTTPException(
-            400, f"no scenario covers service '{name}': give a step a connection "
+            400, f"no scenario covers service '{name}'"
+                 + (" or a service that depends on it" if with_dependents else "")
+                 + ": give a step a connection "
                  "of this service, or make one of its connections the default of its type")
     return ids
+
+
+#: The keys of a declared build the run stamp keeps beside ``build``.
+_BUILD_KEYS = ("source", "set_by", "set_at")
+
+
+async def _declared_builds(
+    environment_name: str | None, covers: dict[str, list[str]],
+) -> dict[str, dict]:
+    """The build each covered service declares for the run's environment
+    (ADR-0022 Decision 44): ``{service: {version, source, set_by, set_at}}``.
+
+    One registry read when a run starts, only for a run on a registry
+    environment that covers a service. A registry that does not answer gives
+    no build and one WARNING: a missing build never stops a test. Nothing
+    reads the registry for a build after this."""
+    names = {svc for reached in covers.values() for svc in reached}
+    if not environment_name or not names:
+        return {}
+    try:
+        doc = await _http_get_json(f"{SCENARIO_API_URL}/services")
+    except Exception as exc:  # noqa: BLE001 - the run starts without a build
+        log.warning(
+            "the declared builds of %s could not be read from the service registry "
+            "(%s): the run is stamped without a build", ", ".join(sorted(names)), exc)
+        return {}
+    out: dict[str, dict] = {}
+    for svc in (doc.get("services") if isinstance(doc, dict) else None) or []:
+        if not isinstance(svc, dict) or svc.get("name") not in names:
+            continue
+        build = (svc.get("builds") or {}).get(environment_name)
+        if isinstance(build, dict) and build.get("version"):
+            out[str(svc["name"])] = build
+    return out
 
 
 def _services_covered(
@@ -1577,18 +1636,30 @@ def _services_covered(
     return out
 
 
-def _service_stamp(covers: dict[str, list[str]]) -> dict:
-    """The stamp stored on a run: ``{service: {scenario_ids, build, source}}``.
-    ``build`` and ``source`` are the declared build under test; nothing
-    records one before phase 3, so both are null."""
+def _service_stamp(
+    covers: dict[str, list[str]], builds: dict[str, dict] | None = None,
+) -> dict:
+    """The stamp stored on a run:
+    ``{service: {scenario_ids, build, source, set_by, set_at}}``.
+
+    ``build`` is the version the service declared for the run's environment
+    when the run started (:func:`_declared_builds`), with where the value
+    came from, who declared it and when. All four are null when no build was
+    declared. A stamp written before phase 5 holds the first three keys."""
     by_service: dict[str, list[str]] = {}
     for sid, names in covers.items():
         for name in names:
             by_service.setdefault(name, []).append(sid)
-    return {
-        name: {"scenario_ids": sorted(ids), "build": None, "source": None}
-        for name, ids in sorted(by_service.items())
-    }
+    out: dict[str, dict] = {}
+    for name, ids in sorted(by_service.items()):
+        declared = (builds or {}).get(name) or {}
+        version = declared.get("version")
+        entry: dict = {"scenario_ids": sorted(ids), "build": str(version) if version else None}
+        for key in _BUILD_KEYS:
+            value = declared.get(key) if version else None
+            entry[key] = str(value) if value else None
+        out[name] = entry
+    return out
 
 
 async def _resolve_run(
@@ -1618,9 +1689,11 @@ async def _resolve_run_covered(
         _refuse_attack_content("this run", env=env)
 
     if req.service:
-        ids = await _service_scenario_ids(req.service)
+        ids = await _service_scenario_ids(req.service, req.with_dependents)
         scs = await _fetch_scenarios_by_ids(ids)
-        label = req.label or f"service: {req.service}"
+        label = req.label or (
+            f"service: {req.service}" + (" with dependents" if req.with_dependents else "")
+        )
     elif req.scenarios is not None:
         scs = req.scenarios
         label = req.label or "ad-hoc"
@@ -1828,18 +1901,20 @@ async def _launch_run(
     fixtures: dict | None = None, debug: DebugSession | None = None,
     project_id: str = "", security: bool = False,
     covers: dict[str, list[str]] | None = None, status_env: str | None = None,
+    builds: dict[str, dict] | None = None,
 ) -> RunRecord:
     """Register a resolved run and start its task. Shared by POST /runs and
     the security module's start path, so a security run is an ordinary run in
     the registry, the stream and the reports.
 
-    ``covers`` (scenario id -> services) becomes the run's service stamp;
+    ``covers`` (scenario id -> services) becomes the run's service stamp,
+    with the ``builds`` those services declared for the environment;
     ``status_env`` is the registry environment the status board files it
     under (ADR-0022)."""
     rec = RunRecord(run_id, env, scenarios, fixtures)
     rec.debug = debug
     rec.security = security
-    rec.services = _service_stamp(covers or {})
+    rec.services = _service_stamp(covers or {}, builds)
     rec.status_env = status_env
     RUNS[run_id] = rec
     env_name = env.get("name") or env.get("env") or "custom"
@@ -1930,15 +2005,20 @@ async def create_run(req: CreateRunRequest) -> CreateRunResponse:
 
     # no breakpoints ⇒ step every node; with breakpoints ⇒ run to them
     debug = DebugSession(req.breakpoints, step_mode=not req.breakpoints) if req.debug else None
+    # the board and the declared builds are keyed by registry environment
+    # names: an inline environment can carry any name, so it files nothing
+    # and has no build
+    status_env = req.environment_name if req.environment is None else None
     rec = await _launch_run(
         str(uuid.uuid4()), env, scenarios, label,
         fixtures=fixtures, debug=debug, project_id=req.project_id or "",
-        covers=covers,
-        # the board is keyed by registry environment names: an inline
-        # environment can carry any name, so it files nothing
-        status_env=req.environment_name if req.environment is None else None,
+        covers=covers, builds=await _declared_builds(status_env, covers),
+        status_env=status_env,
     )
-    return CreateRunResponse(run_id=rec.id, status=rec.status)
+    return CreateRunResponse(
+        run_id=rec.id, status=rec.status,
+        with_dependents=bool(req.service and req.with_dependents),
+    )
 
 
 # -- participant-flow debug run (editor test-fire / step-through) --------------

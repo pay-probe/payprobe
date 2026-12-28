@@ -45,8 +45,9 @@ def test_provenance_stable_shape_without_ctx():
     assert set(prov) == {
         "run_id", "scenario_versions", "pack", "environment", "endpoints",
         "system_under_test", "triggered_by", "started_at", "completed_at",
-        "baseline_run_id", "playground_traffic", "fixtures",
+        "baseline_run_id", "playground_traffic", "fixtures", "services",
     }
+    assert prov["services"] == []
     assert prov["fixtures"] == {"before": {}, "after": {}}
 
 
@@ -89,3 +90,74 @@ def test_content_hash_changes_on_tamper():
 
     tampered_summary = {"scenarios": []}
     assert content_hash(summary=tampered_summary, gate_result=gate, prov=prov) != base
+
+
+# -- ADR-0022 Decision 45: the services a run covered and their builds ---------------
+
+
+def _stamped(stamp: dict) -> dict:
+    return {**_detail(), "services": stamp}
+
+
+def test_provenance_lists_the_covered_services_with_their_builds():
+    prov = provenance(_stamped({
+        "switch": {"scenario_ids": ["auth"], "build": "4.2.0", "source": "pipeline 811",
+                   "set_by": "anna", "set_at": "2026-12-28T09:00:00+00:00"},
+        "hsm": {"scenario_ids": ["auth"], "build": None, "source": None,
+                "set_by": None, "set_at": None},
+    }))
+    assert prov["services"] == [
+        {"service": "hsm", "build": None, "source": None, "set_by": None, "set_at": None},
+        {"service": "switch", "build": "4.2.0", "source": "pipeline 811",
+         "set_by": "anna", "set_at": "2026-12-28T09:00:00+00:00"},
+    ]
+    # two services: no single system under test, though only one has a build
+    assert prov["system_under_test"] is None
+
+
+def test_two_covered_services_name_no_system_under_test_whichever_has_the_build():
+    build = {"scenario_ids": ["auth"], "build": "4.2.0", "source": "pipeline 811",
+             "set_by": "anna", "set_at": "t"}
+    none = {"scenario_ids": ["auth"], "build": None, "source": None, "set_by": None, "set_at": None}
+    # the first by name has the build, then both have one
+    assert provenance(_stamped({"acquirer": build, "switch": none}))["system_under_test"] is None
+    assert provenance(_stamped({"acquirer": build, "switch": build}))["system_under_test"] is None
+
+
+def test_one_covered_service_with_a_build_is_the_system_under_test():
+    prov = provenance(_stamped({
+        "switch": {"scenario_ids": ["auth"], "build": "4.2.0", "source": "pipeline 811",
+                   "set_by": "anna", "set_at": "t"}}))
+    assert prov["system_under_test"] == {"build": "4.2.0", "source": "pipeline 811"}
+    assert [s["service"] for s in prov["services"]] == ["switch"]
+
+
+def test_one_covered_service_without_a_build_names_no_system_under_test():
+    prov = provenance(_stamped({"switch": {"scenario_ids": ["auth"], "build": None}}))
+    assert prov["system_under_test"] is None
+    assert prov["services"] == [
+        {"service": "switch", "build": None, "source": None, "set_by": None, "set_at": None}]
+
+
+def test_a_stamp_from_before_the_builds_still_reads():
+    # phase 2 wrote three keys; a run stored then is certified today
+    prov = provenance(_stamped({"switch": {"scenario_ids": ["a"], "build": None, "source": None}}))
+    assert prov["services"][0] == {
+        "service": "switch", "build": None, "source": None, "set_by": None, "set_at": None}
+    assert provenance({**_detail(), "services": None})["services"] == []
+    assert provenance({**_detail(), "services": {}})["services"] == []
+
+
+def test_what_the_caller_states_as_system_under_test_wins():
+    prov = provenance(
+        _stamped({"switch": {"scenario_ids": ["a"], "build": "4.2.0", "source": "ci"}}),
+        {"system_under_test": {"build": "manual", "source": "note"}})
+    assert prov["system_under_test"] == {"build": "manual", "source": "note"}
+
+
+def test_the_build_is_part_of_the_hash():
+    def hashed(build):
+        prov = provenance(_stamped({"switch": {"scenario_ids": ["a"], "build": build}}))
+        return content_hash(summary={}, gate_result={}, prov=prov)
+    assert hashed("4.2.0") != hashed("4.2.1")
+    assert hashed("4.2.0") == hashed("4.2.0")

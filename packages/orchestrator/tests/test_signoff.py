@@ -393,3 +393,102 @@ async def test_certify_accepts_admin_operator_and_services(app_module, claims):
     body = m.CertifyRequest(pack="switch_settlement", policy=POLICY, project="p")
     snap = await app_module.certify_run("rX", body, _req("olga", **claims))
     assert snap["verdict"] == "GO"
+
+
+# -- ADR-0022 Decision 45: the services a run covered and their builds ------------------
+
+_STAMP = {
+    "hsm": {"scenario_ids": ["a"], "build": None, "source": None,
+            "set_by": None, "set_at": None},
+    "switch": {"scenario_ids": ["a"], "build": "4.2.0", "source": "pipeline 811",
+               "set_by": "anna", "set_at": "2026-12-28T09:00:00+00:00"},
+}
+
+
+async def test_a_signoff_names_the_services_and_the_builds_the_run_was_stamped_with(
+        app_module, monkeypatch):
+    app_module.run_store.create("rS", "staging", 2, services=_STAMP)
+    app_module.run_store.finish("rS", "passed", _pass_summary())
+    asked = []
+
+    async def fake_get(url):
+        asked.append(url)
+        assert url.endswith("/packs/switch_settlement")  # the registry is not asked for a build
+        return PACK
+
+    monkeypatch.setattr(m, "_http_get_json", fake_get)
+    body = m.CertifyRequest(pack="switch_settlement", policy=POLICY, project="p")
+    snap = await app_module.certify_run("rS", body, _req())
+    assert snap["provenance"]["services"] == [
+        {"service": "hsm", "build": None, "source": None, "set_by": None, "set_at": None},
+        {"service": "switch", "build": "4.2.0", "source": "pipeline 811",
+         "set_by": "anna", "set_at": "2026-12-28T09:00:00+00:00"},
+    ]
+    assert snap["provenance"]["system_under_test"] is None  # two services, no single one
+    assert snap["content_hash"] == m._content_hash(
+        summary=snap["summary"], gate_result=snap["gate_result"], prov=snap["provenance"])
+    html = m._signoff_html(app_module.signoff_store.get(snap["id"]))
+    assert "switch: 4.2.0 (pipeline 811)" in html and "declared by anna" in html
+
+
+async def test_a_run_of_one_service_with_a_build_names_the_system_under_test(app_module):
+    app_module.run_store.create("r1", "staging", 2, services={"switch": _STAMP["switch"]})
+    app_module.run_store.finish("r1", "passed", _pass_summary())
+    body = m.CertifyRequest(pack="switch_settlement", policy=POLICY, project="p")
+    snap = await app_module.certify_run("r1", body, _req())
+    assert snap["provenance"]["system_under_test"] == {
+        "build": "4.2.0", "source": "pipeline 811"}
+
+    # the same evidence judged on another build is another hash
+    other = {"switch": {**_STAMP["switch"], "build": "4.2.1"}}
+    app_module.run_store.create("r2", "staging", 2, services=other)
+    app_module.run_store.finish("r2", "passed", _pass_summary())
+    snap2 = await app_module.certify_run("r2", body, _req())
+    assert snap2["provenance"]["system_under_test"]["build"] == "4.2.1"
+
+
+async def test_a_run_that_covered_no_service_keeps_an_empty_list(app_module):
+    _finish(app_module, "rN", _pass_summary())
+    body = m.CertifyRequest(pack="switch_settlement", policy=POLICY, project="p")
+    snap = await app_module.certify_run("rN", body, _req())
+    assert snap["provenance"]["services"] == []
+    assert snap["provenance"]["system_under_test"] is None
+
+
+def test_a_signoff_stored_before_the_services_list_still_reads(tmp_path):
+    """A sign-off frozen before phase 5 has no ``services`` in its provenance.
+    It is read back unchanged, its hash is the stored one and the report
+    renders."""
+    from fastapi.testclient import TestClient
+
+    path = tmp_path / "signoffs.json"
+    old_prov = {
+        "run_id": "r-old", "scenario_versions": {"auth": None}, "pack": None,
+        "environment": "staging", "endpoints": [], "system_under_test": None,
+        "triggered_by": "david", "started_at": None, "completed_at": None,
+        "baseline_run_id": None,
+        "playground_traffic": {"total": 0, "by_simulator": {}, "window": None},
+        "fixtures": {"before": {}, "after": {}},
+    }
+    old_hash = m._content_hash(summary={}, gate_result={"verdict": "GO"}, prov=old_prov)
+    first = SignoffStore(str(path))
+    made = first.create({
+        "run_id": "r-old", "project": "p", "pack": "switch_settlement",
+        "environment": "staging", "verdict": "GO", "gate_result": {"verdict": "GO"},
+        "provenance": old_prov, "content_hash": old_hash, "summary": {},
+    })
+    again = SignoffStore(str(path))  # a restart on the new release
+    doc = again.get(made["id"])
+    assert doc["provenance"] == old_prov and "services" not in doc["provenance"]
+    assert doc["content_hash"] == old_hash
+    assert doc["content_hash"] == m._content_hash(
+        summary=doc["summary"], gate_result=doc["gate_result"], prov=doc["provenance"])
+    before = m.signoff_store
+    m.signoff_store = again
+    try:
+        with TestClient(m.app) as c:
+            assert c.get(f"/signoffs/{made['id']}").json()["content_hash"] == old_hash
+            html = c.get(f"/signoffs/{made['id']}/html")
+            assert html.status_code == 200 and "Services covered" not in html.text
+    finally:
+        m.signoff_store = before

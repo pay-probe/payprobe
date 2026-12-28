@@ -14,9 +14,13 @@ A fourth view answers what a request to a connection can be
 the connection's type, and the actions the connection itself names. It
 returns names and shapes: no address, no header, no SQL.
 
+A fifth view answers "this service changed, what do I run"
+(:func:`impact`, Decision 46): the service, every service that depends on
+it, and the scenarios that cover any of them.
+
 The views are built by plain functions (:func:`summarize`,
-:func:`describe`, :func:`connection_usage`, :func:`connection_actions`) over
-the stores and the index.
+:func:`describe`, :func:`connection_usage`, :func:`connection_actions`,
+:func:`impact`) over the stores and the index.
 The routes call them, and so does the in-process tool backend
 (``agent_tools.StoresBackend``), so a model and the portal read one answer.
 """
@@ -38,14 +42,20 @@ from .service_index import ServiceCoverage, ServiceIndex
 from .service_store import (
     LIFECYCLES,
     TIERS,
+    BuildDraft,
     Service,
+    ServiceBuild,
     ServiceCreate,
     ServiceDraft,
     ServiceExists,
     ServiceInUse,
     ServiceStore,
+    TooManyBuilds,
     UnknownDependency,
 )
+
+#: How far :func:`impact` follows "used by" (Decision 16).
+IMPACT_MAX_DEPTH = 5
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -149,6 +159,43 @@ class ServiceDetail(Service):
     scenarios: list[ServiceScenario]
     depends_on_services: list[ServiceRef]
     used_by: list[ServiceRef]
+
+
+class ImpactService(ServiceRef):
+    """One service of an impact set."""
+
+    tier: str = "standard"
+    #: Hops from the changed service over "used by". The service itself is 0.
+    depth: int = 0
+    #: The service it was reached from (the one it depends on); empty at depth 0.
+    through: str = ""
+    #: Scenarios that cover this service.
+    scenarios: int = 0
+
+
+class ImpactScenario(BaseModel):
+    id: str
+    name: str
+    test_class: str
+    project_id: str | None = None
+    #: The services of the impact set this scenario covers.
+    services: list[str]
+    #: ``direct`` when a step of the scenario reaches one of them, ``call``
+    #: when only a sub-scenario does (a forecast only, item 23).
+    via: str
+    request: bool = False
+
+
+class ServiceImpact(BaseModel):
+    """What to run when a service changed (Decision 46)."""
+
+    service: str
+    #: The depth the walk was allowed.
+    depth: int
+    #: A dependent exists beyond ``depth`` and is not listed.
+    truncated: bool = False
+    services: list[ImpactService]
+    scenarios: list[ImpactScenario]
 
 
 class ConnectionUse(BaseModel):
@@ -456,6 +503,62 @@ def describe(state: Any, coverage: ServiceCoverage, name: str) -> ServiceDetail 
     )
 
 
+def impact(
+    state: Any, coverage: ServiceCoverage, name: str, depth: int = IMPACT_MAX_DEPTH
+) -> ServiceImpact | None:
+    """The service, the services that depend on it (breadth first over "used
+    by", ``depth`` hops at most, each visited once so a cycle is harmless)
+    and the scenarios that cover any of them. ``None`` when the service is
+    not registered."""
+    services: ServiceStore = state.services
+    if not services.exists(name):
+        return None
+    depth = max(0, min(int(depth), IMPACT_MAX_DEPTH))
+    reached: dict[str, tuple[int, str]] = {name: (0, "")}
+    frontier = [name]
+    truncated = False
+    for hop in range(1, depth + 2):
+        following: list[str] = []
+        for current in frontier:
+            for dependent in services.dependents(current):
+                if dependent in reached:
+                    continue
+                if hop > depth:
+                    truncated = True
+                    continue
+                reached[dependent] = (hop, current)
+                following.append(dependent)
+        frontier = following
+        if not frontier:
+            break
+    listed = []
+    by_scenario: dict[str, dict[str, Any]] = {}
+    for svc_name, (hops, through) in sorted(reached.items(), key=lambda kv: (kv[1][0], kv[0])):
+        ref = _ref(services, svc_name)
+        svc = services.get(svc_name)
+        entries = coverage.for_service(svc_name)
+        listed.append(ImpactService(
+            **ref.model_dump(), tier=svc.tier if svc else "standard",
+            depth=hops, through=through, scenarios=len(entries),
+        ))
+        for entry in entries:
+            row = by_scenario.setdefault(str(entry["id"]), {
+                "id": str(entry["id"]), "name": entry["name"],
+                "test_class": entry["test_class"], "project_id": entry.get("project_id"),
+                "services": [], "via": entry["via"], "request": bool(entry.get("request")),
+            })
+            row["services"].append(svc_name)
+            if entry["via"] == "direct":
+                row["via"] = "direct"
+    return ServiceImpact(
+        service=name, depth=depth, truncated=truncated, services=listed,
+        scenarios=[
+            ImpactScenario(**row)
+            for row in sorted(by_scenario.values(), key=lambda r: (r["name"].lower(), r["id"]))
+        ],
+    )
+
+
 def connection_usage(state: Any, coverage: ServiceCoverage, name: str) -> ConnectionUsage | None:
     """The scenarios whose own steps reach a connection, by the rule a run
     applies. ``None`` when the connection is not registered."""
@@ -661,6 +764,68 @@ async def save_service(
         raise HTTPException(400, str(exc))
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+
+
+@router.get("/services/{name}/impact", response_model=ServiceImpact,
+            operation_id="getServiceImpact")
+async def get_service_impact(
+    name: str, request: Request, depth: int = IMPACT_MAX_DEPTH
+) -> ServiceImpact:
+    """"This service changed, what do I run": the service, the services that
+    depend on it (``depth`` hops at most, 5 by default and at most) and the
+    scenarios that cover any of them. A run by service with
+    ``with_dependents`` runs exactly ``scenarios``."""
+    if depth < 0:
+        raise HTTPException(400, "depth must be 0 or more")
+    found = impact(request.app.state, await _coverage(request), name, depth)
+    if found is None:
+        raise HTTPException(404, f"no service '{name}'")
+    return found
+
+
+def _declared_by(request: Request) -> str:
+    """Who declares a build: the subject of the verified token."""
+    auth = getattr(request.state, "auth", None) or {}
+    return str(auth.get("sub") or auth.get("email") or "unknown")[:200]
+
+
+@router.put("/services/{name}/builds/{environment}", response_model=ServiceBuild,
+            operation_id="setServiceBuild")
+async def set_service_build(
+    name: str, environment: str, body: BuildDraft, request: Request,
+    services: ServiceStore = Depends(get_service_store),
+) -> ServiceBuild:
+    """Declare the build of a service deployed in a registered environment
+    (Decision 43). A person or the service's deploy pipeline calls it; nothing
+    verifies the value against the running system. A run started afterwards
+    is stamped with it, and a sign-off of that run names it. The same
+    ``version`` and ``source`` again changes nothing."""
+    if environment not in request.app.state.environments.names():
+        raise HTTPException(
+            400, f"no environment '{environment}' in the registry: a build is declared "
+                 "for a registered environment")
+    try:
+        return services.set_build(name, environment, body, _declared_by(request))
+    except KeyError:
+        raise HTTPException(404, f"no service '{name}'")
+    except TooManyBuilds as exc:
+        raise HTTPException(400, str(exc))
+
+
+@router.delete("/services/{name}/builds/{environment}", status_code=204,
+               response_class=Response, operation_id="deleteServiceBuild")
+async def delete_service_build(
+    name: str, environment: str, services: ServiceStore = Depends(get_service_store),
+) -> Response:
+    """Remove a declared build. The environment need not be registered any
+    more, so the key of a renamed or deleted environment can be cleared."""
+    try:
+        removed = services.delete_build(name, environment)
+    except KeyError:
+        raise HTTPException(404, f"no service '{name}'")
+    if not removed:
+        raise HTTPException(404, f"service '{name}' holds no build for '{environment}'")
+    return Response(status_code=204)
 
 
 @router.delete("/services/{name}", status_code=204, response_class=Response,

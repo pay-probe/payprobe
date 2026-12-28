@@ -47,3 +47,31 @@ def test_the_registry_serves_the_routes_this_test_guards():
     for path in ('"/contracts"', '"/connections/{name}/contract"',
                  '"/connections/{name}/contract/requests"'):
         assert path in source and ROUTE in path
+
+
+# -- ADR-0022 Decision 49: no model declares a build -----------------------------------
+
+BUILD_ROUTE = "/builds"
+
+
+def test_no_tool_layer_names_a_build_route():
+    """A declared build enters the hash of a sign-off. A person or the
+    service's deploy pipeline declares it; a model reads it in
+    ``get_service``."""
+    for source in SOURCES:
+        text = (PACKAGES / source).read_text()
+        assert BUILD_ROUTE not in text, f"{source} names a build route"
+
+
+#: tools with "build" in the name that declare nothing: they encode a message
+ENCODERS = {"iso8583_build", "iso8583_tlv_build"}
+
+
+def test_no_registered_tool_declares_a_build():
+    names = [*agent_toolkit.REGISTRY, *(name for name, _title, _hints in registry.TOOL_SPECS)]
+    assert [n for n in names if "build" in n and n not in ENCODERS] == []
+
+
+def test_the_registry_serves_the_build_routes_this_test_guards():
+    source = (PACKAGES / "scenario-service/api/service_routes.py").read_text()
+    assert '"/services/{name}/builds/{environment}"' in source
