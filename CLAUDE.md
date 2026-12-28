@@ -430,8 +430,8 @@ in `docs/adr/`.
   /connections/{name}/contract`, `POST /connections/{name}/contract/requests`,
   `GET /contracts`, operation coverage on the Services page, the `http`
   action keys `query` and `body_omit`, the connection's own actions in the
-  scenario editor's Action list) built 2026-12-28 on
-  `feat/adr-0022-contracts`, not merged, backend green (scenario-service 578,
+  scenario editor's Action list) built 2026-12-28, merged the same day
+  (PR #34), backend green (scenario-service 578,
   worker 1069, orchestrator + report 816, mcp-server 195, payprobe-assistant
   73, agent-hub 275), portal build clean and clicked through headless
   against a scratch stack with real sends, host click-through owed; the

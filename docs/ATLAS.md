@@ -776,8 +776,7 @@ delete guard on the index; revised the same day into a collection of
 requests, a request being a scenario with one action step; phase 3 merged
 2026-12-28 (PR #33): the request mark, the actions a connection offers,
 Send of one step with the run's own build, the Requests section and the
-request editor; phase 4 built 2026-12-28 on `feat/adr-0022-contracts`, not
-merged: an OpenAPI 3 contract per `http` connection, its operations offered
+request editor; phase 4 merged 2026-12-28 (PR #34): an OpenAPI 3 contract per `http` connection, its operations offered
 as requests, operation coverage, the action keys `query` and `body_omit`;
 the gRPC, ISO 8583 and Avro contract kinds are open; impact, builds and
 provenance are phase 5, bulk registration phase 6). The finished build specs of the major
