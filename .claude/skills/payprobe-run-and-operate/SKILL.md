@@ -641,7 +641,7 @@ and need the same auth as the other `/formats` calls.
   an inline `mac.key` in clear text. Only the export file drops it. Use a
   `${key.NAME}` reference.
 
-## Service registry (ADR-0022, phases 1 to 4, 2026-12-28)
+## Service registry (ADR-0022, phases 1 to 5, 2026-12-28)
 
 - What it is: who each system under test is (owner, tier, lifecycle, what it
   depends on). Portal: **Services**, top level, `/services` and
@@ -669,7 +669,9 @@ and need the same auth as the other `/formats` calls.
 - The scenario list is a forecast (default flags, no inline environment
   adapters). The record is the run stamp: `GET /runs/{id}` on the
   orchestrator returns `services`, `{service: {scenario_ids, build,
-  source}}`, read from the wired run. `{}` = the run reached no registered
+  source, set_by, set_at}}`, read from the wired run. The four build keys
+  are the build declared for the run's environment when the run started,
+  `null` when none was declared. `{}` = the run reached no registered
   service, the registry was unreachable at run build, or the run is older
   than the stamp. Security runs and load runs are not stamped.
 - Run a service: `POST /runs` with `{"service": "<name>",
@@ -679,8 +681,44 @@ and need the same auth as the other `/formats` calls.
   falls back to another selection. Works in `POST /schedules` (resolved at
   each firing), in MCP `run_scenario(service=...)` and in a workflow `run`
   node. Portal: the **Run all** control on the service detail.
+- Run a service with everything that depends on it: add
+  `"with_dependents": true`. The set is `GET /services/{name}/impact`
+  (scenario-service): the dependents over `depends_on`, 5 levels at most,
+  and every scenario that covers one of them. 400 without `service`. 502
+  when scenario-service has no impact route: the run is not started and
+  never falls back to the service alone. The answer of `POST /runs`
+  echoes `with_dependents`; no echo = the orchestrator is older than
+  phase 5 and ran the service alone. Portal: **Run with dependents** in
+  the block "If this service changes".
+- Declare a build: `PUT /services/{name}/builds/{environment}` on
+  scenario-service with `{"version": "4.2.0", "source": "pipeline 811"}`.
+  400 for an environment that is not registered or a 51st environment,
+  404 for an unknown service, 422 for an empty or too long value or a
+  source URL with a credential. The same value again writes nothing.
+  `DELETE` on the same path clears it. This is the call a deploy pipeline
+  makes; the Builds panel shows it filled in. Nothing verifies the value.
+- "The chip is dashed" / "Not tested yet": a build is declared for that
+  environment and the last run there judged another build or none. Start
+  a run against the environment. A build declared while a run is going is
+  not in that run's stamp.
+- "The sign-off shows no build": the build was declared after the run
+  started, the run carried an inline environment, or the registry did not
+  answer when the run started (one WARNING "stamped without a build" in
+  the orchestrator log). A sign-off reads the stamp, never the registry.
+  `system_under_test` is filled only when the run covered exactly one
+  service and it had a build.
+- "The builds are gone after an edit": the registry is older than phase 5
+  (a downgrade). That version rewrites the service from the form and
+  drops `builds`. Declare them again after the upgrade.
+- New service: the portal opens a four-step wizard at
+  `/services/new/wizard`. Nothing is written before **Create the
+  service**; it then writes the service, the membership of each picked
+  connection and each build, and lists each write. "Created, with writes
+  that failed": the service exists; press **Try the rest again**, or
+  finish on the service page (Assign connections, Builds).
 - Status board: `GET /services/status?service=&environment=` on the
-  orchestrator, rows `{service, environment, run_id, verdict, finished_at}`.
+  orchestrator, rows `{service, environment, run_id, verdict, finished_at,
+  build}`; `build` is what that run judged, read from its stamp.
   Verdict = the worst of the run's scenarios that reached the service:
   `failed` > `error` > `blocked` > `passed`.
 - "No chip for my run": the run must name an environment
@@ -706,8 +744,8 @@ and need the same auth as the other `/formats` calls.
   cannot be read. `DELETE /connections/{name}` itself and the MCP tool
   `delete_connection` do not ask (ADR-0022 item 24).
 - Models read services with `list_services` and `get_service` (assistant,
-  agents, MCP); `get_service` adds the board rows as `status`. No tool
-  writes a service. A tool that saves a connection can set `service`; the
+  agents, MCP); `get_service` adds the board rows as `status` and shows
+  `builds`. No tool writes a service or declares a build. A tool that saves a connection can set `service`; the
   store refuses an unknown name.
 - **Requests (phase 3, the collection).** A request is a scenario with
   exactly one step, an action step; there is no request record.

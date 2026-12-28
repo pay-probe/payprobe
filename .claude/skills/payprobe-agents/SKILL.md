@@ -159,7 +159,7 @@ executes it. It is not a toolkit tool: no agent allowlist, chat or plan can name
 | Field | Meaning |
 |---|---|
 | `kind` | `scenario_run` (`POST /runs`) or `load_run` (`POST /load-runs`) |
-| `request` | what to run, by id. `environment_name` is required. `scenario_run` needs one of `scenario_ids`, `project_id`, `set_id`, `service` (ADR-0022: every scenario that covers the registered service, resolved when the run starts; refused at publish beside another of the three) and may set `label`, `data_table`, `requires_topology`, `fixtures`. `load_run` needs `scenario_ids` or `mix` (`[{scenario_id, weight}]`) and may set `provision_scenario_id`, `label`, `type`, `duration_s`, `workers`, the `*_tps` and `spike_*` fields, `ramp_s`, `connections`. Any other key (inline `environment`, `scenarios`, `dataset`, `debug`) is refused |
+| `request` | what to run, by id. `environment_name` is required. `scenario_run` needs one of `scenario_ids`, `project_id`, `set_id`, `service` (ADR-0022: every scenario that covers the registered service, resolved when the run starts; refused at publish beside another of the three) and may set `with_dependents` (a boolean, only beside `service`: the run also takes the scenarios of every service that depends on it), `label`, `data_table`, `requires_topology`, `fixtures`. `load_run` needs `scenario_ids` or `mix` (`[{scenario_id, weight}]`) and may set `provision_scenario_id`, `label`, `type`, `duration_s`, `workers`, the `*_tps` and `spike_*` fields, `ramp_s`, `connections`. Any other key (inline `environment`, `scenarios`, `dataset`, `debug`) is refused |
 | `timeout_s` | how long the node waits, default 3600 s. On timeout the node fails and the engine stops the platform run |
 
 Rules, all in machinery:

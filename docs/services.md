@@ -7,8 +7,9 @@ scenarios cover it. A fourth follows from them: what the last run said about
 it in each environment. A service is also a **collection**: the requests you
 can send it, each one call with its checks. An OpenAPI file fills that
 collection and shows which operations nothing calls. Decision record:
-ADR-0022. This page describes phases 1 to 3 (built 2026-12-27) and the
-OpenAPI part of phase 4 (built 2026-12-28).
+ADR-0022. This page describes phases 1 to 3 (built 2026-12-27), the
+OpenAPI part of phase 4 and phase 5: builds, impact and the New service
+wizard (both built 2026-12-28).
 
 ## The model in four lines
 
@@ -20,7 +21,8 @@ OpenAPI part of phase 4 (built 2026-12-28).
 | Scenarios that cover a service | The scenarios with a step that uses one of those connections | Derived, cached in the process |
 | Requests of a service | The covering scenarios with exactly one step, an action step | Derived: a mark on the row above. No record of its own |
 | Contract of a connection | What an uploaded OpenAPI 3 file says the API offers: its operations. A reference to compare with, never what is sent | `contracts.json` in scenario-service, keyed by connection name |
-| Services a run reached | `services` on the run: `{service: {scenario_ids, build, source}}` | The run record in the orchestrator (`runs.services`) |
+| Build of a service | What someone declared is deployed in one environment: `{version, source, set_by, set_at}` | `builds` on the service record, written by the build routes only |
+| Services a run reached | `services` on the run: `{service: {scenario_ids, build, source, set_by, set_at}}` | The run record in the orchestrator (`runs.services`) |
 | Last result of a service | One row per service and environment | `service_status` in the run database |
 
 A service holds no host, no port and no secret. A connection belongs to one
@@ -28,11 +30,33 @@ service at most. Nothing ships installed: a fresh installation has no service.
 
 ## Register a system
 
-1. Open **Services** in the menu and press **New service**.
-2. Type the title. The name is suggested from it (`Card switch` gives
-   `card-switch`). The name is the key that connections refer to. It cannot be
-   changed after creation; the title can.
-3. Set the owner, the tier and the lifecycle. Save.
+Open **Services** in the menu and press **New service**. A guided setup of
+four steps opens at `/services/new/wizard`. Nothing is saved before the last
+step; leaving earlier leaves nothing behind.
+
+| Step | What you give | May stay empty |
+|---|---|---|
+| 1. Identity | Title, name, owner, contact, tier, lifecycle, description, tags, links. The name is suggested from the title (`Card switch` gives `card-switch`). It is the key that connections refer to and cannot be changed after creation; the title can | no: the name is needed |
+| 2. Interfaces | The registered connections that reach the system. The list starts with the ones that belong to no service. A connection of another service can be picked and is marked as a move | yes |
+| 3. Dependencies and builds | The registered services this one calls, and the build deployed in each environment | yes |
+| 4. Review and create | Reads back the identity and lists every write | |
+
+**Create the service** writes in a fixed order: the service, then the
+membership of each picked connection, then each build. The service comes
+first because a connection can only name a service that exists. Each write
+is shown with its result. When one fails, the writes before it stay, the
+failed one is named with the registry's reason, and **Try the rest again**
+runs only what is not done. Nothing is rolled back. When the first write
+fails, nothing exists and **Back to the steps** returns to the form.
+
+The last screen offers what the registry can do next: open the service,
+upload a contract (when an `http` interface was assigned), write a request
+(when an interface was assigned), create a connection. The connection link
+opens the type picker with the service carried, so the wizard or editor
+you pick starts with its Service field set.
+
+Editing a service is a form, not a wizard: **Edit** on the service marks
+the fields that differ from the saved record.
 
 | Field | Values and bounds |
 |---|---|
@@ -49,8 +73,10 @@ service at most. Nothing ships installed: a fresh installation has no service.
 
 ## Put connections into a service
 
-Three ways, all the same save of the connection:
+Four ways, all the same save of the connection:
 
+- Step 2 of the **New service** wizard, for a service that does not exist
+  yet.
 - **Assign connections** on the Services page: one list of all connections, a
   select per row, a filter for the ones with no service.
 - The **Service** field in the connection editor (Configure, Connections).
@@ -59,6 +85,8 @@ Three ways, all the same save of the connection:
 The banner "N connections belong to no service" counts what is left. On the
 Connections page the select above the type chips filters by service;
 `/connections?service=<name>` and `/connections?service=none` are links.
+`/connections?service=<name>&new=1` opens the type picker for a new
+connection of that service.
 
 An outbound connection is an **interface**: PayProbe calls the service. An
 inbound connection is a **stand-in**: PayProbe listens in place of the
@@ -257,6 +285,70 @@ In the scenario editor, the **Action** list of a step that picks an `http`
 connection shows that connection's own actions first, with the contract's
 summary under the list.
 
+## Builds: which version was tested
+
+A **build** is the version of a service deployed in one environment: a tag,
+a number or a commit, with an optional source (a pipeline run, a release
+link). It is declared. PayProbe does not ask the running system and does
+not verify the value.
+
+```bash
+curl -X PUT http://localhost:8000/services/fraud-api/builds/uat \
+  -H 'content-type: application/json' \
+  -d '{"version": "4.2.0", "source": "pipeline 811"}'
+```
+
+| Request | Answer |
+|---|---|
+| a registered service and environment | 200 with `{version, source, set_by, set_at}` |
+| the same `version` and `source` again | 200, nothing is written; `set_by` and `set_at` keep saying who declared this build first |
+| an environment that is not registered | 400. A build is declared for a registered environment |
+| a service that is not registered | 404 |
+| `version` empty or longer than 200 characters, `source` longer than 200, a control character, an unknown key | 422 |
+| a `source` that is a URL with a user or password | 422. A service record holds no credential |
+| a 51st environment on one service | 400. A service holds builds for 50 environments at most |
+
+`DELETE /services/{name}/builds/{environment}` clears one. It accepts any
+stored key, so the build of an environment that was renamed or deleted can
+be cleared. 404 when there is none.
+
+- `set_by` is the caller of the verified token (`sub`, else `email`).
+- `PUT /services/{name}` does not take `builds` (422) and does not drop
+  them: saving the form keeps the builds.
+- A build write does not rebuild the coverage index.
+- A deploy pipeline is the intended caller. The Builds panel shows the call
+  for the open service under **From a pipeline**. Give the pipeline a token
+  of its own.
+
+What a declared build does:
+
+1. A run that names the environment is stamped at its start with the build
+   declared then (next section). A build declared while the run is going
+   does not change it.
+2. A sign-off of that run lists the services it covered with the build of
+   each, who declared it and when (`provenance.services`). When the run
+   covered exactly one service and it had a build, that build is the
+   sign-off's `system_under_test`. A run that covered two services names no
+   single system under test. Both values are inside the content hash.
+   Sign-offs frozen before phase 5 are not changed and have no `services`
+   key.
+3. The status board says which build each verdict judged. The Services page
+   compares it with the build declared now.
+
+The **Builds** panel of a service has one row per environment that holds a
+declared build or a result:
+
+| State | Meaning |
+|---|---|
+| Tested | the last run that reached the service there judged the declared build |
+| Not tested yet | a build is declared, and the last run judged another build or none |
+| No run yet | a build is declared and no run reached the service there |
+| No build declared | a result exists and nothing is declared |
+| Unknown | the orchestrator is older than phase 5 and does not say what its run judged |
+
+A "not tested yet" environment also turns its result chip dashed, on the
+list and on the detail, with the declared build beside the verdict.
+
 ## What a run reached: the stamp
 
 When the orchestrator builds a run it wires every step to a connection. It
@@ -264,22 +356,31 @@ then writes `services` on the run record: for each registered service the run
 reaches, the ids of the scenarios that reach it.
 
 ```json
-{"fraud-api": {"scenario_ids": ["scn-84a1ba53", "scn-3eea785c"], "build": null, "source": null}}
+{"fraud-api": {"scenario_ids": ["scn-84a1ba53", "scn-3eea785c"],
+               "build": "4.2.0", "source": "pipeline 811",
+               "set_by": "ci-fraud", "set_at": "2026-12-28T07:42:40+00:00"}}
 ```
 
 - It is read from the wired run, with the flags this orchestrator runs with
   and the environment's own adapters. The index is not consulted.
 - `scenario_ids` are the ids of the run summary. A data-driven run lists one
   id per row (`<id>#r1`, `<id>#r2`).
-- `build` and `source` are `null`. They are filled by phase 5 (builds).
+- `build`, `source`, `set_by` and `set_at` are the build declared for the
+  run's environment when the run started. All four are `null` when none was
+  declared, when the run carries an inline environment, and when the
+  registry did not answer at that moment (one WARNING in the orchestrator
+  log; the run starts). Nothing reads the registry for a build afterwards.
+- A stamp written before phase 5 holds `scenario_ids`, `build` and `source`
+  only, the last two `null`. Readers take a missing key as `null`.
 - Fixture scenarios are not counted.
 - The stamp is `{}` when the run reaches no registered service, when the
   registry could not be read at run build, and on runs stored before the
   stamp existed.
 - A security run and a load run are not stamped.
 - `GET /runs/{id}` returns it. The run report shows it as links to the
-  Services page. It is not part of the run summary, so no sign-off hash
-  changes.
+  Services page. It is not part of the run summary. A sign-off frozen from
+  phase 5 on reads the services and their builds from it into its
+  provenance.
 
 ## Run a service
 
@@ -302,18 +403,59 @@ curl -X POST http://localhost:8100/runs \
 | a name that is not registered | 404 |
 | a service no scenario covers | 400 |
 | the registry cannot be read, or scenario-service is older than the route | 502 |
+| `service` with `with_dependents: true` | The run also takes every scenario of the services that depend on it (next section). Label `service: <name> with dependents` |
+| `with_dependents` without `service` | 400 |
+| `with_dependents` against a scenario-service without the impact route | 502. The run is not started; it never falls back to the service alone |
+
+The answer of `POST /runs` echoes `with_dependents`. An orchestrator from
+before phase 5 ignores the key, starts the service alone and echoes nothing.
 
 A run by service never falls back to another selection. The same request
 works in a schedule (`POST /schedules` refuses the two-selector form when it
 is saved; the service is resolved at each firing), in the MCP tool
 `run_scenario` (`service=`) and in a workflow `run` node (`service` in the
 request, refused beside another selector when the workflow is published; the
-node needs its approved gate like every run node).
+node needs its approved gate like every run node). All three carry
+`with_dependents` too, and refuse it without `service`.
 
 On the Services page the **Run all** control of a service takes an
 environment and starts that run after a confirmation. It is off, with the
 reason in its tooltip, when no request or scenario covers the service or the
 orchestrator lists no environment. Every signed-in user can start it.
+
+## Impact: when a service changes
+
+`GET /services/{name}/impact` answers what a change of one service reaches:
+the services that depend on it, directly or through another, and every
+request and scenario that covers any of them.
+
+```json
+{"service": "hsm", "depth": 5, "truncated": false,
+ "services": [
+   {"name": "hsm", "title": "HSM farm", "lifecycle": "active", "tier": "critical", "depth": 0, "through": "", "scenarios": 1},
+   {"name": "card-switch", "title": "Card switch", "lifecycle": "active", "tier": "critical", "depth": 1, "through": "hsm", "scenarios": 1},
+   {"name": "acquirer", "title": "Acquirer gateway", "lifecycle": "active", "tier": "standard", "depth": 2, "through": "card-switch", "scenarios": 0}],
+ "scenarios": [
+   {"id": "scn-ff6c4737", "name": "HSM health", "test_class": "component", "project_id": null, "services": ["hsm"], "via": "direct", "request": true}]}
+```
+
+- The walk follows "used by" breadth first, 5 levels at most. `?depth=`
+  lowers it; `depth=0` is the service alone; a negative value is a 400.
+  `truncated` is `true` when a dependent exists beyond the depth.
+- Each service is listed once, at its shortest distance, with `through`:
+  the service it was reached from. A cycle in `depends_on` is harmless.
+- A scenario is listed once, with the services of the set it covers.
+- 404 for a name that is not registered.
+
+On the Services page a service that others depend on shows the block **If
+this service changes** under Dependencies: the dependents by level, how
+many requests and scenarios cover each, a warning that names every
+dependent nothing covers, and **Run with dependents**. That control sends
+`{"service": "<name>", "environment_name": "<env>", "with_dependents": true}`.
+**Run all** on the header stays the service alone.
+
+"Depends on" is what people typed on the service records. A dependency
+nobody recorded is not in the answer.
 
 ## The status board
 
@@ -322,8 +464,13 @@ environment: the verdict of the run that finished last there and reached the
 service. Filters: `service`, `environment`.
 
 ```json
-[{"service": "fraud-api", "environment": "uat", "run_id": "037a329e-...", "verdict": "failed", "finished_at": "2026-12-27T18:18:02+00:00"}]
+[{"service": "fraud-api", "environment": "uat", "run_id": "037a329e-...", "verdict": "failed", "finished_at": "2026-12-27T18:18:02+00:00", "build": "4.2.0"}]
 ```
+
+`build` is the build that run judged, read from the run's stamp. It is
+`null` when the run declared none, when the run is older than phase 5 and
+when the run record was deleted. A declared build then reads "not tested
+yet" on the page, never "tested".
 
 The verdict is the worst status among the run's scenarios that reached the
 service:
@@ -362,8 +509,11 @@ show, without chips, with the reason and a "Try again".
 | `GET /services` | `{services, total, unassigned_connections, owners, tags}`. Each service carries the counts `interfaces`, `stand_ins`, `scenarios`, `requests`, `used_by`. `scenarios` counts every covering scenario, requests included. Filters: `owner`, `tier`, `lifecycle`, `tag`, `q` |
 | `POST /services` | 201 with the record. 409 when the name is taken, 422 for a field out of bounds, 400 for an unknown `depends_on` name |
 | `GET /services/{name}` | The record plus `interfaces`, `scenarios`, `depends_on_services`, `used_by`. A scenario row carries `request`; when it is `true` also `target`, `action` and `checks`. 404 when unknown |
-| `PUT /services/{name}` | The saved record. The body has no `name`. 404, 422, 400 as above |
+| `PUT /services/{name}` | The saved record. The body has no `name` and no `builds` (422); the stored builds are kept. 404, 422, 400 as above |
 | `DELETE /services/{name}` | 204. 409 while a connection names it or a service depends on it; `detail` is `{message, connections, services}`. Nothing is cascaded |
+| `GET /services/{name}/impact` | `{service, depth, truncated, services, scenarios}`: the dependents and what covers them. `?depth=` 0 to 5. 404 when unknown, 400 for a negative depth |
+| `PUT /services/{name}/builds/{environment}` | Body `{version, source}`. 200 with `{version, source, set_by, set_at}`. 404, 400, 422 as in the Builds table |
+| `DELETE /services/{name}/builds/{environment}` | 204. 404 when the service or the build is not there |
 | `GET /connections?service=<name>` | The connections of one service; `none` gives the ones with no service |
 | `PUT /connections/{name}` with `service` | 400 when the name is not registered, 422 when it is not a valid name |
 | `GET /connections/{name}/usage` | `{connection, scenarios, total}`: the scenarios with a step that reaches the connection. Each is `{id, name, how}`; `how` lists `pick`, `group`, `default`. 404 when unknown |
@@ -378,8 +528,12 @@ show, without chips, with the reason and a "Try again".
 and an interface in `GET /services/{name}` carries `contract`
 (`{title, version, operations, covered, with_request}`) or `null`.
 
-On the orchestrator (port 8100): `POST /runs` with `service`,
-`GET /services/status`, `services` in `GET /runs/{id}` and
+The record in `GET /services` and `GET /services/{name}` carries `builds`:
+`{environment: {version, source, set_by, set_at}}`, `{}` when none.
+
+On the orchestrator (port 8100): `POST /runs` with `service` and
+`with_dependents`, `GET /services/status` with `build`, `services` in
+`GET /runs/{id}`, `provenance.services` in a sign-off and
 `POST /playground/send-step`, all described above.
 
 ## Tools for models
@@ -388,12 +542,14 @@ On the orchestrator (port 8100): `POST /runs` with `service`,
 |---|---|---|
 | `list_services` | assistant, agents, MCP | The list of `GET /services`, with the same filters |
 | `get_service` | assistant, agents, MCP | The detail of `GET /services/{name}` plus `status`, the board rows of the service. When the orchestrator cannot be read, `status_note` says so instead |
-| `run_scenario` with `service` | MCP | Starts the run by service |
+| `run_scenario` with `service` | MCP | Starts the run by service; `with_dependents=True` widens it to the dependents |
 
 Both service tools are read tools. No tool creates, changes or deletes a
 service. A workflow starts a run by service only through a `run` node.
-`get_service` shows which covering scenarios are requests, and the contract
-counts of each interface. No tool uploads or deletes a contract or adds its
+`get_service` shows which covering scenarios are requests, the contract
+counts of each interface, the declared `builds` and the `build` each board
+row judged. No tool declares or clears a build: a declared build enters a
+signed hash (`mcp-server/tests/test_no_contract_tool.py`). No tool uploads or deletes a contract or adds its
 operations (`mcp-server/tests/test_no_contract_tool.py`). No tool sends a
 request: `mcp-server/tests/test_no_send_step_tool.py` holds that for the
 assistant, the agents and MCP. A model that may write scenarios can save a
@@ -490,6 +646,28 @@ stay. Every compose file gives a file path by default.
   `DELETE /connections/{name}/contract` removes it. A connection registered
   again under the same name shows it again.
 
+Phase 5 stores `builds` inside the service document of `services.json`,
+which stays format 1, and adds no column and no table to the run database.
+The judged build of a board row is read from the stamp of its run.
+
+- **Update the registry and the orchestrator before the portal.** The page
+  works against older ones: without `builds` the panel says the registry
+  is older; without the impact route the block says so; without `build` on
+  a board row the state is "Unknown"; without the echo of
+  `with_dependents` the page says the run is narrower than asked.
+- An orchestrator from before phase 5 ignores `with_dependents` and runs
+  the service alone. Update the orchestrator before the MCP server and
+  agent-hub, and before a schedule or a workflow `run` node carries the
+  flag.
+- A new orchestrator against a registry without the impact route answers
+  502 for a run with dependents and starts nothing.
+- **A downgrade of the registry loses builds.** The older version rewrites
+  a service document from the fields of its form, so the next save of a
+  service drops its `builds`. Runs and sign-offs already stamped keep
+  theirs.
+- A sign-off frozen after the upgrade has `provenance.services` inside its
+  hash. Sign-offs frozen before are not rewritten and keep their hash.
+
 ## Cost
 
 The coverage index is built on the first read after a scenario, a connection
@@ -524,6 +702,16 @@ operations, 186 ms for a 0.6 MB YAML one. Adding 100 requests took 24 ms.
 contract of 2,000 operations is about 1 MB. Not measured: PostgreSQL as the
 scenario store.
 
+Phase 5, measured 2026-12-28 on the same machine, in-memory stores,
+in-process client, with 200 services in a dependency tree, 400 connections
+and 1,000 one-step scenarios: `GET /services/{name}/impact` 3.2 ms (median
+of 30 reads) for 63 services and 315 scenarios, `GET /services` with a
+build on every service 6 ms. The orchestrator reads `GET /services` once
+when it starts a run that covers a service and names a registry
+environment, and the impact route once for a run with dependents. Neither
+is on a message path. A build write rewrites `services.json` once and does
+not rebuild the index. Not measured: PostgreSQL as the scenario store.
+
 ## Limits of this version
 
 - **A run does not wire the steps of a `call` sub-scenario.** A step inside
@@ -542,7 +730,27 @@ scenario store.
   or renamed environment stays; nothing removes it.
 - A run with an inline environment, a run on the default environment, a load
   run and a security run file no result.
-- No build under test and no impact view: phase 5.
+- **A build is declared, not measured.** Nothing compares it with the
+  running system. A wrong declaration puts a wrong version in the stamp
+  and in a signed sign-off. Every signed-in user and every token can
+  declare one; no role is checked.
+- One build per service and environment. Two deployments of one service in
+  one environment (blue and green) cannot be told apart.
+- A build is keyed by the environment's name. A renamed environment leaves
+  the old key, marked "not registered" on the page, until it is cleared.
+- A run with an inline environment, a load run and a security run carry no
+  build.
+- Impact follows `depends_on` only, 5 levels at most. It does not read the
+  network canvas or traffic.
+- A run with dependents includes scenarios that reach a dependent only
+  through a `call` node; such a run can file no result for that dependent
+  (item 23).
+- The New service wizard has no transaction. A failed write leaves a
+  service that exists with less than was asked; the last step lists it and
+  retries. Leaving that screen loses the list: the service page then shows
+  what is there.
+- The wizard creates. It does not edit a service and does not create a
+  connection; it links to the connection wizards.
 - **A contract is an OpenAPI 3 file on an `http` connection.** gRPC,
   ISO 8583 and Avro contracts are not built (ADR-0022 item 21).
 - A contract is not a validator. An answer is not checked against the

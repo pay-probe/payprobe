@@ -144,9 +144,19 @@ in `docs/adr/`.
    time. A run is stamped with the services it reached (`runs.services`,
    read from the wired run, a column of its own so no sign-off hash moves);
    the status board `service_status` is a projection of finished runs that
-   only `record_service_status` writes. `service` on `POST /runs` is a
+   only `record_service_status` writes. **A build is declared, frozen at
+   run start and never read again** (phase 5): `builds` on the service
+   record is written only by `PUT|DELETE /services/{name}/builds/{env}`
+   (`ServiceStore.update` keeps it, never drop it there); the orchestrator
+   reads it once in `_declared_builds` when a run starts and writes it into
+   the stamp; the board and `provenance()` read the stamp, never the
+   registry. A stored sign-off is never hashed again. No tool declares a
+   build (`mcp-server/tests/test_no_contract_tool.py`). `service` on `POST /runs` is a
    selector of its own: with another selector it is a 400, and it never
-   falls back to another selection. **A request is a one-step scenario**,
+   falls back to another selection. `with_dependents` is a flag beside
+   `service` only (400 alone); the set comes from
+   `GET /services/{name}/impact`, and a registry without that route is a
+   502, never a run of the service alone. **A request is a one-step scenario**,
    never a record of its own: the index marks it (`request_mark`). Send
    (`POST /playground/send-step`) builds the step with the run's own build
    (`_resolve_run_covered`) and runs it in the run's step runner; it keeps
@@ -435,8 +445,21 @@ in `docs/adr/`.
   worker 1069, orchestrator + report 816, mcp-server 195, payprobe-assistant
   73, agent-hub 275), portal build clean and clicked through headless
   against a scratch stack with real sends, host click-through owed; the
-  gRPC, ISO 8583 and Avro contract kinds (item 21) are open; next in order:
-  phase 5 (dependencies, builds, provenance), phase 6 (bulk registration);
+  gRPC, ISO 8583 and Avro contract kinds (item 21) are open; phase 5,
+  dependencies, builds and provenance (a declared build per service and
+  environment through `PUT|DELETE /services/{name}/builds/{environment}`,
+  the run stamp entry `{scenario_ids, build, source, set_by, set_at}`,
+  `provenance.services` and `system_under_test` in new sign-offs, `build`
+  on the rows of `GET /services/status`, `GET /services/{name}/impact`,
+  `with_dependents` on `POST /runs`, schedules, the MCP `run_scenario` and
+  workflow `run` nodes, the Builds panel and the block "If this service
+  changes" on the Services page, and the New service wizard at
+  `/services/new/wizard` in the shell of ADR-0017) built 2026-12-28 on
+  `feat/adr-0022-builds-impact`, backend green (scenario-service 603,
+  orchestrator + report 845, mcp-server 198, payprobe-assistant 73,
+  agent-hub 276, worker 1070), portal build clean and clicked through
+  headless against a scratch stack with a real run and a certify, host
+  click-through owed; next in order: phase 6 (bulk registration);
   statuses in the files are kept truthful.
 - `.claude/skills/payprobe-run-and-operate`, `payprobe-config-and-flags` and
   `payprobe-agents` — operator-grade API/env-flag/agent reference, kept current.

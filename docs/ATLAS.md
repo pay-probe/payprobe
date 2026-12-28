@@ -140,7 +140,9 @@ This area burned the most iterations; the current model is the third design.
   the record holds for the flags and the inline adapters of that run. The
   stamp is a column of its own (`runs.services`) and not part of the
   summary: a sign-off hashes the summary, and a registry change must not
-  move a hash. The status board (`service_status`, one row per service and
+  move a hash. Since phase 5 a sign-off's provenance lists the services
+  and their builds, read from that stamp only; the stamp is frozen when
+  the run starts, so the rule still holds. The status board (`service_status`, one row per service and
   environment) is a projection of finished runs: it keeps the run that
   finished last and nothing edits it. Known gap: a run does not wire the
   steps of a `call` sub-scenario to the connection they pick, so the index's
@@ -171,6 +173,28 @@ This area burned the most iterations; the current model is the third design.
   is a file body, bounded at 2 MiB and 2,000 operations, read with the safe
   YAML loader, local `$ref` only: the registry opens no outbound connection
   for a contract.
+- **A build is declared, frozen at run start, and never read again.** The
+  version of a service deployed in an environment (ADR-0022 phase 5) is a
+  key of the service record that only the build routes write; a save of
+  the record keeps it. The orchestrator reads it once when a run starts
+  and writes it into the stamp. The board and the sign-off read the stamp,
+  never the registry: a build declared after the run started cannot change
+  what a verdict or a signed record says it judged. Asking the system for
+  its version was rejected for now: every protocol would need its own
+  probe, and the declared value is what a release process already has.
+  The price is stated on the page: "declared by", never "verified". No
+  model tool declares a build, because the value enters a signed hash.
+- **Impact is the dependency graph read backwards.** "This service
+  changed, what do I run" follows `depends_on` over "used by", breadth
+  first with a visited set and a depth of 5. A run with dependents is the
+  run by service with one flag; the orchestrator reads the set from the
+  registry and never falls back to the service alone.
+- **Creating a service is a wizard, editing it is a form.** The owner asked
+  for the wizard. It reuses the shell of the connection wizards (ADR-0017)
+  and writes nothing before its last step. The registry has no transaction
+  across a service, its connections and its builds, so the last step lists
+  each write with its result and retries what failed instead of rolling
+  back.
 
 ## 5. Simulators, chaos, and the verdict machinery
 
@@ -778,8 +802,11 @@ requests, a request being a scenario with one action step; phase 3 merged
 Send of one step with the run's own build, the Requests section and the
 request editor; phase 4 merged 2026-12-28 (PR #34): an OpenAPI 3 contract per `http` connection, its operations offered
 as requests, operation coverage, the action keys `query` and `body_omit`;
-the gRPC, ISO 8583 and Avro contract kinds are open; impact, builds and
-provenance are phase 5, bulk registration phase 6). The finished build specs of the major
+the gRPC, ISO 8583 and Avro contract kinds are open; phase 5 built
+2026-12-28 on `feat/adr-0022-builds-impact`: a declared build per service
+and environment, frozen into the run stamp and named by the sign-off, the
+judged build on the status board, the impact view with "Run with
+dependents", the New service wizard; bulk registration is phase 6). The finished build specs of the major
 subsystems live in `docs/history/`, in the order they landed;
 `docs/history/PROGRESS.md` and `docs/history/project-review.md` capture the
 mid-project hardening pass. The
