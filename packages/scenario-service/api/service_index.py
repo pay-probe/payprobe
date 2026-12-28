@@ -7,6 +7,10 @@ rule the orchestrator applies when it builds a run): its pick, a group's
 members, or the default connection of its type. A ``call`` node adds whatever
 its sub-scenario covers, marked ``via: "call"``.
 
+A scenario of exactly one step, an action, is a *request* of the service
+(Decision 25): the same row, marked ``request`` with the step's ``target``,
+``action`` and number of ``checks``. It is not a second kind of record.
+
 The same pass keeps a second view, by connection: which scenarios reach a
 connection through their own steps, and how. The delete guard of the tool
 layer reads it (``GET /connections/{name}/usage``), so a connection with no
@@ -48,7 +52,8 @@ class ServiceCoverage:
     """The built index."""
 
     #: service name -> scenarios that cover it, sorted by scenario name. Each
-    #: entry: ``{id, name, test_class, project_id, tags, via, connections}``.
+    #: entry: ``{id, name, test_class, project_id, tags, via, connections,
+    #: request}`` and, on a request, ``target``, ``action`` and ``checks``.
     by_service: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     #: connection name -> scenarios whose own steps reach it, in no order.
     #: Each entry: ``(scenario id, scenario name, ways)``; ``ways`` is a bit
@@ -66,6 +71,10 @@ class ServiceCoverage:
     def count(self, name: str) -> int:
         return len(self.by_service.get(name, ()))
 
+    def requests(self, name: str) -> int:
+        """How many of the covering scenarios are requests."""
+        return sum(1 for e in self.by_service.get(name, ()) if e["request"])
+
     def for_connection(self, name: str) -> list[dict[str, Any]]:
         """The scenarios whose own steps reach ``name``, sorted by scenario
         name: ``{id, name, how}``. ``how`` lists the ways, from ``pick`` (a
@@ -77,6 +86,23 @@ class ServiceCoverage:
              "how": sorted(label for bit, label in _WAYS.items() if ways & bit)}
             for sid, title, ways in rows
         ]
+
+
+def request_mark(document: dict[str, Any]) -> dict[str, Any]:
+    """The request mark of a scenario document: ``{"request": False}``, or for
+    a scenario of exactly one step that is an action, ``{"request": True,
+    "target", "action", "checks"}``. ``target`` is the catalog target the step
+    was saved with; a run re-points it at the connection."""
+    steps = document.get("steps") or []
+    if len(steps) != 1 or not resolution.is_action(steps[0]):
+        return {"request": False}
+    step = steps[0]
+    return {
+        "request": True,
+        "target": str(step.get("target") or ""),
+        "action": str(step.get("action") or ""),
+        "checks": len(step.get("assertions") or []),
+    }
 
 
 def build_coverage(
@@ -134,6 +160,7 @@ def build_coverage(
             if svc:
                 per_service.setdefault(svc, set()).add(conn)
         own_services = {service_of(c) for c in own}
+        mark = request_mark(doc)
         for svc, conns in per_service.items():
             by_service.setdefault(svc, []).append(
                 {
@@ -144,6 +171,7 @@ def build_coverage(
                     "tags": list(doc.get("tags") or []),
                     "via": "direct" if svc in own_services else "call",
                     "connections": sorted(conns),
+                    **mark,
                 }
             )
     for entries in by_service.values():

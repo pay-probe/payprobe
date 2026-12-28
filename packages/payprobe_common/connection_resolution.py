@@ -62,7 +62,34 @@ def target_type_key(target: str | None) -> str:
         # broker families (ADR-0006, ADR-0015) default to their own connection
         # type; before 2026-12-02 an unbound nats step fell through to ISO 8583.
         return t
+    if t in ("insight", "mcp"):
+        # adapters of their own (ADR-0005, ADR-0009). Before 2026-12-27 a bare
+        # ``insight`` step fell through to the default ISO 8583 connection.
+        return t
     return "tcp/iso8583"  # tcp_iso8583, switch, acquirer, tcp, ...
+
+
+def type_family(type_key: str) -> str:
+    """The pick family of an adapter type: the steps a connection of this
+    type can serve when a step picks it. Wider than the type key, which only
+    answers "whose default is this": a payShield connection is not the
+    default of a bare ``hsm`` step, and an ``hsm`` step may still pick it
+    (the portal's ``familyOfConnection`` draws the same families)."""
+    if type_key in ("tcp/header_echo", "payshield", "hsm_client"):
+        return "header_echo"
+    if type_key.startswith("tcp/"):
+        return "iso8583"
+    if type_key.startswith("db_probe"):
+        return "db"
+    return type_key
+
+
+def targets_for_type(type_key: str, targets: Iterable[str]) -> list[str]:
+    """The inverse of :func:`target_type_key`: of ``targets`` (catalog target
+    names), those whose steps a connection of ``type_key`` can serve, in the
+    order given. ``type_key`` is :func:`conn_type_key` of the connection."""
+    family = type_family(type_key)
+    return [t for t in targets if type_family(target_type_key(t)) == family]
 
 
 def is_action(step: Mapping[str, Any]) -> bool:

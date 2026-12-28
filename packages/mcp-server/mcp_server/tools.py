@@ -121,7 +121,8 @@ def list_services(owner: str | None = None, tier: str | None = None,
     (``critical`` / ``standard`` / ``low``), lifecycle, tags and counts:
     ``interfaces`` (outbound connections PayProbe calls), ``stand_ins``
     (inbound connections PayProbe listens on in its place), ``scenarios``
-    (scenarios that cover it) and ``used_by``. The filters combine with AND;
+    (scenarios that cover it), ``requests`` (how many of those are single
+    requests) and ``used_by``. The filters combine with AND;
     ``q`` matches words in name, title, description, owner and tags. A service
     holds no address and no secret. Read-only: no MCP tool writes a service."""
     params = {k: v for k, v in (("owner", owner), ("tier", tier), ("lifecycle", lifecycle),
@@ -133,8 +134,10 @@ def list_services(owner: str | None = None, tier: str | None = None,
 def get_service(name: str) -> dict:
     """One registered service: its record, its ``interfaces`` (the connections
     that name it, with adapter type, role and display address), the
-    ``scenarios`` that cover it (``via`` is ``direct`` or ``call``), what it
-    depends on and what depends on it. ``status`` is added from the
+    ``scenarios`` that cover it (``via`` is ``direct`` or ``call``;
+    ``request: true`` marks a scenario of one action step, with its
+    ``target``, ``action`` and number of ``checks``: the requests of the
+    service), what it depends on and what depends on it. ``status`` is added from the
     orchestrator: per environment, the verdict of the last finished run that
     covered the service (``passed``, ``blocked``, ``error`` or ``failed``)
     with its run id. Coverage is a forecast from the registry; ``status`` is

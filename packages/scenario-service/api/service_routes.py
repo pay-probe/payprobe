@@ -9,8 +9,14 @@ direction and a display address built from non-secret keys, with any user
 information cut out of a URL. The canary sweep in
 ``tests/test_secrets_masked.py`` reads these routes too.
 
-The three views are built by plain functions (:func:`summarize`,
-:func:`describe`, :func:`connection_usage`) over the stores and the index.
+A fourth view answers what a request to a connection can be
+(:func:`connection_actions`, Decision 28): the step-catalog actions that fit
+the connection's type, and the actions the connection itself names. It
+returns names and shapes: no address, no header, no SQL.
+
+The views are built by plain functions (:func:`summarize`,
+:func:`describe`, :func:`connection_usage`, :func:`connection_actions`) over
+the stores and the index.
 The routes call them, and so does the in-process tool backend
 (``agent_tools.StoresBackend``), so a model and the portal read one answer.
 """
@@ -21,6 +27,9 @@ from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
+
+from models.catalog import ParamSpec, TargetSpec
+from payprobe_common import connection_resolution as resolution
 
 from .auth import require_auth
 from .connection_store import ConnectionStore, type_key
@@ -49,6 +58,8 @@ class ServiceSummary(Service):
     interfaces: int = 0
     stand_ins: int = 0
     scenarios: int = 0
+    #: How many of ``scenarios`` are requests: one step, an action.
+    requests: int = 0
     used_by: int = 0
 
 
@@ -100,6 +111,12 @@ class ServiceScenario(BaseModel):
     #: a sub-scenario it calls does.
     via: str
     connections: list[str]
+    #: A scenario of exactly one step, an action, is a request of the service
+    #: (Decision 25). ``target``, ``action`` and ``checks`` describe that step.
+    request: bool = False
+    target: str | None = None
+    action: str | None = None
+    checks: int | None = None
 
 
 class ServiceRef(BaseModel):
@@ -132,6 +149,41 @@ class ConnectionUsage(BaseModel):
     connection: str
     scenarios: list[ConnectionUse]
     total: int
+
+
+class ConnectionAction(BaseModel):
+    """One action a step may send to a connection."""
+
+    #: The catalog target a step names for this action. A run re-points the
+    #: step at the connection; the target says which family the step is.
+    target: str
+    name: str
+    label: str = ""
+    #: ``connection``: an action the connection itself names (a named action
+    #: of an ``http`` connection, a named query of a database probe).
+    #: ``catalog``: an action of a step-catalog target that fits its type.
+    source: str
+    #: The label of the catalog target, for grouping in a picker.
+    group: str = ""
+    payload_hint: dict[str, str] = Field(default_factory=dict)
+    params: list[ParamSpec] = Field(default_factory=list)
+    response_fields: list[str] = Field(default_factory=list)
+
+
+class ConnectionActions(BaseModel):
+    """What a request to this connection can be (ADR-0022, Decision 28)."""
+
+    connection: str
+    #: Adapter type key, as the default-connection rule groups connections.
+    type: str
+    #: ``outbound`` or ``inbound``. A step dials; an inbound connection is a
+    #: listener, so a request to it is unusual and the editor says so.
+    mode: str
+    service: str | None = None
+    #: The connection's own actions first, then the catalog's. Empty when no
+    #: catalog target fits the type (``grpc``, ``mcp``): the action is then
+    #: typed, as the adapter documents it.
+    actions: list[ConnectionAction]
 
 
 # -- dependencies -----------------------------------------------------------------
@@ -309,6 +361,7 @@ def summarize(
                 interfaces=interfaces.get(svc.name, 0),
                 stand_ins=stand_ins.get(svc.name, 0),
                 scenarios=coverage.count(svc.name),
+                requests=coverage.requests(svc.name),
                 used_by=len(services.dependents(svc.name)),
             )
         )
@@ -348,6 +401,83 @@ def connection_usage(state: Any, coverage: ServiceCoverage, name: str) -> Connec
         return None
     uses = [ConnectionUse(**entry) for entry in coverage.for_connection(name)]
     return ConnectionUsage(connection=name, scenarios=uses, total=len(uses))
+
+
+def _own_actions(doc: dict[str, Any], target: str, group: str) -> list[ConnectionAction]:
+    """The actions a connection names in its own configuration. Only the
+    name, an ``http`` action's method and path (query string cut) and a named
+    query's parameter names leave this function."""
+    out: list[ConnectionAction] = []
+    adapter = str(doc.get("adapter") or "tcp").lower()
+    if adapter == "http":
+        actions = doc.get("actions")
+        for name, spec in sorted(actions.items()) if isinstance(actions, dict) else []:
+            spec = spec if isinstance(spec, dict) else {}
+            method = str(spec.get("method") or "").upper()
+            path = str(spec.get("path") or "").split("?", 1)[0]
+            out.append(ConnectionAction(
+                target=target, name=str(name), source="connection", group=group,
+                label=" ".join(part for part in (method, path) if part) or str(name),
+            ))
+    elif adapter.startswith("db_probe"):
+        queries = doc.get("queries")
+        for name, spec in sorted(queries.items()) if isinstance(queries, dict) else []:
+            keys = spec.get("params") if isinstance(spec, dict) else None
+            out.append(ConnectionAction(
+                target=target, name=str(name), source="connection", group=group,
+                label=str(name),
+                params=[ParamSpec(name=str(k), label=str(k), required=True)
+                        for k in (keys if isinstance(keys, list) else [])],
+            ))
+    return out
+
+
+def connection_actions(
+    state: Any, catalog: list[TargetSpec], name: str
+) -> ConnectionActions | None:
+    """The actions a step may send to a connection: what the connection names
+    itself, then the adapter-run actions of every catalog target that fits its
+    type (``connection_resolution.targets_for_type``). ``None`` when the
+    connection is not registered."""
+    doc = state.connections.docs().get(name)
+    if doc is None:
+        return None
+    key = type_key(doc.get("adapter") or "tcp", doc.get("protocol") or "iso8583")
+    by_target = {spec.target: spec for spec in catalog}
+    fitting = [by_target[t] for t in resolution.targets_for_type(key, list(by_target))]
+    # an action with a ``behavior`` of its own is a code, crypto or http node:
+    # it runs with no adapter, so it is not a request to a connection.
+    fitting = [
+        spec for spec in fitting
+        if any((a.behavior or {}).get("kind", "adapter") == "adapter" for a in spec.actions)
+    ]
+    first = fitting[0] if fitting else None
+    # a named action runs on this connection whatever the catalog holds; it
+    # is filed under the first fitting target, else under the adapter's name.
+    own = _own_actions(
+        doc,
+        first.target if first else str(doc.get("adapter") or "tcp").lower(),
+        first.label if first else "",
+    )
+    named = {a.name for a in own}
+    listed = list(own)
+    for spec in fitting:
+        for action in spec.actions:
+            if (action.behavior or {}).get("kind", "adapter") != "adapter":
+                continue
+            if action.name in named:
+                continue  # the connection's own action of that name wins
+            named.add(action.name)
+            listed.append(ConnectionAction(
+                target=spec.target, name=action.name, label=action.label,
+                source="catalog", group=spec.label,
+                payload_hint=action.payload_hint, params=action.params,
+                response_fields=action.response_fields,
+            ))
+    return ConnectionActions(
+        connection=name, type=key, mode=str(doc.get("mode") or "outbound"),
+        service=doc.get("service") or None, actions=listed,
+    )
 
 
 # -- routes ------------------------------------------------------------------------
@@ -409,6 +539,18 @@ async def get_connection_usage(name: str, request: Request) -> ConnectionUsage:
     if usage is None:
         raise HTTPException(404, f"no connection '{name}'")
     return usage
+
+
+@router.get("/connections/{name}/actions", response_model=ConnectionActions,
+            operation_id="getConnectionActions")
+async def get_connection_actions(name: str, request: Request) -> ConnectionActions:
+    """The actions a request to this connection can pick from (Decision 28):
+    the connection's own named actions or queries, then the step-catalog
+    actions of its type. Names and shapes only."""
+    found = connection_actions(request.app.state, request.app.state.catalog.merged(), name)
+    if found is None:
+        raise HTTPException(404, f"no connection '{name}'")
+    return found
 
 
 @router.put("/services/{name}", response_model=Service, operation_id="saveService")

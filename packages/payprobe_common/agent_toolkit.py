@@ -461,7 +461,8 @@ _SERVICE_FILTERS = ("owner", "tier", "lifecycle", "tag", "q")
        "issuer host, a fraud API). Each has owner, tier, lifecycle, tags and "
        "counts: `interfaces` (outbound connections PayProbe calls), "
        "`stand_ins` (inbound connections PayProbe listens on in its place), "
-       "`scenarios` (scenarios that cover it) and `used_by`. Also returns "
+       "`scenarios` (scenarios that cover it), `requests` (how many of "
+       "those are single requests) and `used_by`. Also returns "
        "`unassigned_connections`. Optional filters combine with AND; `q` "
        "matches words in name, title, description, owner and tags. A service "
        "holds no address: read its interfaces with get_service.",
@@ -474,8 +475,10 @@ def _list_services(ctx: ToolContext, args: dict) -> Any:
 @_tool("get_service", "read",
        "One registered service by name: its record, its `interfaces` (the "
        "connections that name it, with adapter type, role and display "
-       "address), the `scenarios` that cover it (`via` is `direct` or `call`), "
-       "what it depends on, what depends on it, and `status`: per "
+       "address), the `scenarios` that cover it (`via` is `direct` or `call`; "
+       "`request: true` marks a scenario of one action step, with its "
+       "`target`, `action` and number of `checks`: the requests of the "
+       "service), what it depends on, what depends on it, and `status`: per "
        "environment, the verdict of the last finished run that covered it "
        "(passed, blocked, error or failed) with its run id. Coverage is a "
        "forecast from the registry; `status` is what runs recorded.",
