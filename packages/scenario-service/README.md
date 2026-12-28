@@ -40,7 +40,7 @@ pytest tests/ -v
 | `SCENARIO_SEED_DIR` | `examples/scenarios/` | Seeded on first start when the store is empty |
 | `CORS_ORIGINS` | `http://localhost:4200,http://127.0.0.1:4200` | Comma-separated allowed origins |
 | `API_TOKEN` | _(unset = auth off)_ | If set, endpoints require `Authorization: Bearer <token>` |
-| `MAX_BODY_BYTES` | `1048576` | Request size limit (413 above it) |
+| `MAX_BODY_BYTES` | `1048576` | Request size limit (413 above it). `PUT /connections/{name}/contract` has its own bound, 2 MiB, set in code |
 
 In docker compose the service runs against the shared PostgreSQL
 (`scenarios` + `scenario_versions` tables from `infra/postgres/init.sql`);
