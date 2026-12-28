@@ -77,6 +77,9 @@ export interface ServiceSummary extends ServiceRecord {
   /** Inbound connections: PayProbe listens in place of the service. */
   stand_ins: number;
   scenarios: number;
+  /** How many of `scenarios` are requests: one step, an action. Absent from
+   *  a registry older than the collection (ADR-0022 phase 3). */
+  requests?: number;
   used_by: number;
 }
 
@@ -115,6 +118,12 @@ export interface ServiceScenario {
   tags: string[];
   via: "direct" | "call";
   connections: string[];
+  /** A scenario of exactly one step, an action, is a request of the service
+   *  (Decision 25). `target`, `action` and `checks` describe that step. */
+  request?: boolean;
+  target?: string | null;
+  action?: string | null;
+  checks?: number | null;
 }
 
 export interface ServiceRef {
@@ -504,7 +513,7 @@ export function runBlocker(
   environment: string,
 ): string {
   if (scenarios === 0)
-    return "No scenario covers this service, so there is nothing to run.";
+    return "No request or scenario covers this service, so there is nothing to run.";
   if (environments === null) return "Loading the environments.";
   if (!environments.length)
     return "The orchestrator lists no environment to run against.";

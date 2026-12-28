@@ -195,6 +195,11 @@ export const routes: Routes = [
         // the detail (see servicesMatcher).
         matcher: servicesMatcher,
         data: { title: "Services" },
+        // an open service form or request with unsaved changes asks first
+        canDeactivate: [
+          (page: { canLeave?: () => Promise<boolean> | boolean }) =>
+            page.canLeave?.() ?? true,
+        ],
         loadComponent: () =>
           import("./services/services.component").then(
             (m) => m.ServicesComponent,

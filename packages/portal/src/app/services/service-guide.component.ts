@@ -5,8 +5,8 @@ import { SERVICES_STYLES } from "./services.styles";
 
 /**
  * The guide that ships with the Services page (ADR-0022): what a service
- * is, how membership and coverage work, what is not counted, who may edit.
- * It changes with the page.
+ * is, how membership and coverage work, what a request is and what Send
+ * does, what is not counted, who may edit. It changes with the page.
  */
 @Component({
   selector: "app-service-guide",
@@ -29,7 +29,12 @@ import { SERVICES_STYLES } from "./services.styles";
           <strong>Connections</strong>
           <small>where it is: adapter, address per environment</small>
         </div>
-        <span class="arrow">used by steps of</span>
+        <span class="arrow">used by the step of</span>
+        <div class="box">
+          <strong>Requests</strong>
+          <small>its collection: one call each, with checks</small>
+        </div>
+        <span class="arrow">and by steps of</span>
         <div class="box">
           <strong>Scenarios</strong>
           <small>what covers it: derived, never typed in</small>
@@ -58,6 +63,44 @@ import { SERVICES_STYLES } from "./services.styles";
             <li>
               The <strong>name</strong> never changes after creation. The
               <strong>title</strong> is the display name and can change.
+            </li>
+          </ul>
+        </div>
+        <div>
+          <h4>Requests: the collection</h4>
+          <ul>
+            <li>
+              A <strong>request</strong> is one call to one connection: an
+              action, a payload and the checks on the answer. The page lists the
+              requests of a service under the connection each one reaches.
+            </li>
+            <li>
+              It is stored as a <strong>scenario of one step</strong>. Nothing
+              else marks it: add a second step in the scenario editor and it
+              moves to the scenarios, remove the step and it is a request again.
+            </li>
+            <li>
+              The <strong>action is picked</strong> from what the connection
+              offers: its own named actions or queries, then the step catalog of
+              its type. It is typed only for a type the catalog does not list
+              (gRPC, MCP).
+            </li>
+            <li>
+              <strong>Send</strong> sends the request as it is on the screen,
+              saved or not, to the address the picked environment holds. It
+              resolves variables like a run and shows each check. It keeps
+              <strong>no run record</strong> and does not change the last
+              result. A mock environment is answered by the mock adapter.
+            </li>
+            <li>
+              A reference to an <strong>earlier step's answer</strong> cannot be
+              sent alone: Send refuses it and names it. Put a literal in the
+              field, or build a scenario.
+            </li>
+            <li>
+              Every signed-in user can save and send a request. Card numbers,
+              PINs, keys and secret variables are masked in the answer. Keep
+              credentials on the connection, not in the payload.
             </li>
           </ul>
         </div>
@@ -102,9 +145,10 @@ import { SERVICES_STYLES } from "./services.styles";
               file nothing.
             </li>
             <li>
-              <strong>Run</strong> starts one run of every scenario that covers
-              the service, against the environment you pick. Every signed-in
-              user can start it. The scenarios are read when the run starts.
+              <strong>Run all</strong> starts one run of every request and
+              scenario that covers the service, against the environment you
+              pick. Every signed-in user can start it. What covers the service
+              is read when the run starts.
             </li>
           </ul>
         </div>
