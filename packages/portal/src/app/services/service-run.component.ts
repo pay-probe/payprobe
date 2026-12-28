@@ -59,9 +59,7 @@ import { runBlocker } from "./service.models";
         [disabled]="!!blocker() || busy()"
         [title]="blocker() || hint()"
         (click)="run()"
-        >{{
-          busy() ? "Starting…" : "Run " + scenarios() + " scenario(s)"
-        }}</pp-button
+        >{{ busy() ? "Starting…" : "Run all " + scenarios() }}</pp-button
       >
     </span>
     @if (problem(); as p) {
@@ -112,8 +110,11 @@ export class ServiceRunComponent implements OnInit {
   readonly service = input.required<string>();
   /** What the user calls it, for the confirmation. */
   readonly label = input("");
-  /** How many scenarios cover it, from the open detail. */
+  /** How many scenarios cover it, from the open detail. Requests are
+   *  scenarios of one step and are counted in. */
   readonly scenarios = input(0);
+  /** How many of them are requests, for the words on the page. */
+  readonly requests = input(0);
   /** True when the orchestrator is older than run by service. Such an
    *  orchestrator drops the `service` key and runs another selection, so
    *  the control stays off. */
@@ -137,9 +138,18 @@ export class ServiceRunComponent implements OnInit {
       this.envError() ||
       runBlocker(this.scenarios(), this.envs(), this.env()),
   );
+  /** "3 requests and 2 scenarios", as the page counts them. */
+  readonly what = computed(() => {
+    const requests = this.requests();
+    const longer = this.scenarios() - requests;
+    const parts = [];
+    if (requests) parts.push(`${requests} request(s)`);
+    if (longer || !requests) parts.push(`${longer} scenario(s)`);
+    return parts.join(" and ");
+  });
   readonly hint = computed(
     () =>
-      `Start one run of the scenarios that cover this service, against ${this.env()}. ` +
+      `Start one run of the ${this.what()} that cover this service, against ${this.env()}. ` +
       "The result is filed on this page when the run finishes.",
   );
 
@@ -182,7 +192,7 @@ export class ServiceRunComponent implements OnInit {
     const environment = this.env();
     const service = this.service();
     const ok = await this.ui.confirm(
-      `Run the ${this.scenarios()} scenario(s) that cover "${this.label() || service}" against ${environment}? ` +
+      `Run the ${this.what()} that cover "${this.label() || service}" against ${environment}? ` +
         "They send real traffic to the addresses this environment holds.",
       { title: "Run this service", confirmLabel: "Run" },
     );

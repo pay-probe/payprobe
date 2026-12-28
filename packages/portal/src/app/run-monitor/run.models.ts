@@ -118,6 +118,9 @@ export interface EnvironmentInfo {
   name: string;
   label: string;
   description: string;
+  /** `mock`: the mock adapter answers and nothing is dialled. Absent from an
+   *  orchestrator older than ADR-0022 phase 3. */
+  mode?: string;
 }
 
 export interface CreateRunResponse {

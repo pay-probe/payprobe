@@ -6944,6 +6944,37 @@ def _string_leaves(node: Any, path: str = "") -> list[tuple[str, str]]:
     return []
 
 
+def _unresolved_references(value: Any, context: dict, where: str = "") -> list[str]:
+    """Every ``${...}`` in ``value`` that ``context`` cannot resolve, as
+    ``<path> = <the references>``. Used where one step is resolved outside a
+    run: a reference to an earlier step's response has nothing behind it
+    there. Only the references are named, never the text around them: a field
+    can hold a literal (a card number) or a resolved secret beside one, and
+    this line goes into an error message (invariant #8)."""
+    from worker.engine.variables import (
+        VAR_REF_RE, UnresolvedReferenceError, resolve_value,
+    )
+
+    out: list[str] = []
+    for path, text in _string_leaves(value, where):
+        if "${" not in text:
+            continue
+        try:
+            resolve_value(text, context)
+            continue
+        except UnresolvedReferenceError:
+            pass
+        unknown: list[str] = []
+        for ref in VAR_REF_RE.finditer(text):
+            try:
+                resolve_value(ref.group(0), context)
+            except UnresolvedReferenceError:
+                if ref.group(0) not in unknown:
+                    unknown.append(ref.group(0))
+        out.append(f"{path} = {', '.join(unknown)}" if unknown else path)
+    return out
+
+
 @app.post("/scenarios/step-frame-preview")
 async def step_frame_preview(req: StepFramePreviewRequest) -> dict:
     """The exact frame one scenario step would send, with nothing dialled.
@@ -6961,7 +6992,7 @@ async def step_frame_preview(req: StepFramePreviewRequest) -> dict:
     connection.
     """
     from worker.engine.generators import GeneratorContext
-    from worker.engine.variables import UnresolvedReferenceError, resolve_value
+    from worker.engine.variables import resolve_value
 
     sc = json.loads(json.dumps(req.scenario))  # never mutate the caller's draft
     step = next((s for s in sc.get("steps", []) if s.get("id") == req.step_id), None)
@@ -7010,15 +7041,7 @@ async def step_frame_preview(req: StepFramePreviewRequest) -> dict:
     payload = step.get("payload") if isinstance(step.get("payload"), dict) else {}
     # name every reference a preview cannot know, on a throwaway context so the
     # real pass below still draws the first sample of each counter
-    probe = _ctx()
-    unresolved: list[str] = []
-    for path, text in _string_leaves(payload):
-        if "${" not in text:
-            continue
-        try:
-            resolve_value(text, probe)
-        except UnresolvedReferenceError:
-            unresolved.append(f"{path} = {text}")
+    unresolved = _unresolved_references(payload, _ctx())
     if unresolved:
         raise HTTPException(
             400,
@@ -7585,6 +7608,205 @@ async def playground_execute(req: PlaygroundExecuteRequest,
     return await _playground_fire(req, _playground_user(request))
 
 
+class SendStepRequest(BaseModel):
+    """One step of a scenario draft to send now (ADR-0022 Decision 26):
+    ``scenario`` is the draft as it is on the screen, saved or not,
+    ``step_id`` its action step and ``environment_name`` the environment the
+    step is built under. The environment is named, never inlined."""
+    scenario: dict[str, Any]
+    step_id: str
+    environment_name: str
+
+
+async def _draft_variables(sc: dict) -> tuple[dict, list[str]]:
+    """The effective variables of a scenario draft and the values of its
+    secret ones: global < project < set < the draft's own. The sets come from
+    the stored scenario when the draft has an id. Best-effort, as for a run:
+    with the registry unreachable the draft keeps its own variables."""
+    own = dict(sc.get("variables") or {})
+    set_ids: list[str] = []
+    if sc.get("id"):
+        try:
+            stored = await _http_get_json(
+                f"{SCENARIO_API_URL}/scenarios/{quote(str(sc['id']), safe='')}/variables")
+            set_ids = [str(x) for x in (stored.get("set_ids") or [])]
+        except Exception as exc:  # noqa: BLE001 (a draft whose id is not stored yet)
+            log.debug("no stored variable sets for draft %s: %s", sc.get("id"), exc)
+    try:
+        merged = await _http_post_json(f"{SCENARIO_API_URL}/variables/resolve", {
+            "project_id": sc.get("project_id"), "set_ids": set_ids, "variables": own,
+            "secret_vars": [str(n) for n in (sc.get("secret_vars") or [])],
+        })
+        return (dict(merged.get("effective") or own),
+                [str(v) for v in (merged.get("secret_values") or []) if v])
+    except Exception as exc:  # noqa: BLE001
+        log.debug("variable merge for a draft failed: %s", exc)
+        return own, []
+
+
+@app.post("/playground/send-step")
+async def playground_send_step(req: SendStepRequest, request: Request) -> dict:
+    """Send one action step of a scenario draft now, built the way a run
+    builds it (ADR-0022 Decision 26).
+
+    The build is the run's own (:func:`_resolve_run_covered`): the named
+    environment with its ``mode``, the connection by pick, group or type
+    default under that environment, tables, test data, message format. The
+    step is executed by the run's own step runner (``ScenarioRunner`` over
+    ``WorkerEngine._execute_step``), so ``${...}`` resolution, the step's
+    assertions, its failure route and a database write's cleanup behave as
+    in a run.
+
+    What it is not: a run. It writes no run record, stamps no service and
+    files nothing on the status board. An environment with ``mode: mock`` is
+    answered by the mock adapter (``mode`` in the answer says so) and nothing
+    is dialled. Refused with 400 before anything is built or dialled: a
+    reference only a run can know (an earlier step's response), an attack
+    option (ADR-0021 Decision 9), a missing environment name. An unreachable
+    target is a result (``ok: false``), not an HTTP error.
+
+    The echo is structured and redacted: request and response by the one
+    redactor, each assertion value by its field path, every value of a secret
+    variable as ``***``. No frame bytes and no trace lines are returned. A
+    send that reached a registered connection is added to the caller's
+    Playground history."""
+    from worker.engine.generators import GeneratorContext
+    from worker.engine.runner import ScenarioRunner
+    from worker.engine.variables import resolve_value
+    from payprobe_common.redact import redact_at
+
+    started = time.monotonic()
+    env_name = (req.environment_name or "").strip()
+    if not env_name:
+        raise HTTPException(400, "environment_name is required: Send names the environment "
+                                 "it builds the step under")
+    draft = json.loads(json.dumps(req.scenario))  # never mutate the caller's draft
+    step = next((s for s in draft.get("steps") or []
+                 if isinstance(s, dict) and s.get("id") == req.step_id), None)
+    if step is None:
+        raise HTTPException(404, f"no step '{req.step_id}' in this scenario")
+    if step.get("kind", "action") != "action":
+        raise HTTPException(400, "only an action step can be sent")
+    if not step.get("target") or not step.get("action"):
+        raise HTTPException(400, f"step '{req.step_id}' needs a target and an action")
+    catalog_target = str(step["target"])
+    step.pop("parent", None)  # the loop container it sat in is not sent with it
+    one = {k: v for k, v in draft.items() if k not in ("steps", "edges", "subflows")}
+    one["steps"], one["edges"] = [step], []
+    one["variables"], secrets = await _draft_variables(draft)
+
+    env, built, _label, covers = await _resolve_run_covered(
+        CreateRunRequest(scenarios=[one], environment_name=env_name))
+    sc = built[0]
+    step = sc["steps"][0]
+    target = str(step.get("target") or "")
+
+    probe = {
+        "vars": sc.get("variables") or {}, "tables": sc.get("tables") or {},
+        GEN_KEY: GeneratorContext(seed="send-step", terminals=sc.get("terminals"),
+                                  cards=sc.get("cards")),
+    }
+    probe[GEN_KEY].new_transaction()
+    payload = step.get("payload") if isinstance(step.get("payload"), dict) else {}
+    missing = _unresolved_references(payload, probe, "payload")
+    if not missing:
+        missing = _unresolved_references(
+            step.get("assertions") or [],
+            {**probe, "request": resolve_value(payload, probe)}, "assertions")
+    if missing:
+        raise HTTPException(
+            400,
+            "Not resolved: " + "; ".join(missing) + ". A reference to an earlier "
+            "step's response is only known during a run: put a literal in the field, "
+            "or run the scenario.",
+        )
+
+    adapters = env.get("adapters") or {}
+    cfg = adapters.get(target) if isinstance(adapters.get(target), dict) else {}
+    mock = env.get("mode") == "mock" or bool(cfg.get("mock"))
+    step_cfg = step.get("config") or {}
+    # the build re-pointed the step at a registered connection or a group when
+    # it kept the catalog target aside; otherwise the step stays on the
+    # environment's own adapter of that name
+    reached = target.rsplit("@", 1)[0] if "_catalog_target" in step_cfg else None
+    is_group = cfg.get("adapter") == "group" or bool(cfg.get("members"))
+
+    engine = WorkerEngine(env)
+    runner = ScenarioRunner(engine.sink, f"send-{uuid.uuid4().hex[:12]}", secrets=secrets)
+    sent: dict[str, Any] = {}
+
+    async def execute(tgt: str, action: str, body: dict, assertions: list):
+        sent.setdefault("payload", body)  # the first dispatch is the step itself
+        return await engine._execute_step(tgt, action, body, assertions)
+
+    try:
+        result = await runner.run(sc, execute, 2)
+    finally:
+        await engine.teardown()
+    outcome = result.steps[0] if result.steps else None
+    if outcome is None:
+        raise HTTPException(500, "the step produced no result")
+
+    # the runner already replaced every secret-variable value with ``***`` in
+    # the outcome (``secrets`` above); the live values went to the target only
+    request_echo = _redact_payload(outcome.request)
+    response_echo = _redact_payload(outcome.response)
+    checks = []
+    for a in outcome.assertions or []:
+        a = dict(a) if isinstance(a, dict) else dict(getattr(a, "__dict__", {}))
+        for key in ("expected", "actual"):
+            if key in a:
+                a[key] = redact_at(a.get("field"), a[key])
+        checks.append(a)
+    error = _redact_text(outcome.error) if isinstance(outcome.error, str) else outcome.error
+    ok = outcome.status in ("passed", "handled")
+    duration = int((time.monotonic() - started) * 1000)
+
+    history_seq = None
+    if not mock and reached and "payload" in sent:
+        # an interaction with the connection it reached: the Playground history
+        # can fire it again, by reference, under the same environment
+        if not is_group:
+            sid = _match_local_simulator(cfg)
+            if sid and sid in SIMULATORS:
+                _record_playground_hit(sid)
+        summary = (
+            {"kind": "group", "id": reached,
+             "members": [m.get("connection") for m in cfg.get("members") or []]}
+            if is_group else
+            {"kind": "connection", "id": reached,
+             "environment": step_cfg.get("_environment_override") or env_name,
+             "adapter": cfg.get("adapter", "tcp"), "host": cfg.get("host"),
+             "port": cfg.get("port"), "base_url": cfg.get("base_url")}
+        )
+        entry = playground_history.add(
+            _playground_user(request), target=summary, action=str(step.get("action")),
+            payload=sent["payload"] if isinstance(sent["payload"], dict) else {},
+            message_format_id=None, ok=ok, status=outcome.status,
+            request=request_echo, response=response_echo, error=error,
+            duration_ms=outcome.duration_ms, label=str(draft.get("name") or "") or None)
+        history_seq = entry["seq"]
+
+    return {
+        "ok": ok,
+        "status": outcome.status,
+        "mode": "mock" if mock else "real",
+        "environment": env_name,
+        "target": catalog_target,
+        "action": str(step.get("action")),
+        "connection": reached,
+        "group": bool(reached and is_group),
+        "services": sorted({svc for names in covers.values() for svc in names}),
+        "request": request_echo,
+        "response": response_echo,
+        "assertions": checks,
+        "error": error,
+        "step_duration_ms": outcome.duration_ms,
+        "duration_ms": duration,
+        "history_seq": history_seq,
+    }
+
+
 @app.get("/playground/history")
 async def playground_history_rows(request: Request) -> dict:
     """This caller's recent playground interactions (masked), newest first."""
@@ -7646,7 +7868,9 @@ async def list_environments() -> list[dict]:
     """Environments the editor's Execute picker can run against.
 
     Merges the editable registry (scenario-service) with the bundled JSON files,
-    registry entries winning by name. ``source`` flags where each came from.
+    registry entries winning by name. ``source`` flags where each came from;
+    ``mode`` is ``mock`` when the mock adapter answers for the environment
+    (nothing is dialled), else ``real``.
     """
     out: dict[str, dict] = {}
     env_dir = EXAMPLES_DIR / "environments"
@@ -7661,6 +7885,7 @@ async def list_environments() -> list[dict]:
                 "label": doc.get("name", path.stem),
                 "description": doc.get("description", ""),
                 "source": "bundled",
+                "mode": "mock" if doc.get("mode") == "mock" else "real",
             }
     try:
         for env in await _http_get_json(f"{SCENARIO_API_URL}/environments"):
@@ -7672,6 +7897,7 @@ async def list_environments() -> list[dict]:
                 "label": env.get("name", key),
                 "description": env.get("description", ""),
                 "source": "registry",
+                "mode": "mock" if env.get("mode") == "mock" else "real",
             }
             if _security_module_enabled():
                 # ADR-0021 Decision 4: only a registry record has a class. A

@@ -417,6 +417,122 @@ def test_a_call_node_covers_what_its_sub_scenario_covers(client):
     assert switch[top]["via"] == "direct" and leaf not in switch and middle not in switch
 
 
+# -- phase 3: the collection (Decisions 25 and 28) -------------------------------------------
+
+
+def test_a_scenario_of_one_action_step_is_a_request_of_the_service(client):
+    svc(client, "rq-switch")
+    conn(client, "rq_sw", adapter="tcp", host="sw.test", port=5000, service="rq-switch")
+    one = dict(action("s1", connection="rq_sw"), action="send_0100", assertions=[
+        {"field": "response.response_code", "operator": "eq", "expected": "00"},
+        {"field": "response.mti", "operator": "eq", "expected": "0110"},
+    ])
+    request = scenario(client, "RQ authorise", [one])
+    longer = scenario(client, "RQ auth then reverse", [
+        action("s1", connection="rq_sw"), action("s2", connection="rq_sw")])
+    leaf = scenario(client, "RQ echo", [action("s1", connection="rq_sw")])
+    caller = scenario(client, "RQ calls echo", [
+        {"id": "c1", "kind": "call", "config": {"scenario_id": leaf}}])
+    found = covering(client, "rq-switch")
+    assert found[request]["request"] is True
+    assert (found[request]["target"], found[request]["action"]) == ("tcp_iso8583", "send_0100")
+    assert found[request]["checks"] == 2 and found[request]["connections"] == ["rq_sw"]
+    # two steps, and one step that is not an action: scenarios, not requests
+    assert found[longer]["request"] is False and found[longer]["action"] is None
+    assert found[caller]["request"] is False and found[caller]["via"] == "call"
+    assert found[leaf]["request"] is True and found[leaf]["checks"] == 0
+    row = next(s for s in client.get("/services").json()["services"] if s["name"] == "rq-switch")
+    assert (row["scenarios"], row["requests"]) == (4, 2)
+    # a second step makes it a scenario again: derived on every read, never stored
+    doc = client.get(f"/scenarios/{leaf}").json()
+    doc["steps"].append(action("s2", connection="rq_sw"))
+    saved = client.put(f"/scenarios/{leaf}", json={"scenario": doc})
+    assert saved.status_code == 200, saved.text
+    assert covering(client, "rq-switch")[leaf]["request"] is False
+
+
+def actions_of(client, name: str) -> dict:
+    r = client.get(f"/connections/{name}/actions")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_the_actions_of_a_connection_come_from_the_catalog_of_its_type(client):
+    conn(client, "ac_iso", adapter="tcp", protocol="iso8583", host="sw.test", port=5000)
+    conn(client, "ac_hsm", adapter="tcp", protocol="header_echo", host="hsm.test", port=1500)
+    conn(client, "ac_payshield", adapter="payshield", host="hsm.test", port=1500)
+    conn(client, "ac_nats", adapter="nats", subject="auth.requests")
+    conn(client, "ac_grpc", adapter="grpc", host="ledger.test", port=9090)
+    iso = actions_of(client, "ac_iso")
+    assert iso["type"] == "tcp/iso8583" and iso["mode"] == "outbound"
+    assert {a["target"] for a in iso["actions"]} == {"tcp_iso8583"}
+    assert {"send_message", "send_0100", "send_0800"} <= {a["name"] for a in iso["actions"]}
+    assert all(a["source"] == "catalog" and a["group"] for a in iso["actions"])
+    # the code and crypto nodes of the catalog run with no adapter: never offered,
+    # and neither is the insight target, which is an adapter of its own
+    offered = {a["name"] for a in iso["actions"]}
+    assert not offered & {"tlv_parse", "generate_arqc", "iso8583_pack", "categorize"}
+    # a payShield connection is not the default of a bare hsm step, and an hsm
+    # step may still pick it: the family is wider than the type key
+    for name in ("ac_hsm", "ac_payshield"):
+        hsm = actions_of(client, name)
+        assert {a["target"] for a in hsm["actions"]} == {"hsm"}, name
+        assert "send_command" in {a["name"] for a in hsm["actions"]}
+    assert {a["name"] for a in actions_of(client, "ac_nats")["actions"]} == {
+        "request", "publish", "js_publish"}
+    # no catalog target fits grpc: the list is empty and the editor says why
+    assert actions_of(client, "ac_grpc")["actions"] == []
+    assert client.get("/connections/ac_ghost/actions").status_code == 404
+
+
+def test_a_connection_lists_its_own_named_actions_first_and_no_value(client):
+    conn(client, "ac_http", adapter="http", base_url="https://probe:hunter2@pay.test/v1",
+         headers={"X-Tenant": "acme"},
+         actions={
+             "authorize": {"method": "post", "path": "/payments?key=k-live-0001",
+                           "headers": {"X-Trace": "t-1"}},
+             "echo_test": {"method": "GET", "path": "/health"},
+         })
+    conn(client, "ac_db", adapter="db_probe_core", engine="sqlite", database=":memory:",
+         queries={"by_rrn": {"sql": "select * from tx where rrn = ?", "params": ["rrn"]}})
+    http = actions_of(client, "ac_http")
+    names = [a["name"] for a in http["actions"]]
+    assert names[:2] == ["authorize", "echo_test"]
+    own = {a["name"]: a for a in http["actions"] if a["source"] == "connection"}
+    assert own["authorize"]["label"] == "POST /payments" and own["authorize"]["target"] == "http"
+    # the connection's own echo_test wins over the catalog action of that name
+    assert names.count("echo_test") == 1 and own["echo_test"]["label"] == "GET /health"
+    assert "send_refund" in names  # the catalog's http actions follow
+    text = client.get("/connections/ac_http/actions").text
+    for value in ("k-live-0001", "hunter2", "pay.test", "acme", "t-1"):
+        assert value not in text
+    db = actions_of(client, "ac_db")
+    by_rrn = next(a for a in db["actions"] if a["name"] == "by_rrn")
+    assert by_rrn["source"] == "connection"
+    assert [p["name"] for p in by_rrn["params"]] == ["rrn"] and by_rrn["params"][0]["required"]
+    assert "select" not in client.get("/connections/ac_db/actions").text
+    assert "query" in {a["name"] for a in db["actions"]}
+
+
+def test_the_family_of_a_type_is_the_inverse_of_the_target_rule():
+    from payprobe_common import connection_resolution as resolution
+
+    targets = ["http", "insight", "hsm", "db_probe_core", "tcp_iso8583", "nats", "kafka",
+               "emv_tools", "switch", "mcp", "grpc"]
+    fit = lambda adapter, protocol=None: resolution.targets_for_type(  # noqa: E731
+        resolution.conn_type_key(adapter, protocol), targets)
+    # emv_tools has no family of its own: its steps are code nodes, and the
+    # route drops it because none of its actions runs on an adapter
+    assert fit("tcp", "iso8583") == ["tcp_iso8583", "emv_tools", "switch"]
+    assert fit("tcp", "header_echo") == fit("payshield") == fit("hsm_client") == ["hsm"]
+    assert fit("db_probe_switch") == ["db_probe_core"]
+    assert fit("insight") == ["insight"] and fit("mcp") == ["mcp"] and fit("grpc") == ["grpc"]
+    # every target whose default a type holds is a target that type serves
+    for target in targets:
+        key = resolution.target_type_key(target)
+        assert target in resolution.targets_for_type(key, targets)
+
+
 # -- phase 2: which scenarios reach a connection (defect 2) ------------------------------
 
 
@@ -489,6 +605,10 @@ def test_the_tool_layer_reads_the_registry_the_way_the_routes_answer(client, mon
     assert record.pop("status") is None and "could not be read" in record.pop("status_note")
     assert record == client.get("/services/t-switch").json()
     assert [s["name"] for s in record["scenarios"]] == ["T auth"]
+    # phase 3: the one-step scenario is a request, and the tool says so
+    assert record["scenarios"][0]["request"] is True
+    assert record["scenarios"][0]["action"] == "send"
+    assert listed["result"]["services"][0]["requests"] == 1
     board["rows"] = [{"service": "t-switch", "environment": "uat", "run_id": "r1",
                       "verdict": "passed", "finished_at": "2026-12-27T10:00:00+00:00"}]
     with_board = dispatch(ctx, "get_service", {"name": "t-switch"})["result"]

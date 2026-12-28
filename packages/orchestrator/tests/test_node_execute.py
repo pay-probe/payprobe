@@ -79,6 +79,9 @@ def test_list_environments(client):
     assert "mock" in names
     mock = next(e for e in envs if e["name"] == "mock")
     assert mock["label"] == "mock"
+    # ADR-0022 Decision 26: the Send control says "mock" before it sends
+    assert mock["mode"] == "mock"
+    assert {e["mode"] for e in envs} <= {"mock", "real"}
 
 
 def test_run_by_environment_name(client):

@@ -641,7 +641,7 @@ and need the same auth as the other `/formats` calls.
   an inline `mac.key` in clear text. Only the export file drops it. Use a
   `${key.NAME}` reference.
 
-## Service registry (ADR-0022, phases 1 and 2, 2026-12-27)
+## Service registry (ADR-0022, phases 1 to 3, 2026-12-27)
 
 - What it is: who each system under test is (owner, tier, lifecycle, what it
   depends on). Portal: **Services**, top level, `/services` and
@@ -678,7 +678,7 @@ and need the same auth as the other `/formats` calls.
   404 for an unknown name, 502 when the registry cannot be read. It never
   falls back to another selection. Works in `POST /schedules` (resolved at
   each firing), in MCP `run_scenario(service=...)` and in a workflow `run`
-  node. Portal: the Run control on the service detail.
+  node. Portal: the **Run all** control on the service detail.
 - Status board: `GET /services/status?service=&environment=` on the
   orchestrator, rows `{service, environment, run_id, verdict, finished_at}`.
   Verdict = the worst of the run's scenarios that reached the service:
@@ -709,6 +709,35 @@ and need the same auth as the other `/formats` calls.
   agents, MCP); `get_service` adds the board rows as `status`. No tool
   writes a service. A tool that saves a connection can set `service`; the
   store refuses an unknown name.
+- **Requests (phase 3, the collection).** A request is a scenario with
+  exactly one step, an action step; there is no request record.
+  `GET /services` counts them as `requests` (they are also in `scenarios`);
+  a row of `scenarios` in `GET /services/{name}` carries `request`, and
+  when true `target`, `action`, `checks`. Portal: the Requests section of
+  the service detail, `/services/<name>?request=<id>` or
+  `?request=new&connection=<name>`.
+- `GET /connections/{name}/actions` (scenario-service): what a request on
+  the connection can pick, `{connection, type, mode, service, actions}`.
+  The connection's own named actions (`http`) and queries (`db_probe`)
+  first, then the step catalog of its type. Names and shapes only. An empty
+  list (`grpc`, `mcp`) means the action is typed.
+- Send one request: `POST /playground/send-step` (orchestrator) with
+  `{scenario, step_id, environment_name}`; the scenario is the draft, saved
+  or not. Built like a run (connection by pick, group or type default under
+  that environment, variables, test data, format), run by the run's step
+  runner. **No run record, no stamp, no board row.** A `mode: mock`
+  environment answers from the mock adapter (`"mode": "mock"` in the
+  answer); `GET /environments` lists `mode`. The echo is redacted. A real
+  send to a registered connection lands in the caller's Playground history.
+- "Send answers 400": no `environment_name`; the step is not an action or
+  has no target or action; an attack option; or a `${...}` that only a run
+  knows (the detail names it, nothing was dialled). 404: `step_id` not in
+  the draft. "Send is not there" on the page: the orchestrator is older
+  than phase 3 (404 on the route); use Run.
+- "The request passed but the chip did not change": by design, Send files
+  nothing. **Run all** on the service runs requests and scenarios together
+  and files the row.
+- No tool sends a request (`mcp-server/tests/test_no_send_step_tool.py`).
 
 ## Provenance and maintenance
 

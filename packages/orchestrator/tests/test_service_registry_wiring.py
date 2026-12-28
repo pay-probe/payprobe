@@ -183,6 +183,22 @@ async def test_a_listener_built_from_an_inbound_connection_carries_no_service_ke
     assert "service" not in config
 
 
+async def test_a_step_of_an_adapter_of_its_own_is_not_sent_to_the_iso_default(registry):
+    """Found with ADR-0022 phase 3: a target no family names fell through to
+    ``tcp/iso8583``, so a bare ``insight`` step (the scenario ``predict`` step
+    of ADR-0005) was re-pointed at the default ISO 8583 connection. The same
+    fall-through was fixed for ``nats`` and ``kafka`` on 2026-12-02."""
+    scenarios = [{"id": "sc1", "steps": [
+        _step("predict", target="insight"), _step("tool", target="mcp"), _step("bare_iso"),
+    ]}]
+    env = {"mode": "real", "adapters": {"insight": {"adapter": "insight"}}}
+    await m._attach_connections(env, scenarios, None)
+    targets = {s["id"]: s["target"] for s in scenarios[0]["steps"]}
+    assert targets == {"predict": "insight", "tool": "mcp", "bare_iso": "sw_auth"}
+    by_name = {c["name"]: c for c in CONNECTIONS}
+    assert resolution.step_connections(_step("predict", target="insight"), by_name, {}) == []
+
+
 def test_the_type_keys_the_orchestrator_uses_are_the_shared_ones():
     assert m._conn_type_key is resolution.conn_type_key
     assert m._target_type_key is resolution.target_type_key

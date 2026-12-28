@@ -216,7 +216,9 @@ describe("service models", () => {
 
   it("says why a service cannot be run", () => {
     const envs = [{ name: "uat" }];
-    expect(runBlocker(0, envs, "uat")).toContain("No scenario covers");
+    expect(runBlocker(0, envs, "uat")).toContain(
+      "No request or scenario covers",
+    );
     expect(runBlocker(3, null, "")).toContain("Loading");
     expect(runBlocker(3, [], "")).toContain("no environment");
     expect(runBlocker(3, envs, "")).toContain("Pick the environment");

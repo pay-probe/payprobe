@@ -26,7 +26,8 @@ C_UP_A = "canary-upstream-a-0a1b2c"
 C_UP_B = "canary-upstream-b-3d4e5f"
 C_ENV = "canary-env-secret-9988aa"
 C_NATS = "canary-nats-token-4455bb"
-CANARIES = (C_API_KEY, C_PASSWORD, C_OVERRIDE, C_UP_A, C_UP_B, C_ENV, C_NATS)
+C_ACTION = "canary-action-token-6c7d8e"
+CANARIES = (C_API_KEY, C_PASSWORD, C_OVERRIDE, C_UP_A, C_UP_B, C_ENV, C_NATS, C_ACTION)
 
 CONNECTION = {
     "adapter": "http",
@@ -36,6 +37,8 @@ CONNECTION = {
     "upstreams": [{"host": "a.test", "password": C_UP_A}, {"host": "b.test", "password": C_UP_B}],
     "client_secret": "${secret.acq_client_secret}",
     "environment_overrides": {"uat": {"api_key": C_OVERRIDE}},
+    # ADR-0022 phase 3: a named action, for the actions view of the connection
+    "actions": {"authorize": {"method": "POST", "path": "/payments", "token": C_ACTION}},
 }
 ENVIRONMENT = {"name": "UAT", "adapters": {"acq": {"adapter": "http", "api_key": C_ENV}}}
 NATS_SERVER = {"name": "Main", "servers": ["nats://nats.test:4222"], "auth": {"token": C_NATS}}
@@ -109,6 +112,10 @@ def test_no_get_route_returns_a_secret_except_material(client):
     made = client.post("/scenarios", json={"scenario": {"name": "uses acq", "steps": [step]}})
     assert made.status_code == 201, made.text
     assert client.get("/connections/acq/usage").json()["total"] >= 1
+    # ADR-0022 phase 3: what a request to the connection can be, with content
+    assert "/connections/acq/actions" in paths
+    listed = client.get("/connections/acq/actions").json()["actions"]
+    assert listed[0]["name"] == "authorize" and listed[0]["label"] == "POST /payments"
     leaks, served = [], 0
     for path in paths:
         r = client.get(path)

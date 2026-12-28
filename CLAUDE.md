@@ -146,7 +146,15 @@ in `docs/adr/`.
    the status board `service_status` is a projection of finished runs that
    only `record_service_status` writes. `service` on `POST /runs` is a
    selector of its own: with another selector it is a 400, and it never
-   falls back to another selection.
+   falls back to another selection. **A request is a one-step scenario**,
+   never a record of its own: the index marks it (`request_mark`). Send
+   (`POST /playground/send-step`) builds the step with the run's own build
+   (`_resolve_run_covered`) and runs it in the run's step runner; it keeps
+   no run record, stamps nothing, files no board row and needs a named
+   environment. Which actions a connection offers is answered by
+   `connection_resolution.targets_for_type` (the inverse of
+   `target_type_key`, same file) through `GET /connections/{name}/actions`.
+   No tool sends a step (`mcp-server/tests/test_no_send_step_tool.py`).
 8. **Secrets never round-trip in plaintext.** SecretBox encrypts at rest,
    APIs mask, the vault page never reveals. Don't "fix" masking. Outside a
    dev `PAYPROBE_ENV` the services that store secrets refuse to start
@@ -391,13 +399,22 @@ in `docs/adr/`.
   the MCP `run_scenario` and workflow `run` nodes, the status board
   `GET /services/status` with chips and a Run control on the Services page,
   the read tools `list_services` / `get_service`, the connection delete
-  guard on the index) built the same day on `feat/adr-0022-phase-2`, backend
-  green (orchestrator 750, scenario-service 528, agent-hub 275, mcp-server
-  189, payprobe-assistant 73), portal build clean and clicked through
-  headless against a scratch stack, host click-through owed; two findings
-  open for David (a run does not wire the steps of `call` sub-scenarios;
-  the REST and MCP connection delete ask no usage), phase 3 (impact, builds,
-  provenance) next; statuses in the files are kept truthful.
+  guard on the index) built the same day, merged 2026-12-27 (PR #32), host
+  click-through owed; **revised 2026-12-27** on David's word that the
+  registry is "like a Postman with collections of methods call": a service
+  is a collection of **requests**, and a request is a scenario with exactly
+  one step, an action step (no new record); phase 3, the collection (the
+  request mark in the index, `GET /connections/{name}/actions`,
+  `POST /playground/send-step`, the Requests section and the request editor
+  on the Services page) built the same day, merged 2026-12-28 (PR #33), backend
+  green (orchestrator 766, scenario-service 532, mcp-server 192,
+  payprobe-assistant 73, agent-hub 275, worker 1064), portal build clean and
+  clicked through headless against a scratch stack, host click-through
+  owed; two findings open for David (a run does not wire the steps of
+  `call` sub-scenarios; the REST and MCP connection delete ask no usage);
+  next in order: phase 4 (contracts fill the collection), phase 5
+  (dependencies, builds, provenance), phase 6 (bulk registration); statuses
+  in the files are kept truthful.
 - `.claude/skills/payprobe-run-and-operate`, `payprobe-config-and-flags` and
   `payprobe-agents` — operator-grade API/env-flag/agent reference, kept current.
 - `docs/history/` — finished build specs, plans and working notes (accurate at

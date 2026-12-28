@@ -4,8 +4,9 @@ A **service** is a system your organisation owns and tests: a switch, an issuer
 host, a fraud API, an HSM farm. The registry answers three questions: what
 exists and who owns it, how PayProbe reaches it in each environment, and which
 scenarios cover it. A fourth follows from them: what the last run said about
-it in each environment. Decision record: ADR-0022. This page describes phases
-1 and 2 (built 2026-12-27).
+it in each environment. A service is also a **collection**: the requests you
+can send it, each one call with its checks. Decision record: ADR-0022. This
+page describes phases 1 to 3 (built 2026-12-27).
 
 ## The model in four lines
 
@@ -15,6 +16,7 @@ it in each environment. Decision record: ADR-0022. This page describes phases
 | Membership | One field, `service`, on the connection | The connection record |
 | Interfaces of a service | The connections that name it, with their address per environment | Derived on every read |
 | Scenarios that cover a service | The scenarios with a step that uses one of those connections | Derived, cached in the process |
+| Requests of a service | The covering scenarios with exactly one step, an action step | Derived: a mark on the row above. No record of its own |
 | Services a run reached | `services` on the run: `{service: {scenario_ids, build, source}}` | The run record in the orchestrator (`runs.services`) |
 | Last result of a service | One row per service and environment | `service_status` in the run database |
 
@@ -78,6 +80,84 @@ The list is a forecast, not a record of a run. It assumes
 adapter that an environment defines inline under the same name. The record of
 what a run reached is the run stamp below.
 
+## Requests: the collection
+
+A **request** is one call to one connection: an action, a payload and the
+checks on the answer. It is stored as a scenario with exactly one step, and
+that step is an action. There is no other record. Add a second step in the
+scenario editor and it is listed under the scenarios; remove the step and it
+is a request again. A one-step scenario saved before this version is a
+request from the first read.
+
+On the Services page the detail lists the requests of a service under the
+last results, grouped by the connection each one reaches. A row shows the
+action, the name and the number of checks. A filter appears above 8
+requests.
+
+1. Press **New request** on a connection.
+2. Pick the **action**. The list holds what the connection offers: its own
+   named actions (`http`) or named queries (`db_probe`) first, then the
+   actions of the step catalog for its type. The action is typed only when
+   that list is empty (`grpc`, `mcp`).
+3. Write the payload as JSON. **Insert fields** puts in the parameters of the
+   action; **Insert sample** puts in a Playground sample of the protocol.
+   Nothing is installed: a sample is saved only when you save it.
+4. Add checks: a response field, an operator, the expected value.
+5. **Save**. The request is a `component` scenario; it has versions, export
+   and the project like every scenario.
+
+| Control | What it does |
+|---|---|
+| Send to `<environment>` | Sends the request as it is on the screen, saved or not. See below |
+| Save | Saves the name, the description and the step. Variables, pools, tags and retries of the document are kept as they are |
+| Duplicate | Saves a copy and opens it |
+| Delete | Deletes the scenario |
+| Open in the scenario editor | The same document on the canvas, for variables, retries and more steps |
+
+A field that differs from the saved request has a tinted left border. Leaving
+with unsaved changes asks first.
+
+### Send
+
+`POST /playground/send-step` on the orchestrator sends one step now.
+
+```bash
+curl -X POST http://localhost:8100/playground/send-step \
+  -H 'content-type: application/json' \
+  -d '{"scenario": {"name": "Authorise", "steps": [{"id": "step_001", "kind": "action",
+       "target": "tcp_iso8583", "action": "send_0100", "config": {"connection": "sw_auth"},
+       "payload": {"pan": "4000001234567890", "amount": 10000}, "assertions": [{"field": "response_code", "operator": "eq", "expected": "00"}]}]},
+       "step_id": "step_001", "environment_name": "uat"}'
+```
+
+- The step is built the way a run builds it: the environment document, the
+  connection by pick, group or type default with its values for that
+  environment, test data and the message format. `${...}` is resolved with
+  the scenario's variables, pools and generators. The step runs in the run's
+  own step runner.
+- It keeps **no run record**. It writes no stamp and no row on the status
+  board. Use Run for a verdict of the service.
+- An environment with `mode: mock` is answered by the mock adapter. Nothing
+  is dialled and the answer says `"mode": "mock"`. `GET /environments` lists
+  the `mode` of every environment.
+- The echoed request, the response and the assertion values pass the one
+  redactor (`payprobe_common/redact.py`). A value of a secret variable shows
+  as `***`.
+- A real send that reached a registered connection or group is added to the
+  caller's Playground history, by the connection's name. A mock answer is
+  not.
+- Cost: one dial to the step's target and one exchange. Timeouts are the
+  connection's.
+
+| Request | Answer |
+|---|---|
+| a step that resolves | 200 with `{ok, status, mode, environment, target, action, connection, group, services, request, response, assertions, error, step_duration_ms, duration_ms, history_seq}`. `status` is `passed`, `failed`, `error` or `handled` |
+| no `environment_name` | 400. Send never takes the default environment |
+| `step_id` not in the scenario | 404 |
+| a step that is not an action, or has no target or action | 400 |
+| a `${...}` that only a run can know, such as an earlier step's response | 400 naming the field path and each reference, never the text around it. Nothing is sent |
+| an attack option (ADR-0021) | 400, as on every ordinary entry point |
+
 ## What a run reached: the stamp
 
 When the orchestrator builds a run it wires every step to a connection. It
@@ -92,7 +172,7 @@ reaches, the ids of the scenarios that reach it.
   and the environment's own adapters. The index is not consulted.
 - `scenario_ids` are the ids of the run summary. A data-driven run lists one
   id per row (`<id>#r1`, `<id>#r2`).
-- `build` and `source` are `null`. They are filled by phase 3.
+- `build` and `source` are `null`. They are filled by phase 5 (builds).
 - Fixture scenarios are not counted.
 - The stamp is `{}` when the run reaches no registered service, when the
   registry could not be read at run build, and on runs stored before the
@@ -105,8 +185,10 @@ reaches, the ids of the scenarios that reach it.
 ## Run a service
 
 `POST /runs` with `service` and `environment_name` runs every scenario that
-covers the service. The orchestrator reads the list from the registry when
-the run starts.
+covers the service, requests and scenarios of several steps together. The
+orchestrator reads the list from the registry when the run starts. There is
+no "requests only" run: it would replace a failed verdict of the service with
+the result of a smaller run.
 
 ```bash
 curl -X POST http://localhost:8100/runs \
@@ -129,10 +211,10 @@ is saved; the service is resolved at each firing), in the MCP tool
 request, refused beside another selector when the workflow is published; the
 node needs its approved gate like every run node).
 
-On the Services page the **Run** control of a service takes an environment
-and starts that run after a confirmation. It is off, with the reason in its
-tooltip, when no scenario covers the service or the orchestrator lists no
-environment. Every signed-in user can start it.
+On the Services page the **Run all** control of a service takes an
+environment and starts that run after a confirmation. It is off, with the
+reason in its tooltip, when no request or scenario covers the service or the
+orchestrator lists no environment. Every signed-in user can start it.
 
 ## The status board
 
@@ -178,18 +260,20 @@ show, without chips, with the reason and a "Try again".
 
 | Call | Answer |
 |---|---|
-| `GET /services` | `{services, total, unassigned_connections, owners, tags}`. Each service carries the counts `interfaces`, `stand_ins`, `scenarios`, `used_by`. Filters: `owner`, `tier`, `lifecycle`, `tag`, `q` |
+| `GET /services` | `{services, total, unassigned_connections, owners, tags}`. Each service carries the counts `interfaces`, `stand_ins`, `scenarios`, `requests`, `used_by`. `scenarios` counts every covering scenario, requests included. Filters: `owner`, `tier`, `lifecycle`, `tag`, `q` |
 | `POST /services` | 201 with the record. 409 when the name is taken, 422 for a field out of bounds, 400 for an unknown `depends_on` name |
-| `GET /services/{name}` | The record plus `interfaces`, `scenarios`, `depends_on_services`, `used_by`. 404 when unknown |
+| `GET /services/{name}` | The record plus `interfaces`, `scenarios`, `depends_on_services`, `used_by`. A scenario row carries `request`; when it is `true` also `target`, `action` and `checks`. 404 when unknown |
 | `PUT /services/{name}` | The saved record. The body has no `name`. 404, 422, 400 as above |
 | `DELETE /services/{name}` | 204. 409 while a connection names it or a service depends on it; `detail` is `{message, connections, services}`. Nothing is cascaded |
 | `GET /connections?service=<name>` | The connections of one service; `none` gives the ones with no service |
 | `PUT /connections/{name}` with `service` | 400 when the name is not registered, 422 when it is not a valid name |
 | `GET /connections/{name}/usage` | `{connection, scenarios, total}`: the scenarios with a step that reaches the connection. Each is `{id, name, how}`; `how` lists `pick`, `group`, `default`. 404 when unknown |
 
+| `GET /connections/{name}/actions` | `{connection, type, mode, service, actions}`: what a request on this connection can pick. Each action is `{target, name, label, source, group, payload_hint, params, response_fields}`; `source` is `connection` for the connection's own named actions and queries, `catalog` for the step catalog. Names and shapes only, no configuration value. An empty list for a type with no catalog target. 404 when unknown |
+
 On the orchestrator (port 8100): `POST /runs` with `service`,
-`GET /services/status`, and `services` in `GET /runs/{id}`, all described
-above.
+`GET /services/status`, `services` in `GET /runs/{id}` and
+`POST /playground/send-step`, all described above.
 
 ## Tools for models
 
@@ -201,6 +285,11 @@ above.
 
 Both service tools are read tools. No tool creates, changes or deletes a
 service. A workflow starts a run by service only through a `run` node.
+`get_service` shows which covering scenarios are requests. No tool sends a
+request: `mcp-server/tests/test_no_send_step_tool.py` holds that for the
+assistant, the agents and MCP. A model that may write scenarios can save a
+one-step scenario through the journalled scenario tool, and it is then a
+request.
 
 The assistant tool `delete_connection` asks `GET /connections/{name}/usage`
 first. It refuses while a scenario reaches the connection: by a step that
@@ -248,11 +337,17 @@ The run database (`RUN_DB`, orchestrator) changes with phase 2:
   schedule and every workflow `run` node whose request names `service`, and
   do not call `run_scenario(service=...)` on MCP. Update the orchestrator
   before the portal, the MCP server and agent-hub.
-- The Services page protects its own Run control: an orchestrator that
+- The Services page protects its own Run all control: an orchestrator that
   answers 404 on `GET /services/status` is older than phase 2, and Run stays
   off with that reason.
 - Update scenario-service with or before the orchestrator. A run by service
   against a scenario-service without `GET /services/{name}` answers 502.
+
+Phase 3 stores nothing new and migrates nothing. A request is a scenario
+document as before. An orchestrator from before phase 3 answers 404 on
+`POST /playground/send-step`; the page then says that Send is not there and
+points to Run. A scenario-service from before phase 3 answers 404 on
+`GET /connections/{name}/actions`; the editor then lets you type the action.
 
 ## Cost
 
@@ -268,6 +363,13 @@ only when it is started by service, once, through `GET /services/{name}`.
 The stamp is one dictionary per run, built from what the run build already
 resolved. The board is one statement per covered service when a run finishes.
 It holds at most services times environments rows.
+
+The request mark is computed in the same pass as the index, from the steps
+it already reads. `GET /connections/{name}/actions` reads one connection and
+the in-memory step catalog. A Send costs what one step of a run costs, plus
+the run build for one scenario (the registry reads of the environment, the
+connections and the variables). It is a person's click, not a load path. Not
+measured.
 
 ## Limits of this version
 
@@ -287,7 +389,18 @@ It holds at most services times environments rows.
   or renamed environment stays; nothing removes it.
 - A run with an inline environment, a run on the default environment, a load
   run and a security run file no result.
-- No build under test, no impact view, no contracts. Phases 3 and 4.
+- No build under test, no impact view, no contracts. Contracts are phase 4,
+  impact and builds phase 5.
+- **A request sends one step.** A reference to an earlier step's answer
+  cannot be sent alone: Send answers 400 and names it. Chain the calls in a
+  scenario.
+- The request editor does not edit scenario variables, pools, tags, retries
+  or the step timeout. It keeps them on save. Open the scenario editor for
+  them.
+- For a `grpc` or `mcp` connection the action is typed: the step catalog has
+  no target for these types.
+- Every signed-in user can save, send and delete a request. No role is
+  checked, as on the other registry routes.
 - No model tool writes a service. A model that may save a connection can set
   its `service`; the store refuses an unknown name.
 - A saved simulator or a participant flow is not a member of a service; its

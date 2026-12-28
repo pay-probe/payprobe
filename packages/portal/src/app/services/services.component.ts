@@ -11,6 +11,7 @@ import {
 import { takeUntilDestroyed } from "@angular/core/rxjs-interop";
 import { FormsModule } from "@angular/forms";
 import { ActivatedRoute, Router, RouterLink } from "@angular/router";
+import { combineLatest } from "rxjs";
 
 import { UiService } from "../shared/ui.service";
 import { BadgeComponent } from "../shared/ui/badge.component";
@@ -18,9 +19,11 @@ import { ButtonComponent } from "../shared/ui/button.component";
 import { CardComponent } from "../shared/ui/card.component";
 import { IconComponent } from "../shared/ui/icon.component";
 import { PageHeaderComponent } from "../shared/ui/page-header.component";
+import { RequestEditorComponent } from "./request-editor.component";
 import { ServiceAssignComponent } from "./service-assign.component";
 import { ServiceFormComponent, describeError } from "./service-form.component";
 import { ServiceGuideComponent } from "./service-guide.component";
+import { ServiceRequestsComponent } from "./service-requests.component";
 import { ServiceRunComponent } from "./service-run.component";
 import { ServiceStatusComponent } from "./service-status.component";
 import {
@@ -45,12 +48,14 @@ import { SERVICES_STYLES } from "./services.styles";
 const NO_STATUS: ServiceStatusRow[] = [];
 
 /** What the right pane shows. */
-type Pane = "none" | "view" | "edit" | "new" | "assign";
+type Pane = "none" | "view" | "edit" | "new" | "assign" | "request";
 
 /**
  * Services (ADR-0022): the systems under test. The list answers "what
  * exists, who owns it, what is not covered"; the detail answers "how do I
- * reach it in each environment and which scenarios cover it".
+ * reach it in each environment, which requests can I send it and which
+ * scenarios cover it". A request opens in the editor beside its collection
+ * (`?request=<scenario id>`, or `?request=new&connection=<name>`).
  */
 @Component({
   selector: "app-services",
@@ -66,14 +71,16 @@ type Pane = "none" | "view" | "edit" | "new" | "assign";
     ServiceFormComponent,
     ServiceAssignComponent,
     ServiceGuideComponent,
+    ServiceRequestsComponent,
     ServiceRunComponent,
     ServiceStatusComponent,
+    RequestEditorComponent,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="sv">
       <pp-page-header
-        subtitle="The systems you test: who owns each, how to reach it in every environment, and which scenarios cover it."
+        subtitle="The systems you test: who owns each, how to reach it in every environment, the requests you can send it, and which scenarios cover it."
       >
         <pp-button
           variant="ghost"
@@ -253,8 +260,14 @@ type Pane = "none" | "view" | "edit" | "new" | "assign";
                       >· {{ s.stand_ins }} stand-in(s)</span
                     >
                   }
-                  <span title="Scenarios that cover the service"
-                    >· {{ s.scenarios }} scenario(s)</span
+                  @if (s.requests) {
+                    <span title="Single requests in its collection"
+                      >· {{ s.requests }} request(s)</span
+                    >
+                  }
+                  <span
+                    title="Scenarios of several steps that cover the service"
+                    >· {{ s.scenarios - (s.requests ?? 0) }} scenario(s)</span
                   >
                 </small>
                 @if (gaps(s).length) {
@@ -338,6 +351,52 @@ type Pane = "none" | "view" | "edit" | "new" | "assign";
                   (changed)="refreshDetail()"
                 />
               </pp-card>
+            }
+            @case ("request") {
+              @if (detail(); as d) {
+                <pp-card
+                  [heading]="requestId() ? 'Request' : 'New request'"
+                  [subheading]="
+                    'One call to ' +
+                    (d.title || d.name) +
+                    '. Stored as a scenario of one step.'
+                  "
+                >
+                  <div card-actions>
+                    <button
+                      class="iconbtn"
+                      title="Close"
+                      (click)="closeRequest()"
+                    >
+                      <pp-icon name="x" [size]="16" />
+                    </button>
+                  </div>
+                  <div class="rqpane">
+                    <aside class="rqpane__coll">
+                      <app-service-requests
+                        [scenarios]="d.scenarios"
+                        [interfaces]="d.interfaces"
+                        [selected]="requestId()"
+                        (open)="openRequest($event)"
+                        (create)="newRequest($event)"
+                      />
+                    </aside>
+                    <app-request-editor
+                      [serviceLabel]="d.title || d.name"
+                      [interfaces]="d.interfaces"
+                      [requestId]="requestId()"
+                      [connection]="requestConnection()"
+                      (saved)="afterRequestSave($event)"
+                      (removed)="afterRequestRemove()"
+                      (closed)="closeRequest()"
+                    />
+                  </div>
+                </pp-card>
+              } @else if (detailError()) {
+                <p class="empty">{{ detailError() }}</p>
+              } @else {
+                <p class="muted pad">Loading…</p>
+              }
             }
             @case ("view") {
               @if (detail(); as d) {
@@ -439,6 +498,7 @@ type Pane = "none" | "view" | "edit" | "new" | "assign";
                         [service]="d.name"
                         [label]="d.title || d.name"
                         [scenarios]="d.scenarios.length"
+                        [requests]="requestTotal(d)"
                         [unsupported]="svc.boardMissing()"
                       />
                     </div>
@@ -471,6 +531,14 @@ type Pane = "none" | "view" | "edit" | "new" | "assign";
                       </p>
                     }
                   </div>
+
+                  <!-- the collection: the requests of the service -->
+                  <app-service-requests
+                    [scenarios]="d.scenarios"
+                    [interfaces]="d.interfaces"
+                    (open)="openRequest($event)"
+                    (create)="newRequest($event)"
+                  />
 
                   <!-- interfaces -->
                   <div class="sec">
@@ -563,9 +631,9 @@ type Pane = "none" | "view" | "edit" | "new" | "assign";
                     <div class="sec__head">
                       <pp-icon name="flow" [size]="16" /> Scenarios that cover
                       it
-                      <span class="sec__n">{{ d.scenarios.length }}</span>
+                      <span class="sec__n">{{ longer(d).length }}</span>
                       <span class="spacer"></span>
-                      @if (d.scenarios.length > 8) {
+                      @if (longer(d).length > 8) {
                         <input
                           class="inline-input"
                           type="text"
@@ -575,7 +643,7 @@ type Pane = "none" | "view" | "edit" | "new" | "assign";
                         />
                       }
                     </div>
-                    @if (d.scenarios.length) {
+                    @if (longer(d).length) {
                       <div class="classes">
                         @for (c of classCounts(d); track c.key) {
                           <button
@@ -618,10 +686,17 @@ type Pane = "none" | "view" | "edit" | "new" | "assign";
                           <p class="muted">Nothing matches the filter.</p>
                         }
                       </div>
+                    } @else if (d.scenarios.length) {
+                      <p class="empty">
+                        No scenario of several steps covers this service yet.
+                        Its {{ d.scenarios.length }} request(s) above do. A
+                        scenario covers it when one of its steps uses one of the
+                        connections above.
+                      </p>
                     } @else {
                       <p class="empty">
-                        No scenario covers this service. A scenario covers it
-                        when one of its steps uses one of the connections above:
+                        Nothing covers this service. A request or a scenario
+                        covers it when a step uses one of the connections above:
                         by picking it, through a participant group, or as the
                         default of its type. Open the guide for the cases that
                         are not counted.
@@ -716,7 +791,7 @@ type Pane = "none" | "view" | "edit" | "new" | "assign";
       }
       .sv__body {
         display: grid;
-        grid-template-columns: minmax(280px, 340px) 1fr;
+        grid-template-columns: minmax(280px, 340px) minmax(0, 1fr);
         gap: 1rem;
         padding: 0 1.25rem 1.25rem;
         margin-top: 0.8rem;
@@ -957,9 +1032,33 @@ type Pane = "none" | "view" | "edit" | "new" | "assign";
         font-size: 0.85rem;
         line-height: 1.5;
       }
+      .rqpane {
+        display: grid;
+        grid-template-columns: minmax(260px, 340px) minmax(0, 1fr);
+        gap: 1.1rem;
+        align-items: start;
+      }
+      .rqpane__coll {
+        max-height: 72vh;
+        overflow: auto;
+      }
+      .rqpane__coll app-service-requests {
+        display: block;
+        margin-top: -1.1rem;
+      }
+      @media (max-width: 1500px) {
+        .rqpane {
+          grid-template-columns: minmax(0, 1fr);
+        }
+        .rqpane__coll {
+          max-height: 200px;
+          padding-bottom: 0.4rem;
+          border-bottom: 1px solid var(--color-border);
+        }
+      }
       @media (max-width: 900px) {
         .sv__body {
-          grid-template-columns: 1fr;
+          grid-template-columns: minmax(0, 1fr);
         }
       }
     `,
@@ -972,6 +1071,7 @@ export class ServicesComponent implements OnInit {
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
   private readonly form = viewChild(ServiceFormComponent);
+  private readonly requestEditor = viewChild(RequestEditorComponent);
 
   readonly tiers = TIERS;
   readonly lifecycles = LIFECYCLES;
@@ -994,6 +1094,10 @@ export class ServicesComponent implements OnInit {
     services: string[];
   } | null>(null);
   readonly guideOpen = signal(false);
+  /** The request open in the editor: its scenario id, or null for a new one. */
+  readonly requestId = signal<string | null>(null);
+  /** For a new request: the connection it starts on. */
+  readonly requestConnection = signal("");
   readonly scenarioQuery = signal("");
   readonly classFilter = signal("");
 
@@ -1004,9 +1108,26 @@ export class ServicesComponent implements OnInit {
 
   ngOnInit(): void {
     this.svc.reload();
-    this.route.paramMap
+    combineLatest([this.route.paramMap, this.route.queryParamMap])
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((p) => this.show(p.get("name")));
+      .subscribe(([p, q]) => {
+        const name = p.get("name");
+        // the same service with another `?request=` keeps its detail
+        if (!name || name !== this.selected()) this.show(name);
+        this.showRequest(name ? q.get("request") : null, q.get("connection"));
+      });
+  }
+
+  /** React to `?request=`: open the editor on a stored request or on a new
+   *  one, or go back to the detail. */
+  private showRequest(request: string | null, connection: string | null): void {
+    if (!request) {
+      if (this.pane() === "request") this.pane.set("view");
+      return;
+    }
+    this.requestId.set(request === "new" ? null : request);
+    this.requestConnection.set(request === "new" ? (connection ?? "") : "");
+    this.pane.set("request");
   }
 
   /** React to the URL: load the named service, or clear the pane. */
@@ -1048,6 +1169,12 @@ export class ServicesComponent implements OnInit {
 
   /** True when it is safe to leave the open form. */
   private async confirmDiscard(): Promise<boolean> {
+    const editor = this.requestEditor();
+    if (editor?.isDirty())
+      return this.ui.confirm("Discard the unsaved changes to this request?", {
+        confirmLabel: "Discard",
+        danger: true,
+      });
     const form = this.form();
     if (!form || !form.isDirty()) return true;
     return this.ui.confirm("Discard the unsaved changes to this service?", {
@@ -1056,15 +1183,71 @@ export class ServicesComponent implements OnInit {
     });
   }
 
+  /** Set when the user already agreed to discard, just before the page
+   *  navigates to another service: the route guard must not ask again. */
+  private agreedToLeave = false;
+
+  /** The route's leave guard: an open form with unsaved changes asks. */
+  canLeave(): Promise<boolean> | boolean {
+    if (this.agreedToLeave) {
+      this.agreedToLeave = false;
+      return true;
+    }
+    return this.confirmDiscard();
+  }
+
+  // ---- the collection ---------------------------------------------------------
+  private toRequest(params: Record<string, string | null>): void {
+    this.router.navigate(["/services", this.selected()], {
+      queryParams: params,
+    });
+  }
+  async openRequest(id: string): Promise<void> {
+    if (this.requestId() === id && this.pane() === "request") return;
+    if (!(await this.confirmDiscard())) return;
+    this.toRequest({ request: id });
+  }
+  async newRequest(connection: string): Promise<void> {
+    if (!(await this.confirmDiscard())) return;
+    this.toRequest({ request: "new", connection });
+  }
+  async closeRequest(): Promise<void> {
+    if (!(await this.confirmDiscard())) return;
+    this.toRequest({});
+  }
+  /** A request was saved, created or copied: show it under its id and read
+   *  the collection again, so the list and the counts follow. */
+  afterRequestSave(id: string): void {
+    this.refreshDetail();
+    this.svc.reload();
+    if (this.requestId() !== id) this.toRequest({ request: id });
+  }
+  afterRequestRemove(): void {
+    this.refreshDetail();
+    this.svc.reload();
+    this.toRequest({});
+  }
+  requestTotal(d: ServiceDetail): number {
+    return d.scenarios.filter((s) => s.request).length;
+  }
+  /** The covering scenarios that are not single requests. */
+  longer(d: ServiceDetail): ServiceScenario[] {
+    return d.scenarios.filter((s) => !s.request);
+  }
+
   async select(name: string): Promise<void> {
     if (!(await this.confirmDiscard())) return;
     if (this.selected() === name) {
+      if (this.pane() === "request") this.toRequest({});
       this.pane.set("view");
       this.refreshDetail();
       return;
     }
     this.detail.set(null);
-    this.router.navigate(["/services", name]);
+    this.agreedToLeave = true;
+    this.router
+      .navigate(["/services", name])
+      .finally(() => (this.agreedToLeave = false));
   }
 
   async open(pane: "new" | "assign"): Promise<void> {
@@ -1092,9 +1275,11 @@ export class ServicesComponent implements OnInit {
   }
 
   headline(d: ServiceDetail): string {
+    const requests = this.requestTotal(d);
     const parts = [
       `${d.interfaces.length} connection(s)`,
-      `${d.scenarios.length} scenario(s)`,
+      `${requests} request(s)`,
+      `${d.scenarios.length - requests} scenario(s)`,
     ];
     if (d.used_by.length) parts.push(`used by ${d.used_by.length}`);
     return parts.join(" · ");
@@ -1103,12 +1288,12 @@ export class ServicesComponent implements OnInit {
   // ---- scenarios of the open service ---------------------------------------
   classCounts(d: ServiceDetail): { key: string; n: number }[] {
     const counts = new Map<string, number>();
-    for (const s of d.scenarios)
+    for (const s of this.longer(d))
       counts.set(s.test_class, (counts.get(s.test_class) ?? 0) + 1);
     return [...counts.entries()].map(([key, n]) => ({ key, n }));
   }
   callCount(d: ServiceDetail): number {
-    return d.scenarios.filter((s) => s.via === "call").length;
+    return this.longer(d).filter((s) => s.via === "call").length;
   }
   toggleClass(key: string): void {
     this.classFilter.set(this.classFilter() === key ? "" : key);
@@ -1116,7 +1301,7 @@ export class ServicesComponent implements OnInit {
   shownScenarios(d: ServiceDetail): ServiceScenario[] {
     const q = this.scenarioQuery().trim().toLowerCase();
     const cls = this.classFilter();
-    return d.scenarios.filter(
+    return this.longer(d).filter(
       (s) =>
         (!cls || s.test_class === cls) &&
         (!q ||
