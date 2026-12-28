@@ -306,7 +306,7 @@ with trend lines, and resilience certificates at `/resilience`.
 | [Writing an Adapter](docs/adapters/writing-an-adapter.md) | Add support for a new system |
 | [Connection wizards](docs/adapters/connection-wizards.md) | Guided setup for ISO 8583, payShield, NATS and Kafka connections, each proven by a live check; the read-only port / subject claim check |
 | [Testing a Kafka-based system](docs/adapters/kafka.md) | Kafka connection, Avro with a Schema Registry, request/reply, expect-event, responder, topic claim, admin page |
-| [The service registry](docs/services.md) | Register the systems you test, put connections into them, read which scenarios cover each, run a service and read its last result per environment (ADR-0022) |
+| [The service registry](docs/services.md) | Register the systems you test, put connections into them, keep the requests of each as a collection and send one, read which scenarios cover each, run a service and read its last result per environment (ADR-0022) |
 | [Using the Code Step](docs/scenarios/code-step.md) | Custom Python/TypeScript nodes |
 | [Loops and failure routes](docs/scenarios/loops-and-failures.md) | Loop containers, error ports, On failure, handled failures (ADR-0014) |
 | [Configuration Reference](docs/operations/configuration.md) | Every env var, with defaults |

@@ -145,6 +145,18 @@ This area burned the most iterations; the current model is the third design.
   finished last and nothing edits it. Known gap: a run does not wire the
   steps of a `call` sub-scenario to the connection they pick, so the index's
   `via call` promises more than a run delivers (ADR-0022 item 23).
+- **A service is a collection, and a request is a scenario with one step.**
+  The owner's model is a Postman collection: the calls of a service, each
+  one sendable. A request record of its own was rejected: it would be a
+  second home for a step, with its own validation, versions, export and
+  journal. A one-step scenario already is one call, so the index only marks
+  it. **Send has one executor and one build**: `POST /playground/send-step`
+  builds the step with the run's build and runs it in the run's step
+  runner, so Send shows what a run would do with the step. It keeps no run
+  record and files no board row: one request must not replace the verdict
+  of a full run. A third way to execute a step with rules of its own
+  (`/playground/execute` takes no assertions and no `${...}`,
+  `/nodes/execute` wires no connection) would have drifted from the run.
 
 ## 5. Simulators, chaos, and the verdict machinery
 
@@ -746,7 +758,12 @@ by the run's own step-resolution rule, a Services page with the assignment
 panel; the registry is empty on a fresh installation; phase 2 built the same
 day on `feat/adr-0022-phase-2`: the run stamp, run by service, the status
 board per service and environment, read tools for models, the connection
-delete guard on the index; impact, builds and provenance are phase 3). The finished build specs of the major
+delete guard on the index; revised the same day into a collection of
+requests, a request being a scenario with one action step; phase 3 built on
+`feat/adr-0022-calls`: the request mark, the actions a connection offers,
+Send of one step with the run's own build, the Requests section and the
+request editor; contracts are phase 4, impact, builds and provenance phase
+5, bulk registration phase 6). The finished build specs of the major
 subsystems live in `docs/history/`, in the order they landed;
 `docs/history/PROGRESS.md` and `docs/history/project-review.md` capture the
 mid-project hardening pass. The

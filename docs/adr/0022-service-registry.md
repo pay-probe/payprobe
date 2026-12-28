@@ -1,6 +1,6 @@
 # ADR-0022: A service registry: the systems under test, their interfaces and their coverage
 
-**Status:** Accepted (2026-12-27, on the owner's "start phase 1"). Phase 1 was built the same day and merged as PR #30. Phase 2 (runs and status) was built the same day on `feat/adr-0022-phase-2`; its host click-through and a run against a live stack are owed. Phases 3 to 5 are not built. The owner asked for a decision ("how to manage the services, I am thinking like a registry"); the decisions of table T1 to T7 were taken for him and stay his to overrule, point by point.
+**Status:** Accepted (2026-12-27, on the owner's "start phase 1"). Phase 1 was built the same day and merged as PR #30. Phase 2 (runs and status) was built the same day and merged as PR #32 (57de997); its host click-through and a run against a live stack are owed. **Revised 2026-12-27** on the owner's word that the registry "is like a Postman with collections of methods call" and his choice "calls first": Decisions 24 to 31 make a service a collection of requests, and the remaining phases are reordered (the collection, then contracts as an import into it, then dependencies and builds, then bulk registration). Decisions 1 to 23 and action items 1 to 24 keep their numbers. Phase 3 (the collection) was built the same day on `feat/adr-0022-calls`, not merged; its host click-through is owed. Phases 4 to 6 are not built. The owner asked for a decision ("how to manage the services, I am thinking like a registry"); the decisions of table T1 to T7 were taken for him and stay his to overrule, point by point.
 **Date:** 2026-12-27
 **Deciders:** David (platform owner)
 
@@ -240,6 +240,110 @@ else is derived.**
 23. **A service record is not an authorisation.** It names no target for the
     security module. ADR-0021 scopes stay exact `{scheme, host, port}`.
 
+### The collection: the requests of a service (revision of 2026-12-27)
+
+The owner's model, in his words: the registry "is like a Postman with
+collections of methods call". Phases 1 and 2 answer who a system is, how to
+reach it, what covers it and what the last run said. They do not show the
+calls of a service, and no call can be sent from the page. What exists to
+build on:
+
+- A scenario step already is `{target, action, payload, assertions}` plus
+  `config.connection`: the shape of one call (`Step` in
+  `scenario-service/models/scenario.py`).
+- The step catalog (`GET /catalog`) lists every target with its actions,
+  typed parameters and response fields.
+- Three places already execute or resolve one step:
+  `POST /playground/execute` (a connection by reference, masked echo,
+  per-user history; no assertions, no `${...}`, always `mode: real`),
+  `POST /nodes/execute` (the editor's Execute step; the mock environment
+  unless one is inlined, no connection wiring) and
+  `POST /scenarios/step-frame-preview` (resolves one step the way a run
+  does, dials nothing).
+
+The word: **request**. `call` is already a node kind (it calls a
+sub-scenario) and the page already says "via call".
+
+24. **A service is a collection.** The service detail lists the requests of
+    the service, grouped by the connection each one reaches, above the
+    scenarios of several steps. A request shows its action, its name and
+    how many checks it holds. This is the first thing under the header
+    facts and the last results.
+25. **A request is a scenario with exactly one step, and that step is an
+    action.** It is not a new record. The index marks it (`request: true`,
+    with `target` and `action`) in the rows it already builds, and the list
+    summary counts `requests`. Everything a scenario has, a request has:
+    validation, versions, duplicate, export and import, the project, the
+    journal of an assistant write. It counts as coverage, the run by
+    service runs it, the status board files it, the delete guard of the
+    connection counts it. A one-step scenario saved before this revision is
+    a request from the first read. Nothing is migrated.
+26. **Send runs that one step now, built the way a run builds it.**
+    `POST /playground/send-step` takes `{scenario, step_id, environment_name}`:
+    the draft as it is on the screen, saved or not. The orchestrator builds
+    it with the run's own build (`_resolve_run_covered`: environment
+    document with its `mode`, connection by pick, group or type default
+    under that environment, tables, test data, message format), resolves
+    `${...}` with the scenario's effective variables, pools and generators,
+    executes it with the run's step runner (`ScenarioRunner` over
+    `WorkerEngine._execute_step`) and evaluates the step's assertions. One
+    executor, one build: Send shows what a run would do with this step.
+    - It keeps **no run record**, stamps nothing and files nothing on the
+      status board. A single request must not replace the verdict of a full
+      run.
+    - An environment with `mode: mock` is answered by the mock adapter and
+      the answer says `mode: "mock"`. Nothing is dialled.
+    - A reference only a run can know (an earlier step's response) is a 400
+      that names it. Nothing is sent with a literal `${...}` in it.
+    - The echoed request and response pass the one redactor. Assertion
+      values are redacted by their field path. A value of a secret variable
+      is masked wherever it appears in the echo.
+    - A send that reached a registered connection or group for real is
+      recorded in the caller's Playground history, by reference to that
+      connection. A mock answer and a step no connection was wired to are
+      not recorded.
+    - An attack option is refused as on every ordinary entry point
+      (ADR-0021 Decision 9). `environment_name` is required.
+    - Cost: one dial to the step's own target and one exchange. Timeouts
+      are the connection's.
+27. **Run stays what Decision 14 built.** "Run" on the page runs every
+    scenario that covers the service, requests and longer scenarios
+    together, as one run with a record and a board row. There is no "run
+    the requests only" key on `POST /runs`: an orchestrator that does not
+    know a key ignores it (see item 12), and a smoke run of the requests
+    alone would overwrite a failed verdict with `passed`.
+28. **The action is picked, never typed.** `connection_resolution` gains
+    `targets_for_type`, the inverse of `target_type_key`, so the rule
+    "which catalog targets fit this connection" has the same home as the
+    rule it inverts. `GET /connections/{name}/actions` answers the catalog
+    targets of the connection's type with their actions, parameters and
+    response fields. The connection's own names come first: the named
+    `actions` of an `http` connection (method and path, no query string)
+    and the named `queries` of a `db_probe` connection (parameter names).
+    The route returns names and shapes, no configuration value. The action
+    is typed only when that list is empty (`grpc` and `mcp` have no catalog
+    target).
+29. **Nothing is seeded.** No request ships installed. The Playground's
+    samples (one set per protocol family) are offered in the editor as
+    "Insert sample": a person picks one, edits it and saves it.
+30. **A stored request is test content, like any scenario.** Its payload is
+    stored as the scenario store stores payloads. A credential belongs to
+    the connection, a secret value to a secret variable. The request holds
+    a reference to it, and Send masks its value in the echo.
+31. **Models.** No new tool. `get_service` shows which covering scenarios
+    are requests. A model that may write scenarios can already save a
+    one-step scenario through the journalled scenario tool. No tool in
+    `agent_toolkit.REGISTRY` or the MCP registry calls
+    `/playground/send-step`. The MCP tool `playground_execute` exists since
+    ADR-0007 and is not changed.
+
+**Contracts after this revision (Decisions 17 to 19).** A contract still
+hangs on the connection and is still uploaded, never fetched. What it
+produces changes: its operations are offered as requests to add to the
+collection (one click an operation, or all), and operation coverage is "an
+operation with a request or a step". The details are decided when that
+phase starts.
+
 ### Decisions taken for the owner
 
 | # | Taken | The other way |
@@ -251,6 +355,11 @@ else is derived.**
 | T5 | No service write tool for models | Journalled `upsert_service` / `delete_service` tools |
 | T6 | Contracts are uploaded, never fetched | Fetch from a URL behind an allowlist |
 | T7 | Saved simulators and participant flows are not members; their connection is | A `service` field on each of them |
+| T8 | A request is a one-step scenario (Decision 25) | A store of calls keyed by connection |
+| T9 | The word is "request" | "Call", which is already the node that calls a sub-scenario |
+| T10 | Send keeps no run record and files nothing on the board (Decision 26) | Every Send is a run in the history |
+| T11 | No "run the requests only" (Decision 27) | A run key, or the page sending the ids |
+| T12 | Send asks no confirmation: the button names the environment | A confirmation on every Send, as Run has |
 
 ## Options considered
 
@@ -295,7 +404,39 @@ rebuilds `endpoints[]` and the step-level matrix, both removed.
 Reuses a catalog the organisation may already keep. It adds an outbound
 dependency and a credential, not every installation has one, and no external
 catalog can hold the link from a service to a PayProbe connection. A file
-import (phase 5) keeps the useful part.
+import (the bulk registration phase) keeps the useful part.
+
+### Options for the collection (revision of 2026-12-27)
+
+**Option H: a store of calls keyed by connection.** A new file registry,
+`{connection, name, action, payload, expected}`, with its own routes.
+Pros: the list is exactly the collection; a call is not mixed with
+scenarios. Cons: a second shape for one step and a second home for
+assertions; it needs its own versions, export, journal branch, validation,
+masked-read sweep and delete rule; a call would not count as coverage
+unless the index learns a second source; "run all" needs a new key on
+`POST /runs`, which an older orchestrator ignores.
+
+**Option I: a request is a one-step scenario (chosen).** Pros: no new
+store and no new shape; versions, export, the journal, coverage, the run by
+service, the board and the delete guard hold on the first day; a request
+grows into a scenario by adding a step. Cons: the scenario list also holds
+single requests; "is a request" is derived from the step count, so adding a
+second step moves a row from Requests to Scenarios.
+
+**Option J: calls derived read-only from existing steps.** The distinct
+`(connection, action)` pairs that scenarios already use, listed on the
+service. Pros: nothing stored, size S. Cons: nothing can be saved or sent
+with its own payload. It is a report, not a collection.
+
+| | H call store | I one-step scenario (chosen) | J derived list |
+|---|---|---|---|
+| Save a call with payload and checks | yes | yes | no |
+| Send one from the service page | yes | yes | no |
+| Counts as coverage and runs with the service | needs a second index source | yes | n/a |
+| New store, new shape | 1 file, 1 shape | no | no |
+| New key on `POST /runs` | yes | no | no |
+| Size | L+ | L | S |
 
 ## Trade-off analysis
 
@@ -348,6 +489,24 @@ import (phase 5) keeps the useful part.
 - Write access by owner, when assessment item 9 (server-side roles) is built.
 - Who may record a build. Today any authenticated caller, like every other
   registry write.
+
+**Revision of 2026-12-27 (the collection)**
+
+- Easier: a tester opens a service, sees what can be called, sends one call
+  to a picked environment and reads the answer, without building a
+  scenario first.
+- Easier: a request that works becomes regression coverage by being saved.
+- Harder: three entry points now execute one step (`/playground/execute`,
+  `/nodes/execute`, `/playground/send-step`). They share
+  `WorkerEngine._execute_step`; only the last one builds the step as a run
+  does. A fourth is not added: a new need extends one of these.
+- Harder: Send dials real systems from a page that used to be read-mostly.
+  The environment is named on the button and a `mock` environment never
+  dials.
+- Revisit: fold `/nodes/execute` for action nodes into the run's build, so
+  the editor's Execute step and Send cannot differ.
+- Revisit: a folder level between the connection and the request, when one
+  connection holds more requests than a list shows well.
 
 **Out of scope here:**
 
@@ -416,7 +575,8 @@ Built 2026-12-27 on `feat/adr-0022-service-registry`.
    unassigned_connections, owners, tags}`, not a bare list: the page needs
    the unassigned count and the filter values in the same read. The text
    filter is `q`. `builds` (Decision 11) is not in the phase 1 model; it
-   arrives with phase 3, and `extra="forbid"` refuses it until then.
+   arrives with phase 3 (phase 5 after the revision of 2026-12-27), and
+   `extra="forbid"` refuses it until then.
 4. [x] The new GET routes join the canary sweep in
    `test_secrets_masked.py`. The fixture puts a connection with a canary
    secret into a service, so the interface view is swept with content.
@@ -453,7 +613,7 @@ Built 2026-12-27 on `feat/adr-0022-service-registry`.
    *Found while implementing:* built smaller than Decision 21 where the
    data does not exist yet. No status chip per environment (phase 2, item
    13), no Run button on the scenario list (item 12), no Builds panel
-   (phase 3). An interface row links to the connection editor, where Test
+   (phase 3; phase 5 after the revision of 2026-12-27). An interface row links to the connection editor, where Test
    already lives, instead of a second Test button. The Connections page
    filters by service and shows the service on each row; it still groups by
    adapter family, since a second grouping axis made the list harder to
@@ -474,7 +634,8 @@ Built 2026-12-27 on `feat/adr-0022-service-registry`.
 
 ### Phase 2: runs and status (M)
 
-Built 2026-12-27 on `feat/adr-0022-phase-2`. Verified by the suites
+Built 2026-12-27 on `feat/adr-0022-phase-2`, merged the same day as PR #32
+(57de997). Verified by the suites
 (orchestrator 750, scenario-service 528, payprobe-assistant 73, agent-hub 275,
 mcp-server 189), a production portal build and a headless click-through
 against a scenario-service and an orchestrator started from the branch on
@@ -495,7 +656,8 @@ and a run against a live stack.
       sign-off hashes the summary, and the stamp must not change a hash.
       `GET /runs/{id}` returns it as `services`.
     - Shape `{service: {scenario_ids, build, source}}`; `build` and `source`
-      are `null` until phase 3. `scenario_ids` are the ids the run summary
+      are `null` until phase 3 (phase 5 after the revision of 2026-12-27).
+      `scenario_ids` are the ids the run summary
       reports, so a data-driven run lists `id#rN` per row.
     - Fixture scenarios are not counted. The stamp is empty when the
       registry cannot be read. Nothing of it reaches the environment or the
@@ -590,15 +752,97 @@ and a run against a live stack.
     - The guard is the tool layer's (invariant 6). Defect 4 records what it
       does not cover.
 
-### Phase 3: dependencies and builds (M)
+### Phase 3: the collection (L)
 
-16. [ ] `GET /services/{name}/impact`; "Run with dependents" on the page.
-17. [ ] `PUT /services/{name}/builds/{environment}`; Builds panel.
-18. [ ] `provenance()` gains `services` and fills `system_under_test`
-    (Decision 13); a test that a sign-off stored before this change still
-    reads; the report and the sign-off page show the list.
+Order of the phases after the revision of 2026-12-27. Built 2026-12-27 on
+`feat/adr-0022-calls`, not merged. Verified that day: scenario-service 532
+passed, orchestrator 766, mcp-server 192, payprobe-assistant 73, agent-hub
+275, report_service 49, worker 1064; portal production build exit 0 with
+the 11 warnings `main` has; a headless click-through of 26 steps against a
+scratch stack: real sends to an ISO 8583 simulator, to an `http`
+connection's own named action and, through the API, to a named query of a
+SQLite `db_probe` connection. Not sent for real: `grpc`, NATS, Kafka,
+payShield. The host click-through is owed.
 
-### Phase 4: contracts (L)
+25. [x] The index marks requests (`request`, `target`, `action` on each
+    covering scenario; `requests` in the list summary).
+    `connection_resolution.targets_for_type`;
+    `GET /connections/{name}/actions` in the masked-read sweep
+    (Decisions 25 and 28).
+    *Found while implementing:*
+    - The mark also carries `checks`, the number of assertions of the step,
+      so the list shows a request without a check as such.
+    - `type_family` is the second half of the inverse: `tcp/iso8583`,
+      `tcp/header_echo` (with `payshield` and `hsm_client`) and `db_probe`
+      are families. A test holds it against `target_type_key` for every
+      catalog target.
+    - **Defect fixed:** `target_type_key` had no branch for `insight` and
+      `mcp`, so a bare step on one of them fell through to `tcp/iso8583`
+      and Phase C of `_attach_connections` re-pointed it at the default
+      ISO 8583 connection. Both now answer their own type. Reproduced by
+      `test_a_step_of_an_adapter_of_its_own_is_not_sent_to_the_iso_default`
+      before the fix.
+    - The actions route answers 404 for an unknown connection and an empty
+      list for a type with no catalog target (`grpc`, `mcp`).
+26. [x] `POST /playground/send-step` (Decision 26): the run's build, the
+    environment's mode, `${...}` resolution with the 400, assertions, the
+    redacted echo, the Playground history, no run record. Tests for each
+    (`orchestrator/tests/test_send_step.py`, 15 tests against a real
+    `TcpResponder`).
+    *Found while implementing:*
+    - The step runs through `ScenarioRunner`, not the bare
+      `_execute_step`, so `pick`, retries, the step timeout and the
+      masking of secret-variable values are the run's own code.
+    - The draft is deep-copied and cut to the one step; `parent` is
+      dropped, so a step taken out of a loop container is sent once.
+    - An unsaved draft has no id: its variables are resolved through
+      `POST /variables/resolve` with the draft's project. A saved one adds
+      its attached variable sets.
+    - The 400 for an unresolved reference is raised before an adapter is
+      built. `_unresolved_references` is shared with
+      `step-frame-preview`. It names the path and the references that do
+      not resolve, never the text around them: the preview used to repeat
+      the whole field, which can hold a card number or a resolved secret
+      beside the reference (invariant 8). Pinned by a test.
+    - History: only a real send that the build wired to a registered
+      connection or group. The entry holds the connection's name, never
+      its configuration.
+    - `GET /environments` carries `mode` (`mock` or `real`) for every
+      entry, so the page says "mock" before the send.
+    - The answer carries `services`, the services the step reached, read
+      from the same wiring as the run stamp. Nothing is stored from it.
+27. [x] Portal: the Requests section of the service detail, grouped by
+    connection, with a filter; the request editor (connection, picked
+    action, payload, checks, Insert sample, Send to a named environment,
+    the answer with the result of each check, save, duplicate, delete, the
+    unsaved-changes guard, "open in the scenario editor").
+    *Found while implementing:*
+    - A request opens at `/services/<name>?request=<id>`; a new one at
+      `?request=new&connection=<name>`. The collection stays beside the
+      editor.
+    - A new request is saved as a `component` scenario with the step id
+      `step_001`. Saving an existing one changes only the name, the
+      description and the step's target, action, payload, assertions and
+      connection pick; everything else of the document is kept.
+    - The filter appears above 8 requests. The Scenarios section lists
+      only the scenarios of several steps.
+    - The route has a `canDeactivate` guard and the editor a
+      `beforeunload` guard: the Services page had none before.
+    - Not in the editor: scenario variables, pools, tags, retries and the
+      step timeout. "Open in the scenario editor" is the way to them.
+28. [x] `get_service` carries the request mark; a test that no tool in
+    either registry sends a step (Decision 31):
+    `mcp-server/tests/test_no_send_step_tool.py`. The generated MCP
+    catalog did not change.
+29. [x] Docs: `docs/services.md`, ATLAS, `CLAUDE.md`, the skills, the page
+    guide.
+
+### Phase 4: contracts fill the collection (L)
+
+Re-read by the revision of 2026-12-27: an uploaded contract offers its
+operations as requests (see the note under Decision 31). Items 19 to 21
+keep their numbers; item 20 becomes "operations offered as requests, and
+operation coverage".
 
 19. [ ] Contract store keyed by connection, OpenAPI 3 upload, the 2 MiB
     bound, operations parser.
@@ -606,7 +850,15 @@ and a run against a live stack.
     `http` step editor.
 21. [ ] gRPC, ISO 8583 and Avro kinds (Decision 19).
 
-### Phase 5: bulk registration (S)
+### Phase 5 (was phase 3): dependencies and builds (M)
+
+16. [ ] `GET /services/{name}/impact`; "Run with dependents" on the page.
+17. [ ] `PUT /services/{name}/builds/{environment}`; Builds panel.
+18. [ ] `provenance()` gains `services` and fills `system_under_test`
+    (Decision 13); a test that a sign-off stored before this change still
+    reads; the report and the sign-off page show the list.
+
+### Phase 6 (was phase 5): bulk registration (S)
 
 22. [ ] `POST /services/import` for a JSON file, with a dry run that lists
     what would be created; no network call.
