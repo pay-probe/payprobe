@@ -10,7 +10,7 @@ import {
   untracked,
 } from "@angular/core";
 import { FormsModule } from "@angular/forms";
-import { Router } from "@angular/router";
+import { Router, RouterLink } from "@angular/router";
 
 import { RunApiService } from "../run-monitor/run-api.service";
 import { EnvironmentInfo } from "../run-monitor/run.models";
@@ -25,11 +25,15 @@ import { runBlocker } from "./service.models";
  * covers it, against one environment. The orchestrator resolves the
  * scenarios from the registry when the run starts; this control sends the
  * service name and the environment name, nothing else.
+ *
+ * With `withDependents` it is "Run with dependents" (Decision 47): the same
+ * request with one flag, and the orchestrator adds the scenarios of every
+ * service that depends on this one.
  */
 @Component({
   selector: "app-service-run",
   standalone: true,
-  imports: [FormsModule, ButtonComponent],
+  imports: [FormsModule, RouterLink, ButtonComponent],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <span class="run">
@@ -59,11 +63,26 @@ import { runBlocker } from "./service.models";
         [disabled]="!!blocker() || busy()"
         [title]="blocker() || hint()"
         (click)="run()"
-        >{{ busy() ? "Starting…" : "Run all " + scenarios() }}</pp-button
+        >{{
+          busy()
+            ? "Starting…"
+            : withDependents()
+              ? "Run with dependents (" + scenarios() + ")"
+              : "Run all " + scenarios()
+        }}</pp-button
       >
     </span>
     @if (problem(); as p) {
       <span class="run__problem" role="alert">Not started. {{ p }}</span>
+    }
+    @if (narrow(); as id) {
+      <span class="run__problem" role="alert">
+        Run
+        <a [routerLink]="['/run-monitor', id]">{{ id.slice(0, 8) }}</a>
+        started, but this orchestrator is older than "with dependents": it
+        ignored the flag and runs the scenarios of this service alone. Upgrade
+        the orchestrator to run the dependents too.
+      </span>
     }
   `,
   styles: [
@@ -97,6 +116,10 @@ import { runBlocker } from "./service.models";
         line-height: 1.4;
         color: var(--color-danger, #dc2626);
       }
+      .run__problem a {
+        color: inherit;
+        font-weight: 600;
+      }
     `,
   ],
 })
@@ -119,6 +142,10 @@ export class ServiceRunComponent implements OnInit {
    *  orchestrator drops the `service` key and runs another selection, so
    *  the control stays off. */
   readonly unsupported = input(false);
+  /** "Run with dependents": `scenarios` then counts the impact view. */
+  readonly withDependents = input(false);
+  /** How many services depend on this one, for the words on the page. */
+  readonly dependents = input(0);
 
   /** Environments the orchestrator can run against; null until it answers. */
   readonly envs = signal<EnvironmentInfo[] | null>(null);
@@ -126,6 +153,8 @@ export class ServiceRunComponent implements OnInit {
   readonly busy = signal(false);
   /** Why the last start was refused, in the orchestrator's words, or "". */
   readonly problem = signal("");
+  /** Id of a run an older orchestrator started without the dependents. */
+  readonly narrow = signal("");
 
   /** Why the environments could not be listed, or "". */
   readonly envError = signal("");
@@ -147,17 +176,29 @@ export class ServiceRunComponent implements OnInit {
     if (longer || !requests) parts.push(`${longer} scenario(s)`);
     return parts.join(" and ");
   });
+  /** "this service" or "this service and the 2 services that depend on it". */
+  readonly whom = computed(() => {
+    const n = this.dependents();
+    return this.withDependents()
+      ? `this service and the ${n} ${n === 1 ? "service that depends" : "services that depend"} on it`
+      : "this service";
+  });
   readonly hint = computed(
     () =>
-      `Start one run of the ${this.what()} that cover this service, against ${this.env()}. ` +
-      "The result is filed on this page when the run finishes.",
+      `Start one run of the ${this.what()} that cover ${this.whom()}, against ${this.env()}. ` +
+      (this.withDependents()
+        ? "The orchestrator reads the dependents again when the run starts. A result is filed for every service the run reaches."
+        : "The result is filed on this page when the run finishes."),
   );
 
   constructor() {
     // a refusal belongs to the service it was about
     effect(() => {
       this.service();
-      untracked(() => this.problem.set(""));
+      untracked(() => {
+        this.problem.set("");
+        this.narrow.set("");
+      });
     });
   }
 
@@ -185,23 +226,43 @@ export class ServiceRunComponent implements OnInit {
   pick(name: string): void {
     this.env.set(name);
     this.problem.set("");
+    this.narrow.set("");
   }
 
   async run(): Promise<void> {
     if (this.blocker() || this.busy()) return;
     const environment = this.env();
     const service = this.service();
+    const wide = this.withDependents();
+    const n = this.dependents();
     const ok = await this.ui.confirm(
-      `Run the ${this.what()} that cover "${this.label() || service}" against ${environment}? ` +
+      `Run the ${this.what()} that cover "${this.label() || service}"` +
+        (wide
+          ? ` and the ${n} ${n === 1 ? "service that depends" : "services that depend"} on it`
+          : "") +
+        ` against ${environment}? ` +
         "They send real traffic to the addresses this environment holds.",
-      { title: "Run this service", confirmLabel: "Run" },
+      {
+        title: wide ? "Run with dependents" : "Run this service",
+        confirmLabel: "Run",
+      },
     );
     if (!ok) return;
     this.busy.set(true);
     this.problem.set("");
-    this.runApi.start({ service, environment_name: environment }).subscribe({
+    this.narrow.set("");
+    const request = wide
+      ? { service, environment_name: environment, with_dependents: true }
+      : { service, environment_name: environment };
+    this.runApi.start(request).subscribe({
       next: (res) => {
         this.busy.set(false);
+        // an orchestrator older than the flag ignores it and does not echo
+        // it: say what was started instead of showing a run of less
+        if (wide && res.with_dependents !== true) {
+          this.narrow.set(res.run_id);
+          return;
+        }
         this.router.navigate(["/run-monitor", res.run_id]);
       },
       error: (e) => {

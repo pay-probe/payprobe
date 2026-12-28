@@ -11,7 +11,7 @@ import { ActivatedRoute, RouterLink } from "@angular/router";
 
 import { PageHeaderComponent } from "../shared/ui/page-header.component";
 import { RunApiService } from "./run-api.service";
-import { Signoff } from "./run.models";
+import { ProvenanceService, Signoff } from "./run.models";
 
 /**
  * Go/No-Go sign-off view (ADR-0003). Verdict-first: a single GO / NO-GO banner
@@ -131,6 +131,27 @@ import { Signoff } from "./run.models";
             <dd class="mono">
               {{ s.provenance.system_under_test?.build || "—" }}
             </dd>
+            @if (s.provenance.services; as covered) {
+              <dt>Services covered</dt>
+              <dd>
+                @for (c of covered; track c.service) {
+                  <span
+                    class="chip mono"
+                    [class.chip--nobuild]="!c.build"
+                    [title]="buildTitle(c)"
+                    ><a class="svc" [routerLink]="['/services', c.service]">{{
+                      c.service
+                    }}</a
+                    >: {{ c.build || "no build declared" }}</span
+                  >
+                } @empty {
+                  <span class="muted"
+                    >none: no step of the run reached a connection of a
+                    registered service</span
+                  >
+                }
+              </dd>
+            }
             <dt>Baseline run</dt>
             <dd class="mono">{{ s.provenance.baseline_run_id || "none" }}</dd>
             <dt>Endpoints</dt>
@@ -422,6 +443,14 @@ import { Signoff } from "./run.models";
         font-size: 0.76rem;
         margin: 0 0.3rem 0.2rem 0;
       }
+      .chip--nobuild {
+        color: var(--color-muted);
+        border-style: dashed;
+      }
+      .svc {
+        color: inherit;
+        font-weight: 600;
+      }
       .approve {
         display: flex;
         gap: 0.6rem;
@@ -446,6 +475,19 @@ export class RunSignoffComponent implements OnInit {
   readonly loading = signal(true);
   readonly busy = signal(false);
   readonly error = signal<string | null>(null);
+
+  /** Where a covered service's build came from, for the chip's tooltip. */
+  buildTitle(c: ProvenanceService): string {
+    if (!c.build)
+      return "No build was declared for this service in this environment when the run started.";
+    const parts = [`Build ${c.build}, frozen when the run started.`];
+    if (c.source) parts.push(`Source: ${c.source}.`);
+    if (c.set_by)
+      parts.push(
+        `Declared by ${c.set_by}${c.set_at ? " at " + c.set_at : ""}. Nothing verified it against the running system.`,
+      );
+    return parts.join(" ");
+  }
 
   ngOnInit(): void {
     this.runId = this.route.snapshot.paramMap.get("id") ?? "";

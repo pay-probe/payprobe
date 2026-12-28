@@ -30,6 +30,7 @@ import {
   topicProblems,
   wizardTopics,
 } from "./kafka-wizard.model";
+import { serviceFromUrl } from "./wizard/wizard.model";
 
 type Step = 1 | 2 | 3 | 4;
 
@@ -110,6 +111,7 @@ export class KafkaWizardComponent implements OnInit {
   ngOnInit(): void {
     this.services.reload();
     this.store.reload(); // for the duplicate-name check
+    this.f.service = serviceFromUrl(this.router.url) || this.f.service;
   }
 
   // -- step gates ------------------------------------------------------------

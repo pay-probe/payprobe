@@ -1,0 +1,212 @@
+// The New service wizard (ADR-0022 Decision 50). The step frame and the
+// shared step content (cards, fields, choices) come from the connection
+// wizards' styles; this file adds the pick lists, the build rows and the
+// write plan.
+.spacer {
+  flex: 1;
+}
+.bad {
+  color: var(--color-danger, #dc2626);
+  font-size: 0.78rem;
+}
+.prose {
+  font-family: inherit !important;
+  font-size: 13px !important;
+}
+.search {
+  min-width: 220px;
+  background: var(--color-bg);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 7px 10px;
+  font-size: 13px;
+  font-family: inherit;
+}
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--color-muted);
+}
+.iconbtn {
+  background: none;
+  border: none;
+  color: var(--color-muted);
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 6px;
+  display: inline-flex;
+}
+.iconbtn:hover {
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+.linkbtn {
+  align-self: flex-start;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--color-primary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.82rem;
+  text-decoration: underline;
+}
+details.card > summary small {
+  margin-left: 0.5rem;
+  font-weight: 400;
+}
+.linkrow {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) 2fr auto;
+  gap: 6px;
+  align-items: center;
+}
+.picks {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  max-height: 340px;
+  overflow: auto;
+}
+.pick {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.5rem 0.7rem;
+  border-top: 1px solid var(--color-border);
+  border-left: 3px solid transparent;
+  cursor: pointer;
+  font-size: 0.83rem;
+}
+.pick:first-child {
+  border-top: none;
+}
+.pick:hover {
+  background: color-mix(in srgb, var(--color-primary) 4%, transparent);
+}
+.pick--on {
+  border-left-color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 8%, transparent);
+}
+.pick__main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.pick__main small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.empty {
+  padding: 0.8rem 0.9rem;
+  border: 1px dashed var(--color-border);
+  border-radius: 8px;
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+.picks > .empty {
+  border: none;
+}
+.sum {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+}
+.buildrow {
+  display: grid;
+  grid-template-columns: minmax(130px, 1fr) minmax(130px, 1fr) 2fr auto;
+  gap: 0.6rem;
+  align-items: end;
+}
+.facts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.6rem 1rem;
+  margin: 0;
+}
+.facts dt {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--color-muted);
+}
+.facts dd {
+  margin: 2px 0 0;
+  font-size: 0.86rem;
+  overflow-wrap: anywhere;
+}
+.desc {
+  font-size: 0.84rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+.plan {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.plan li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6rem;
+  font-size: 0.84rem;
+}
+.plan__dot {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1px solid currentColor;
+  font-size: 0.7rem;
+  color: var(--color-muted);
+}
+.plan li[data-state="done"] .plan__dot {
+  color: var(--color-success, #3fb950);
+}
+.plan li[data-state="failed"] .plan__dot {
+  color: var(--color-danger, #f85149);
+}
+.plan li[data-state="running"] .plan__dot {
+  color: var(--color-primary);
+}
+.plan li[data-state="skipped"] {
+  color: var(--color-muted);
+}
+.plan__main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+a.choice {
+  text-decoration: none;
+}
+a.choice:hover {
+  border-color: var(--color-primary);
+}
+@media (max-width: 760px) {
+  .buildrow,
+  .linkrow {
+    grid-template-columns: 1fr;
+  }
+  .facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .choices,
+  .choices--3,
+  .choices--4 {
+    grid-template-columns: 1fr;
+  }
+}

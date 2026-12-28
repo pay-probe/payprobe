@@ -6,6 +6,7 @@ import {
   signal,
 } from "@angular/core";
 import { FormsModule } from "@angular/forms";
+import { Router } from "@angular/router";
 
 import { MessageFormat } from "../constructor/scenario.models";
 import { ScenarioApiService } from "../constructor/scenario-api.service";
@@ -41,7 +42,11 @@ import {
 import { WizardProblemsComponent } from "./wizard/wizard-problems.component";
 import { WizardSaveService } from "./wizard/wizard-save.service";
 import { WizardShellComponent } from "./wizard/wizard-shell.component";
-import { ClaimCheckResult, slugName } from "./wizard/wizard.model";
+import {
+  ClaimCheckResult,
+  serviceFromUrl,
+  slugName,
+} from "./wizard/wizard.model";
 
 /**
  * ISO 8583 over TCP connection wizard (/connections/new/iso8583, ADR-0017).
@@ -73,6 +78,7 @@ export class Iso8583WizardComponent implements OnInit {
   private readonly ui = inject(UiService);
   /** Registered services, for the Service pick list (ADR-0022). */
   readonly services = inject(ServicesService);
+  private readonly router = inject(Router);
 
   readonly stepLabels = [
     "Who connects",
@@ -123,6 +129,7 @@ export class Iso8583WizardComponent implements OnInit {
   ngOnInit(): void {
     this.services.reload();
     this.api.reload(); // for the duplicate-name check
+    this.f.service = serviceFromUrl(this.router.url) || this.f.service;
     this.scenarioApi.formats("iso8583").subscribe({
       next: (list) => this.formats.set(list),
       error: () => this.formats.set([]),

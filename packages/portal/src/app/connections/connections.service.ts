@@ -96,6 +96,16 @@ export class ConnectionsService {
     return JSON.stringify({ adapters: map }, null, 2);
   });
 
+  /** Read the connections now and answer them, for a caller that is about
+   *  to write one back: a save sends the whole document, so a copy read
+   *  earlier would undo what somebody changed in between. */
+  fresh(): Observable<Connection[]> {
+    return this.http.get<StoredConnection[]>(`${this.base}/connections`).pipe(
+      map((list) => list.map((d) => fromAdapterConfig(d.name, d))),
+      tap((list) => this.connections.set(list)),
+    );
+  }
+
   reload(): void {
     this.loading.set(true);
     this.http.get<StoredConnection[]>(`${this.base}/connections`).subscribe({

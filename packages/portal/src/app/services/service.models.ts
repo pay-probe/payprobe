@@ -56,6 +56,15 @@ export interface ServiceLink {
   url: string;
 }
 
+/** The build a caller declared is deployed in one environment (ADR-0022
+ *  Decision 42). `set_by` and `set_at` say who declared it first, and when. */
+export interface ServiceBuild {
+  version: string;
+  source: string;
+  set_by: string;
+  set_at: string | null;
+}
+
 /** A stored service, as the registry returns it. */
 export interface ServiceRecord {
   name: string;
@@ -70,6 +79,10 @@ export interface ServiceRecord {
   depends_on: string[];
   created_at?: string | null;
   updated_at?: string | null;
+  /** Declared build per environment. Written by the build routes only; a
+   *  save of the record neither sends nor drops it. Absent from a registry
+   *  older than builds (ADR-0022 phase 5). */
+  builds?: Record<string, ServiceBuild>;
 }
 
 export interface ServiceSummary extends ServiceRecord {
@@ -229,8 +242,14 @@ export function parseTags(text: string): string[] {
   return out;
 }
 
-/** The body `POST /services` and `PUT /services/{name}` take (no name). */
-export function bodyOf(d: ServiceDraft): Omit<ServiceRecord, "name"> {
+/** The body `POST /services` and `PUT /services/{name}` take: the editable
+ *  fields. No name, and no builds (the registry refuses them here). */
+export type ServiceBody = Omit<
+  ServiceRecord,
+  "name" | "builds" | "created_at" | "updated_at"
+>;
+
+export function bodyOf(d: ServiceDraft): ServiceBody {
   return {
     title: d.title.trim(),
     description: d.description.trim(),
@@ -426,6 +445,9 @@ export interface ServiceStatusRow {
   run_id: string;
   verdict: string;
   finished_at: string | null;
+  /** The build that run judged (Decision 48). Null when it declared none.
+   *  Absent from an orchestrator older than builds. */
+  build?: string | null;
 }
 
 /** The services a run reached, as the run record stamps them. */
@@ -491,13 +513,196 @@ export function verdictHint(v: string): string {
   }
 }
 
-/** The tooltip of one chip: "uat: failed 3h ago. A scenario ... Run 1a2b3c4d." */
-export function statusTitle(r: ServiceStatusRow, now = Date.now()): string {
+/** The tooltip of one chip: "uat: failed 3h ago. A scenario ... Run 1a2b3c4d."
+ *  With the build declared for that environment, it also says which build
+ *  the verdict is about. */
+export function statusTitle(
+  r: ServiceStatusRow,
+  now = Date.now(),
+  declared?: ServiceBuild,
+): string {
   const when = ago(r.finished_at, now);
-  return (
+  let text =
     `${r.environment}: ${r.verdict}${when ? " " + when : ""}. ` +
     `Last run that reached the service: ${verdictHint(r.verdict)}. ` +
-    `Run ${r.run_id.slice(0, 8)}.`
+    `Run ${r.run_id.slice(0, 8)}.`;
+  if (r.build) text += ` It judged build ${r.build}.`;
+  if (buildState(declared, r) === "untested")
+    text += ` Build ${declared?.version} is declared now and no run has judged it.`;
+  return text;
+}
+
+// -- builds (Decisions 42, 43, 48) ---------------------------------------------
+
+/** How the declared build of one environment relates to the last verdict:
+ *  `none` no build is declared; `tested` the last run judged this build;
+ *  `untested` a build is declared and the last run judged another one, none,
+ *  or no run reached the service there; `unknown` the orchestrator is older
+ *  than builds and does not say what its run judged. */
+export type BuildState = "none" | "tested" | "untested" | "unknown";
+
+export function buildState(
+  declared: ServiceBuild | undefined | null,
+  row: ServiceStatusRow | undefined | null,
+): BuildState {
+  if (!declared?.version) return "none";
+  if (!row) return "untested";
+  if (row.build === undefined) return "unknown";
+  return row.build === declared.version ? "tested" : "untested";
+}
+
+export function buildStateLabel(state: BuildState, hasRun: boolean): string {
+  switch (state) {
+    case "tested":
+      return "Tested";
+    case "untested":
+      return hasRun ? "Not tested yet" : "No run yet";
+    case "unknown":
+      return "Unknown";
+    default:
+      return "No build declared";
+  }
+}
+
+export function buildStateTone(state: BuildState): BadgeTone {
+  switch (state) {
+    case "tested":
+      return "success";
+    case "untested":
+      return "warning";
+    default:
+      return "neutral";
+  }
+}
+
+/** One line of the Builds panel: an environment with what is declared for
+ *  it and the last result filed there. */
+export interface BuildRow {
+  environment: string;
+  declared: ServiceBuild | null;
+  row: ServiceStatusRow | null;
+  state: BuildState;
+  /** The environment is not in the registry any more (renamed or deleted):
+   *  the build can only be cleared. */
+  stale: boolean;
+}
+
+/** Every environment that holds a declared build or a filed result, in name
+ *  order. `registered` is the registry's environment names, or null while
+ *  they are not known (then nothing is called stale). */
+export function buildRows(
+  builds: Record<string, ServiceBuild> | undefined,
+  status: readonly ServiceStatusRow[],
+  registered: readonly string[] | null,
+): BuildRow[] {
+  const byEnv = new Map(status.map((r) => [r.environment, r]));
+  const names = new Set([...Object.keys(builds ?? {}), ...byEnv.keys()]);
+  return [...names].sort().map((environment) => {
+    const declared = builds?.[environment] ?? null;
+    const row = byEnv.get(environment) ?? null;
+    return {
+      environment,
+      declared,
+      row,
+      state: buildState(declared, row),
+      stale:
+        !!declared && registered !== null && !registered.includes(environment),
+    };
+  });
+}
+
+/** How many environments hold a declared build no run has judged. */
+export function untestedBuilds(
+  builds: Record<string, ServiceBuild> | undefined,
+  status: readonly ServiceStatusRow[],
+): number {
+  return buildRows(builds, status, null).filter((r) => r.state === "untested")
+    .length;
+}
+
+export const BUILD_TEXT_MAX = 200;
+
+/** Why a build is refused, one sentence each (mirrors `BuildDraft`). */
+export function buildProblems(version: string, source: string): string[] {
+  const out: string[] = [];
+  const v = version.trim();
+  const s = source.trim();
+  if (!v) out.push("Give the version: a tag, a number or a commit.");
+  if (v.length > BUILD_TEXT_MAX)
+    out.push(`The version is ${BUILD_TEXT_MAX} characters at most.`);
+  if (s.length > BUILD_TEXT_MAX)
+    out.push(`The source is ${BUILD_TEXT_MAX} characters at most.`);
+  if (/[\u0000-\u001f\u007f]/.test(v) || /[\u0000-\u001f\u007f]/.test(s))
+    out.push("One line of text: no line break or control character.");
+  if (s.includes("://")) {
+    try {
+      const u = new URL(s);
+      if (u.username || u.password)
+        out.push(
+          "Remove the user and password from the source URL: a service record holds no credential.",
+        );
+    } catch {
+      // not a URL after all: it is kept as text
+    }
+  }
+  return out;
+}
+
+// -- impact (Decision 46) ---------------------------------------------------------
+
+export interface ImpactService {
+  name: string;
+  title: string;
+  lifecycle: string;
+  tier: string;
+  /** Hops over "used by" from the changed service; 0 is the service itself. */
+  depth: number;
+  /** The service it was reached from. */
+  through: string;
+  scenarios: number;
+}
+
+export interface ImpactScenario {
+  id: string;
+  name: string;
+  test_class: string;
+  project_id: string | null;
+  services: string[];
+  via: "direct" | "call";
+  request: boolean;
+}
+
+export interface ServiceImpact {
+  service: string;
+  depth: number;
+  truncated: boolean;
+  services: ImpactService[];
+  scenarios: ImpactScenario[];
+}
+
+/** The services that depend on the changed one (everything past depth 0). */
+export function dependents(impact: ServiceImpact): ImpactService[] {
+  return impact.services.filter((s) => s.depth > 0);
+}
+
+/** "2 services depend on it, 1 of them through another. 7 scenarios cover
+ *  them and this service." */
+export function impactSentence(impact: ServiceImpact): string {
+  const deps = dependents(impact);
+  const n = impact.scenarios.length;
+  const covers = `${n} ${n === 1 ? "scenario or request covers" : "scenarios and requests cover"}`;
+  if (!deps.length) return `No registered service depends on it. ${covers} it.`;
+  const indirect = deps.filter((s) => s.depth > 1).length;
+  const head =
+    `${deps.length} ${deps.length === 1 ? "service depends" : "services depend"} on it` +
+    (indirect ? `, ${indirect} of them through another` : "");
+  return `${head}. ${covers} this service and ${deps.length === 1 ? "it" : "them"}.`;
+}
+
+/** Dependents with no scenario: a change here reaches them untested. */
+export function uncoveredDependents(impact: ServiceImpact): ImpactService[] {
+  return dependents(impact).filter(
+    (s) => s.scenarios === 0 && s.lifecycle !== "retired",
   );
 }
 

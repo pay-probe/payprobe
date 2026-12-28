@@ -98,6 +98,9 @@ export interface CreateRunRequest {
    *  A selector of its own: the orchestrator answers 400 when another one
    *  (`scenarios`, `scenario_ids`, `project_id`, `set_id`) comes with it. */
   service?: string;
+  /** Beside `service`: also run the scenarios of every service that depends
+   *  on it (ADR-0022 Decision 47). Without `service` the answer is 400. */
+  with_dependents?: boolean;
   label?: string;
   debug?: boolean;
   breakpoints?: string[];
@@ -126,6 +129,9 @@ export interface EnvironmentInfo {
 export interface CreateRunResponse {
   run_id: string;
   status: RunStatus;
+  /** Echo of the request's flag. Absent from an orchestrator older than the
+   *  flag, which ignored it and ran the service alone. */
+  with_dependents?: boolean;
 }
 
 /** Rolled-up scenario outcome counts shown in the registry. */
@@ -267,10 +273,22 @@ export interface Provenance {
   environment: string | null;
   endpoints: { target?: string; host?: string; port?: number }[];
   system_under_test: { build?: string; source?: string } | null;
+  /** The services the run covered and the build each was judged on
+   *  (ADR-0022 Decision 45). Absent from a sign-off frozen before it. */
+  services?: ProvenanceService[];
   triggered_by: string | null;
   started_at: string | null;
   completed_at: string | null;
   baseline_run_id: string | null;
+}
+
+/** One covered service of a sign-off: the build the run was stamped with. */
+export interface ProvenanceService {
+  service: string;
+  build: string | null;
+  source: string | null;
+  set_by: string | null;
+  set_at: string | null;
 }
 
 /** One entry in a sign-off's approval trail. */
