@@ -197,11 +197,18 @@ import { SERVICES_STYLES } from "./services.styles";
               </select>
               <small>
                 @if (picked(); as a) {
-                  {{
-                    a.source === "connection"
-                      ? "Named by the connection itself."
-                      : "From the step catalog: " + (a.group || a.target) + "."
-                  }}
+                  @if (a.operation) {
+                    In the contract: <code>{{ a.operation }}</code
+                    >{{ a.summary ? " · " + a.summary : "" }}
+                  } @else {
+                    {{
+                      a.source === "connection"
+                        ? "Named by the connection itself."
+                        : "From the step catalog: " +
+                          (a.group || a.target) +
+                          "."
+                    }}
+                  }
                 } @else {
                   Picked from what this connection offers, never typed.
                 }
@@ -236,9 +243,15 @@ import { SERVICES_STYLES } from "./services.styles";
               <button
                 class="linkbtn"
                 (click)="insertFields(a)"
-                title="Replace the payload with the fields this action declares"
+                [title]="
+                  a.sample
+                    ? 'Replace the payload with the sample of this operation in the contract'
+                    : 'Replace the payload with the fields this action declares'
+                "
               >
-                Insert fields
+                {{
+                  a.sample ? "Insert the contract's sample" : "Insert fields"
+                }}
               </button>
             }
             @if (samples().length) {

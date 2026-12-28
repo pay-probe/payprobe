@@ -5,6 +5,7 @@
  * registry. Nothing here talks to the network.
  */
 import { BadgeTone } from "../shared/ui/badge.component";
+import { InterfaceContract } from "./contract.models";
 
 export type ServiceTier = "critical" | "standard" | "low";
 export type ServiceLifecycle = "planned" | "active" | "deprecated" | "retired";
@@ -80,6 +81,11 @@ export interface ServiceSummary extends ServiceRecord {
   /** How many of `scenarios` are requests: one step, an action. Absent from
    *  a registry older than the collection (ADR-0022 phase 3). */
   requests?: number;
+  /** Operations of the contracts of its connections, and how many of them a
+   *  request or a step already calls. Absent from a registry older than
+   *  contracts (ADR-0022 phase 4). */
+  operations?: number;
+  operations_covered?: number;
   used_by: number;
 }
 
@@ -108,6 +114,9 @@ export interface ServiceInterface {
   address: string;
   channel: string;
   environments: EnvironmentAddress[];
+  /** The contract uploaded for the connection, or null. Absent from a
+   *  registry older than contracts (ADR-0022 phase 4). */
+  contract?: InterfaceContract | null;
 }
 
 export interface ServiceScenario {
@@ -352,6 +361,9 @@ export function gaps(s: ServiceSummary): string[] {
   if (s.lifecycle === "retired") return out;
   if (s.interfaces + s.stand_ins === 0) out.push("no connection");
   if (s.scenarios === 0) out.push("no scenario");
+  const open = (s.operations ?? 0) - (s.operations_covered ?? 0);
+  if (open > 0)
+    out.push(`${open} ${open === 1 ? "operation" : "operations"} not called`);
   return out;
 }
 

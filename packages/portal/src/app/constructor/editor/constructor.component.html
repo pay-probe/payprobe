@@ -1986,15 +1986,56 @@
               [ngModel]="step.action"
               (ngModelChange)="onActionChange(step, $event)"
             >
-              @for (
-                action of selectedTargetSpec()?.actions ?? [];
-                track action.name
-              ) {
-                <option [value]="action.name">
-                  {{ action.label }} ({{ action.name }})
+              @if (pickedOwnActions().length) {
+                <!-- what the picked connection names itself (ADR-0022) -->
+                <optgroup [label]="'Actions of ' + step.config?.connection">
+                  @for (own of pickedOwnActions(); track own.name) {
+                    <option [value]="own.name">
+                      {{ own.name
+                      }}{{
+                        own.label && own.label !== own.name
+                          ? " · " + own.label
+                          : ""
+                      }}
+                    </option>
+                  }
+                </optgroup>
+                <optgroup [label]="targetLabel(step.target)">
+                  @for (
+                    action of catalogActionsBesideOwn();
+                    track action.name
+                  ) {
+                    <option [value]="action.name">
+                      {{ action.label }} ({{ action.name }})
+                    </option>
+                  }
+                </optgroup>
+              } @else {
+                @for (
+                  action of selectedTargetSpec()?.actions ?? [];
+                  track action.name
+                ) {
+                  <option [value]="action.name">
+                    {{ action.label }} ({{ action.name }})
+                  </option>
+                }
+              }
+              @if (actionUnlisted(step)) {
+                <option [value]="step.action">
+                  {{ step.action }} · not in the list
                 </option>
               }
             </select>
+            @if (pickedOwnAction(step); as own) {
+              <small class="muted">
+                {{ own.label }}
+                @if (own.operation) {
+                  · in the contract{{ own.summary ? ": " + own.summary : "" }}
+                } @else {
+                  · named by the connection
+                }
+              </small>
+            }
           </label>
 
           @if (canBindConnection(step)) {

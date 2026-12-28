@@ -17,6 +17,7 @@ import {
   Step,
   UNARY_OPERATORS,
 } from "../constructor/scenario.models";
+import { InterfaceContract } from "./contract.models";
 import { ServiceInterface, ServiceScenario } from "./service.models";
 
 // -- what a request to a connection can be (`GET /connections/{name}/actions`)
@@ -32,6 +33,11 @@ export interface ConnectionAction {
   payload_hint: Record<string, string>;
   params: ParamSpec[];
   response_fields: string[];
+  /** From the connection's contract, when an operation matches the action
+   *  (ADR-0022 phase 4): its id, its summary and a sample payload. */
+  operation?: string;
+  summary?: string;
+  sample?: Record<string, unknown> | null;
 }
 
 export interface ConnectionActions {
@@ -80,6 +86,8 @@ export interface RequestGroup {
   type: string;
   role: "interface" | "stand_in";
   disabled: boolean;
+  /** The contract line of the connection, or null. */
+  contract: InterfaceContract | null;
   requests: ServiceScenario[];
 }
 
@@ -98,6 +106,7 @@ export function requestsByConnection(
     type: i.type,
     role: i.role,
     disabled: i.disabled,
+    contract: i.contract ?? null,
     requests: requests.filter((r) => r.connections.includes(i.connection)),
   }));
 }
@@ -367,8 +376,11 @@ export function fallbackTarget(type: string): string {
 }
 
 /** A payload skeleton from an action's parameters: the required ones and
- *  those with a default. Empty object when the action declares none. */
+ *  those with a default. Empty object when the action declares none. An
+ *  action its contract describes starts from the contract's sample. */
 export function payloadSkeleton(action: ConnectionAction): string {
+  if (action.sample && Object.keys(action.sample).length)
+    return pretty(action.sample);
   const out: Record<string, unknown> = {};
   for (const p of action.params ?? []) {
     if (p.type === "format") continue; // a message format is picked in the scenario editor

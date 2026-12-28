@@ -25,6 +25,8 @@ import {
 } from "./de-values.model";
 import { ActivatedRoute, Router, RouterLink } from "@angular/router";
 
+import { ConnectionAction } from "../../services/request.models";
+import { RequestsService } from "../../services/requests.service";
 import { CodeEditorComponent } from "../../shared/code-editor.component";
 import { RefAutocompleteDirective } from "../../shared/ref-autocomplete.directive";
 import { IconComponent } from "../../shared/ui/icon.component";
@@ -388,6 +390,7 @@ export class ConstructorComponent implements OnInit {
   private readonly ui = inject(UiService);
   private readonly activeEnv = inject(ActiveEnvironmentService);
   private readonly participants = inject(ParticipantsService);
+  private readonly requestsApi = inject(RequestsService);
 
   /** Flow mode: the same editor authoring a participant flow instead of a
    * scenario. Load/save go to the participant-flows API; the palette gains
@@ -584,6 +587,71 @@ export class ConstructorComponent implements OnInit {
       const id = this.selectedId();
       untracked(() => this.syncStepToUrl(id));
     });
+    // The actions the picked connection names itself join the Action list
+    // (ADR-0022 item 20). Only a registered connection is asked: a group
+    // names no action of its own.
+    effect(() => {
+      const step = this.selectedStep();
+      const pick =
+        step && (step.kind ?? "action") === "action"
+          ? (step.config?.connection ?? "")
+          : "";
+      const known = !!pick && this.connections().some((c) => c.name === pick);
+      untracked(() => this.loadOwnActions(known ? pick : ""));
+    });
+  }
+
+  /** The named actions of one connection, as the registry lists them. */
+  private readonly ownActions = signal<{
+    connection: string;
+    actions: ConnectionAction[];
+  }>({ connection: "", actions: [] });
+  /** Those of the connection the selected step picks; empty until read. */
+  readonly pickedOwnActions = computed<ConnectionAction[]>(() => {
+    const pick = this.selectedStep()?.config?.connection ?? "";
+    const held = this.ownActions();
+    return pick && held.connection === pick ? held.actions : [];
+  });
+  /** The catalog's actions without the names the connection already lists. */
+  readonly catalogActionsBesideOwn = computed(() => {
+    const own = new Set(this.pickedOwnActions().map((a) => a.name));
+    return (this.selectedTargetSpec()?.actions ?? []).filter(
+      (a) => !own.has(a.name),
+    );
+  });
+
+  private loadOwnActions(pick: string): void {
+    if (this.ownActions().connection === pick) return;
+    this.ownActions.set({ connection: pick, actions: [] });
+    if (!pick) return;
+    this.requestsApi.actions(pick).subscribe({
+      next: (found) => {
+        if (this.ownActions().connection !== pick) return; // a newer pick won
+        this.ownActions.set({
+          connection: pick,
+          actions: found.actions.filter((a) => a.source === "connection"),
+        });
+      },
+      // a registry older than the route, or one that does not answer: the
+      // list stays the catalog's
+      error: () => undefined,
+    });
+  }
+
+  pickedOwnAction(step: Step): ConnectionAction | null {
+    return this.pickedOwnActions().find((a) => a.name === step.action) ?? null;
+  }
+
+  /** True when the step's action is in neither list, so the select would
+   *  show nothing: the action is then listed as it is. */
+  actionUnlisted(step: Step): boolean {
+    if (!step.action) return false;
+    return (
+      !this.pickedOwnAction(step) &&
+      !(this.selectedTargetSpec()?.actions ?? []).some(
+        (a) => a.name === step.action,
+      )
+    );
   }
   readonly payloadText = signal("");
   readonly payloadError = signal<string | null>(null);

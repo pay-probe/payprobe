@@ -130,6 +130,18 @@ describe("service models", () => {
     ).toEqual([]);
   });
 
+  it("warns about the operations of a contract that nothing calls", () => {
+    expect(gaps(row({ operations: 8, operations_covered: 8 }))).toEqual([]);
+    expect(gaps(row({ operations: 8, operations_covered: 5 }))).toEqual([
+      "3 operations not called",
+    ]);
+    expect(gaps(row({ operations: 1, operations_covered: 0 }))).toEqual([
+      "1 operation not called",
+    ]);
+    // a registry older than contracts sends neither count
+    expect(gaps(row({ operations: undefined }))).toEqual([]);
+  });
+
   it("filters by owner, tier, lifecycle, tag and words, and hides retired by default", () => {
     const list = [
       row({ name: "a", tags: ["pci"], tier: "critical" }),

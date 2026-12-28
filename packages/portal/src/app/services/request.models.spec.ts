@@ -133,6 +133,23 @@ describe("request models", () => {
       expect(groups[2].role).toBe("stand_in");
     });
 
+    it("carries the contract line of a connection, or null", () => {
+      const line = {
+        title: "Orders API",
+        version: "1",
+        operations: 8,
+        covered: 2,
+        with_request: 2,
+      };
+      const groups = requestsByConnection(
+        [],
+        [iface("orders", { type: "http", contract: line }), iface("sw_auth")],
+      );
+      expect(groups[0].contract).toEqual(line);
+      // a registry older than contracts sends no field at all
+      expect(groups[1].contract).toBeNull();
+    });
+
     it("counts a request once, and never a scenario of several steps", () => {
       expect(requestCount(requestsByConnection(scenarios, interfaces))).toBe(3);
     });
@@ -276,6 +293,23 @@ describe("request models", () => {
       });
       const hinted = action("categorize", { payload_hint: { text: "string" } });
       expect(JSON.parse(payloadSkeleton(hinted))).toEqual({ text: "" });
+    });
+
+    it("starts an action its contract describes from the contract's sample", () => {
+      const fromContract = action("updateOrder", {
+        source: "connection",
+        target: "http",
+        operation: "PUT /orders/{orderId}",
+        sample: { orderId: "ord_1", amount: 1500 },
+        params: [{ name: "dry_run", type: "string", required: true }],
+      });
+      expect(JSON.parse(payloadSkeleton(fromContract))).toEqual({
+        orderId: "ord_1",
+        amount: 1500,
+      });
+      // an empty sample says nothing: the declared parameters still do
+      const empty = action("ping", { sample: {}, payload_hint: { x: "s" } });
+      expect(JSON.parse(payloadSkeleton(empty))).toEqual({ x: "" });
     });
   });
 
