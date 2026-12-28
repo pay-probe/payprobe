@@ -8,6 +8,7 @@ to a platform service.
 
 Every secret here is a made-up canary string.
 """
+import json
 import os
 import time
 
@@ -27,7 +28,9 @@ C_UP_B = "canary-upstream-b-3d4e5f"
 C_ENV = "canary-env-secret-9988aa"
 C_NATS = "canary-nats-token-4455bb"
 C_ACTION = "canary-action-token-6c7d8e"
-CANARIES = (C_API_KEY, C_PASSWORD, C_OVERRIDE, C_UP_A, C_UP_B, C_ENV, C_NATS, C_ACTION)
+C_CONTRACT = "canary-contract-example-9f1e2d"
+CANARIES = (C_API_KEY, C_PASSWORD, C_OVERRIDE, C_UP_A, C_UP_B, C_ENV, C_NATS, C_ACTION,
+            C_CONTRACT)
 
 CONNECTION = {
     "adapter": "http",
@@ -116,6 +119,34 @@ def test_no_get_route_returns_a_secret_except_material(client):
     assert "/connections/acq/actions" in paths
     listed = client.get("/connections/acq/actions").json()["actions"]
     assert listed[0]["name"] == "authorize" and listed[0]["label"] == "POST /payments"
+    # ADR-0022 phase 4: the contract of the connection. A secret-named example
+    # and a credential typed into a server URL are in the upload; neither is
+    # kept, so neither GET route can return them.
+    assert "/contracts" in paths and "/connections/acq/contract" in paths
+    contract = {
+        "openapi": "3.0.3",
+        "info": {"title": "Acquirer API", "version": "1"},
+        "servers": [{"url": f"https://probe:{C_CONTRACT}@acquirer.test/v2"}],
+        "paths": {"/payments": {"post": {
+            "operationId": "authorize",
+            "parameters": [{"name": "api_key", "in": "query", "required": True,
+                            "example": C_CONTRACT}],
+            "requestBody": {"content": {"application/json": {"schema": {
+                "type": "object",
+                "properties": {"amount": {"type": "integer"},
+                               "password": {"type": "string", "example": C_CONTRACT}},
+            }}}},
+            "responses": {"201": {"description": "ok"}},
+        }}},
+        "components": {"securitySchemes": {"k": {"type": "apiKey", "x-token": C_CONTRACT}}},
+    }
+    put = client.put("/connections/acq/contract", content=json.dumps(contract))
+    assert put.status_code == 200 and C_CONTRACT not in put.text, put.text
+    shown = client.get("/connections/acq/contract").json()
+    assert shown["operation_count"] == 1 and shown["server_paths"] == ["/v2"]
+    assert shown["operations"][0]["action"] == "authorize"  # compared with the connection
+    own = client.get("/connections/acq/actions").json()["actions"][0]
+    assert own["sample"] == {"api_key": "", "amount": 0, "password": ""}
     leaks, served = [], 0
     for path in paths:
         r = client.get(path)

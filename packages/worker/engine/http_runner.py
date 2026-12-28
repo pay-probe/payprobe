@@ -320,6 +320,10 @@ async def run_http(config: dict, context: dict, scope: Scope | None = None) -> H
         params = (
             _pairs(cfg.get("queryParameters"), context) if cfg.get("sendQueryParameters") else {}
         )
+        # what the node itself asked for, before an authentication of the
+        # query kind adds its parameter: this much is echoed (redacted by
+        # parameter name wherever the echo is kept or shown)
+        query_echo = dict(params)
         headers = _pairs(cfg.get("headers"), context) if cfg.get("sendHeaders") else {}
         auth_cfg = cfg.get("authentication") or {}
         if auth_cfg.get("type") == "oauth2_client_credentials":
@@ -368,6 +372,8 @@ async def run_http(config: dict, context: dict, scope: Scope | None = None) -> H
     verify = not options.get("ignoreSsl", False)
 
     request_info = {"method": method, "url": url, "headers": headers}
+    if query_echo:
+        request_info["query"] = query_echo
     if json_body is not None:
         request_info["body"] = json_body
     elif data is not None:

@@ -462,7 +462,10 @@ _SERVICE_FILTERS = ("owner", "tier", "lifecycle", "tag", "q")
        "counts: `interfaces` (outbound connections PayProbe calls), "
        "`stand_ins` (inbound connections PayProbe listens on in its place), "
        "`scenarios` (scenarios that cover it), `requests` (how many of "
-       "those are single requests) and `used_by`. Also returns "
+       "those are single requests), `operations` and `operations_covered` "
+       "(the operations of the contracts uploaded for its connections, and "
+       "how many of them a request or a step already calls) and `used_by`. "
+       "Also returns "
        "`unassigned_connections`. Optional filters combine with AND; `q` "
        "matches words in name, title, description, owner and tags. A service "
        "holds no address: read its interfaces with get_service.",
@@ -474,8 +477,10 @@ def _list_services(ctx: ToolContext, args: dict) -> Any:
 
 @_tool("get_service", "read",
        "One registered service by name: its record, its `interfaces` (the "
-       "connections that name it, with adapter type, role and display "
-       "address), the `scenarios` that cover it (`via` is `direct` or `call`; "
+       "connections that name it, with adapter type, role, display "
+       "address and `contract`: the title, version and operation counts of "
+       "the contract uploaded for it, or null), the `scenarios` that cover "
+       "it (`via` is `direct` or `call`; "
        "`request: true` marks a scenario of one action step, with its "
        "`target`, `action` and number of `checks`: the requests of the "
        "service), what it depends on, what depends on it, and `status`: per "

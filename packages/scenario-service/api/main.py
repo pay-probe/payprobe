@@ -14,6 +14,7 @@ Environment:
     API_TOKEN          if set, all /scenarios* endpoints require
                        ``Authorization: Bearer <token>``
     MAX_BODY_BYTES     request size limit (default 1 MiB)
+                       (a contract upload has its own bound, 2 MiB)
 
 The portal regenerates its typed client from this app's OpenAPI schema
 (`npm run generate:api` in packages/portal).
@@ -110,6 +111,9 @@ from .variable_store import VariableStore
 from .environment_store import Environment, EnvironmentDraft, EnvironmentStore
 from .nats_server_store import NatsServer, NatsServerDraft, NatsServerStore
 from .service_index import ServiceIndex
+from .contract_openapi import MAX_BYTES as CONTRACT_MAX_BYTES
+from .contract_routes import router as contract_router
+from .contract_store import ContractStore
 from .service_routes import router as service_router
 from .service_store import ServiceStore
 from .env_migration import (
@@ -188,6 +192,9 @@ ENVIRONMENTS_FILE = _sibling_file("environments")
 NATS_SERVERS_FILE = _sibling_file("nats_servers")
 # The service registry (ADR-0022). Empty on a fresh installation: nothing seeds it.
 SERVICES_FILE = _sibling_file("services")
+# The contracts of connections (ADR-0022, Decision 33). Empty on a fresh
+# installation: a contract is uploaded, nothing seeds one.
+CONTRACTS_FILE = _sibling_file("contracts")
 # Bundled environments to seed the registry with on first start (so the editor
 # shows mock/grpc/… as editable). Sibling of the scenario seed dir.
 ENV_SEED_DIR = os.environ.get("ENV_SEED_DIR") or str(Path(SEED_DIR).parent / "environments")
@@ -215,6 +222,7 @@ async def lifespan(app: FastAPI):
     app.state.services = ServiceStore(SERVICES_FILE)
     app.state.connections.service_exists = app.state.services.exists
     app.state.service_index = ServiceIndex()
+    app.state.contracts = ContractStore(CONTRACTS_FILE)
     app.state.flows = StarterFlowStore(FLOWS_FILE)
     app.state.participant_flows = ParticipantFlowStore(PARTICIPANT_FLOWS_FILE)
     app.state.participant_groups = ParticipantGroupStore(PARTICIPANT_GROUPS_FILE)
@@ -297,13 +305,26 @@ app.add_middleware(
 )
 
 
+def _body_limit(method: str, path: str) -> int:
+    """The request size limit of a route. A contract upload (ADR-0022
+    Decision 34) is a whole API description and has its own bound, which the
+    route enforces again while it reads the body; everything else is held to
+    ``MAX_BODY_BYTES``."""
+    parts = path.strip("/").split("/")
+    upload = len(parts) == 3 and parts[0] == "connections" and parts[2] == "contract"
+    if method == "PUT" and upload:
+        return CONTRACT_MAX_BYTES
+    return MAX_BODY_BYTES
+
+
 @app.middleware("http")
 async def limit_body_size(request: Request, call_next):
     length = request.headers.get("content-length")
-    if length and int(length) > MAX_BODY_BYTES:
+    limit = _body_limit(request.method, request.url.path)
+    if length and int(length) > limit:
         return JSONResponse(
             status_code=413,
-            content={"detail": f"request body exceeds {MAX_BODY_BYTES} bytes"},
+            content={"detail": f"request body exceeds {limit} bytes"},
         )
     return await call_next(request)
 
@@ -2712,4 +2733,5 @@ async def search(
 
 app.include_router(router)
 app.include_router(service_router)
+app.include_router(contract_router)
 app.include_router(material)

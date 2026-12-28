@@ -437,6 +437,27 @@ class ConnectionStore:
             self._save()
         return Connection(name=key, **doc)
 
+    def add_actions(self, name: str, actions: dict[str, dict]) -> list[str]:
+        """Add named actions to an ``http`` connection, on the stored
+        document and under the store's lock (ADR-0022, Decision 36). A name
+        the connection already holds is left as it is. Returns the names
+        added. Nothing else of the document is read or written, so no masked
+        value can be written back."""
+        with self._lock:
+            doc = self._connections.get(name)
+            if doc is None:
+                raise KeyError(name)
+            held = doc.get("actions")
+            held = dict(held) if isinstance(held, dict) else {}
+            added = [n for n in actions if n not in held]
+            if not added:
+                return []
+            for n in added:
+                held[n] = dict(actions[n])
+            doc["actions"] = held
+            self._save()
+        return added
+
     def rename(self, old: str, new: str) -> Connection:
         key = slug(new)
         with self._lock:
