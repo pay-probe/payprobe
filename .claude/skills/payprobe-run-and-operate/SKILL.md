@@ -641,7 +641,7 @@ and need the same auth as the other `/formats` calls.
   an inline `mac.key` in clear text. Only the export file drops it. Use a
   `${key.NAME}` reference.
 
-## Service registry (ADR-0022, phases 1 to 5, 2026-12-28)
+## Service registry (ADR-0022, phases 1 to 6, 2026-12-29)
 
 - What it is: who each system under test is (owner, tier, lifecycle, what it
   depends on). Portal: **Services**, top level, `/services` and
@@ -716,6 +716,29 @@ and need the same auth as the other `/formats` calls.
   connection and each build, and lists each write. "Created, with writes
   that failed": the service exists; press **Try the rest again**, or
   finish on the service page (Assign connections, Builds).
+- Many services at once: `POST /services/import` on scenario-service, the
+  body is the file `{"kind": "payprobe.services", "version": 1,
+  "services": [{name, title, owner, ...}]}` (the body of `POST /services`
+  per entry, 500 entries, 1 MiB). **A dry run unless `?apply=true`**: the
+  answer lists every entry with `action` (`create`, `unchanged`,
+  `conflict`, `skip`, `replace`, `invalid`). `?on_conflict=fail|skip|replace`
+  decides a name registered with other fields. One `conflict` or `invalid`
+  entry blocks the file: 409 or 422 with the list, nothing written.
+  Portal: **Services → Import** (`/services/new/import`, three steps).
+- The registry as a file: `GET /export/services` (portal: **Export**).
+  No builds, no connections. Export, edit, import with
+  `on_conflict=replace` is the bulk edit.
+- "The import says applied false": the call had no `apply=true` (a dry
+  run), or an entry blocked it; read `counts` and the entries with
+  `problems`.
+- "Tags and links are gone after an import with replace": the file left
+  them out. A replace saves the file's fields; a missing one goes back to
+  its default. Builds and connections are kept. Export first, edit the
+  export.
+- "405 on `/services/import`" or "404 on `/export/services`": the registry
+  is older than phase 6.
+- "Imported services have no interface": a file does not assign
+  connections (ADR-0022 item 43). Use **Assign connections**.
 - Status board: `GET /services/status?service=&environment=` on the
   orchestrator, rows `{service, environment, run_id, verdict, finished_at,
   build}`; `build` is what that run judged, read from its stamp.

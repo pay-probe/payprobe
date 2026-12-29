@@ -195,6 +195,19 @@ This area burned the most iterations; the current model is the third design.
   across a service, its connections and its builds, so the last step lists
   each write with its result and retries what failed instead of rolling
   back.
+- **A file registers many services, and it carries records only.**
+  `POST /services/import` (ADR-0022 phase 6) reads the body of
+  `POST /services` many times over, checked by the same model, and writes
+  the batch in one save or not at all. It is a dry run unless `apply` is
+  true, as the migration routes are: one call can write 500 records.
+  Membership and builds stay out of the file. Membership is a field on the
+  connection, a second store, and a file that wrote both could stop half
+  way. A build is a fact of one environment of one installation. A replace
+  is the save of the record, through one function, so it keeps the builds
+  the same way. The export lives at `/export/services`, outside
+  `/services/`, because every one-segment name there is a service's and
+  `export` is a legal name. No model tool imports: the write has no
+  journal entry.
 
 ## 5. Simulators, chaos, and the verdict machinery
 
@@ -806,7 +819,10 @@ the gRPC, ISO 8583 and Avro contract kinds are open; phase 5 merged
 2026-12-28 (PR #35): a declared build per service
 and environment, frozen into the run stamp and named by the sign-off, the
 judged build on the status board, the impact view with "Run with
-dependents", the New service wizard; bulk registration is phase 6). The finished build specs of the major
+dependents", the New service wizard; phase 6 built 2026-12-29 on
+`feat/adr-0022-bulk-registration`: many services from one file with a dry
+run (`POST /services/import`), the export of the registry as that file,
+the import wizard; membership by file is open). The finished build specs of the major
 subsystems live in `docs/history/`, in the order they landed;
 `docs/history/PROGRESS.md` and `docs/history/project-review.md` capture the
 mid-project hardening pass. The
