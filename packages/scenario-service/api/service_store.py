@@ -27,6 +27,10 @@ not understand. A file that is not valid JSON is refused too. The other
 registries start empty in that case and overwrite the file on the next save;
 this one never overwrites what it could not read.
 
+Many records are written at once by :meth:`ServiceStore.import_services`
+(Decision 51): the whole batch is checked first and written in one save, or
+nothing is written.
+
 The registry is empty on a fresh installation. Nothing seeds it.
 """
 from __future__ import annotations
@@ -243,6 +247,23 @@ class TooManyBuilds(ValueError):
         )
 
 
+#: What an import does with one entry (Decision 53). ``conflict`` and
+#: ``invalid`` block the whole batch.
+ImportAction = Literal["create", "replace", "skip", "unchanged", "conflict", "invalid"]
+OnConflict = Literal["fail", "skip", "replace"]
+BLOCKING_ACTIONS: tuple[str, ...] = ("conflict", "invalid")
+
+
+class ImportOutcome(BaseModel):
+    """What an import does, or would do, with one service."""
+
+    action: ImportAction
+    #: The fields that differ from the stored record, for a name that exists.
+    changes: list[str] = Field(default_factory=list)
+    #: Why the entry is ``invalid``.
+    problems: list[str] = Field(default_factory=list)
+
+
 class ServiceInUse(Exception):
     """A delete was refused: something still names the service."""
 
@@ -255,6 +276,33 @@ class ServiceInUse(Exception):
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _draft_differences(stored: dict, wanted: dict) -> list[str]:
+    """The editable fields in which a stored document differs from a draft's
+    dump. The stored document is read through the same model, so a default a
+    newer field would add does not read as a difference."""
+    fields = ServiceDraft.model_fields
+    try:
+        current = ServiceDraft(**{k: v for k, v in stored.items() if k in fields}).model_dump()
+    except ValueError:
+        return sorted(fields)
+    return [k for k in fields if current.get(k) != wanted.get(k)]
+
+
+def _overwritten(existing: dict, draft: ServiceDraft, now: str) -> dict:
+    """The document a save of ``draft`` over ``existing`` stores. The draft
+    does not carry the builds or the creation time: both are kept. A save of
+    the record and a replacing import write through here, so neither can
+    drop what the other keeps."""
+    doc = {
+        **draft.model_dump(),
+        "created_at": existing.get("created_at"),
+        "updated_at": now,
+    }
+    if existing.get("builds"):
+        doc["builds"] = existing["builds"]
+    return doc
 
 
 class ServiceStore:
@@ -346,17 +394,88 @@ class ServiceStore:
             if existing is None:
                 raise KeyError(name)
             self._check_dependencies(name, draft)
-            doc = {
-                **draft.model_dump(),
-                "created_at": existing.get("created_at"),
-                "updated_at": _now(),
-            }
-            # the draft does not carry the builds: a save of the record keeps them
-            if existing.get("builds"):
-                doc["builds"] = existing["builds"]
+            doc = _overwritten(existing, draft, _now())
             self._services[name] = doc
             self._save()
         return Service(name=name, **doc)
+
+    def _plan_import(
+        self, drafts: dict[str, ServiceDraft], on_conflict: str, also_named: set[str],
+    ) -> dict[str, ImportOutcome]:
+        """What an import would do with each draft. The caller holds the lock."""
+        known = set(self._services) | set(drafts) | also_named
+        plan: dict[str, ImportOutcome] = {}
+        for name, draft in drafts.items():
+            problems: list[str] = []
+            if name in draft.depends_on:
+                problems.append("a service cannot depend on itself")
+            unknown = [d for d in draft.depends_on if d not in known]
+            if unknown:
+                problems.append(
+                    "depends_on names a service that is neither registered nor in "
+                    f"the file: {', '.join(unknown)}"
+                )
+            if problems:
+                plan[name] = ImportOutcome(action="invalid", problems=problems)
+                continue
+            stored = self._services.get(name)
+            if stored is None:
+                plan[name] = ImportOutcome(action="create")
+                continue
+            wanted = draft.model_dump()
+            changes = _draft_differences(stored, wanted)
+            if not changes:
+                action = "unchanged"
+            elif on_conflict == "replace":
+                action = "replace"
+            elif on_conflict == "skip":
+                action = "skip"
+            else:
+                action = "conflict"
+            plan[name] = ImportOutcome(action=action, changes=changes)
+        return plan
+
+    def import_services(
+        self,
+        drafts: dict[str, ServiceDraft],
+        on_conflict: str = "fail",
+        apply: bool = False,
+        also_named: set[str] | None = None,
+    ) -> tuple[dict[str, ImportOutcome], bool]:
+        """Plan an import of many services and, with ``apply``, write it.
+
+        ``depends_on`` is checked against the registry **and** the batch, so
+        the order of the entries does not matter and a cycle inside a file is
+        legal, as it is in the registry. ``also_named`` holds names the file
+        carries in entries the caller already refused: a dependency on one of
+        them is not reported a second time as unknown.
+
+        A name that is registered with the same fields is ``unchanged``. With
+        other fields it is a ``conflict`` (``on_conflict`` "fail"), kept
+        (``skip``) or overwritten like :meth:`update` does, builds and
+        ``created_at`` kept (``replace``). An import never deletes a service.
+
+        One ``conflict`` or ``invalid`` entry blocks the batch: nothing is
+        written. Otherwise ``apply`` writes every ``create`` and ``replace``
+        in one save. Returns the outcome by name and whether the batch was
+        applied (true also when it held nothing to write)."""
+        with self._lock:
+            plan = self._plan_import(drafts, on_conflict, also_named or set())
+            if not apply or any(o.action in BLOCKING_ACTIONS for o in plan.values()):
+                return plan, False
+            now = _now()
+            fresh = dict(self._services)
+            for name, outcome in plan.items():
+                if outcome.action == "create":
+                    fresh[name] = {
+                        **drafts[name].model_dump(), "created_at": now, "updated_at": now,
+                    }
+                elif outcome.action == "replace":
+                    fresh[name] = _overwritten(self._services[name], drafts[name], now)
+            if any(o.action in ("create", "replace") for o in plan.values()):
+                self._services = fresh
+                self._save()
+            return plan, True
 
     def set_build(
         self, name: str, environment: str, draft: BuildDraft, set_by: str

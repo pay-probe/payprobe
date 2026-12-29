@@ -18,6 +18,11 @@ A fifth view answers "this service changed, what do I run"
 (:func:`impact`, Decision 46): the service, every service that depends on
 it, and the scenarios that cover any of them.
 
+Many records come and go as one file (Decisions 51 to 57):
+``POST /services/import`` reads it, a dry run unless ``apply`` is true, and
+``GET /export/services`` writes it. The file's rules live in
+``service_import``.
+
 The views are built by plain functions (:func:`summarize`,
 :func:`describe`, :func:`connection_usage`, :func:`connection_actions`,
 :func:`impact`) over the stores and the index.
@@ -26,6 +31,7 @@ The routes call them, and so does the in-process tool backend
 """
 from __future__ import annotations
 
+import json
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -38,11 +44,13 @@ from payprobe_common import connection_resolution as resolution
 from .auth import require_auth
 from . import contract_view
 from .connection_store import ConnectionStore, type_key
+from .service_import import ImportFileError, ImportResult, export_document, run_import
 from .service_index import ServiceCoverage, ServiceIndex
 from .service_store import (
     LIFECYCLES,
     TIERS,
     BuildDraft,
+    OnConflict,
     Service,
     ServiceBuild,
     ServiceCreate,
@@ -713,6 +721,62 @@ async def create_service(
         raise HTTPException(409, f"a service named '{body.name}' is already registered")
     except ValueError as exc:  # unknown dependency, self dependency
         raise HTTPException(400, str(exc))
+
+
+@router.post("/services/import", response_model=ImportResult, operation_id="importServices")
+async def import_services(
+    request: Request,
+    apply: bool = False,
+    on_conflict: OnConflict = "fail",
+    services: ServiceStore = Depends(get_service_store),
+) -> ImportResult:
+    """Register many services from one file (Decisions 51 to 55). The body is
+    the file: ``{"kind": "payprobe.services", "version": 1, "services": [...]}``,
+    each entry the body of ``POST /services``. Nothing is fetched.
+
+    **A dry run unless ``apply`` is true.** The answer lists every entry with
+    what the import does with it: ``create``, ``unchanged`` (registered with
+    the same fields), and for a name registered with other fields
+    ``conflict`` (``on_conflict=fail``, the default), ``skip`` or ``replace``;
+    ``invalid`` with the reasons. One ``conflict`` or ``invalid`` entry blocks
+    the batch: with ``apply`` that is a 409 (conflicts only) or a 422, the
+    same list in ``detail``, and nothing is written. An import never deletes
+    a service and never touches a build or a connection.
+
+    The path cannot be mistaken for a service: no ``POST /services/{name}``
+    exists, and a service named ``import`` keeps its own GET, PUT and DELETE."""
+    raw = await request.body()
+    if not raw.strip():
+        raise HTTPException(422, "the request body is empty: send the services file")
+    try:
+        document = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError) as exc:
+        reason = "nested too deeply" if isinstance(exc, RecursionError) else str(exc)[:200]
+        raise HTTPException(422, f"the body is not valid JSON: {reason}")
+    try:
+        result = run_import(services, document, on_conflict, apply)
+    except ImportFileError as exc:
+        raise HTTPException(422, f"not a services file: {exc}")
+    if apply and not result.applied:
+        status = 422 if result.counts["invalid"] else 409
+        raise HTTPException(status, result.model_dump())
+    return result
+
+
+@router.get("/export/services", operation_id="exportServices")
+async def export_services(
+    services: ServiceStore = Depends(get_service_store),
+) -> Response:
+    """Every service as the file ``POST /services/import`` reads (Decision
+    56): name and editable fields, by name. No build, no membership, no
+    timestamp. The path is outside ``/services/``, where every one-segment
+    name is a service's."""
+    doc = export_document(services.list())
+    return Response(
+        content=json.dumps(doc, indent=2, ensure_ascii=False) + "\n",
+        media_type="application/json",
+        headers={"Content-Disposition": 'attachment; filename="payprobe-services.json"'},
+    )
 
 
 @router.get("/services/{name}", response_model=ServiceDetail, operation_id="getService")

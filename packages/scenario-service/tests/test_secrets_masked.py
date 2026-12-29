@@ -112,6 +112,9 @@ def test_no_get_route_returns_a_secret_except_material(client):
     assert "/connections/acq/usage" in paths
     # ADR-0022 phase 5: the impact view of the same service
     assert "/services/acquirer/impact" in paths
+    # ADR-0022 phase 6: the registry as a file, with the same service in it
+    assert "/export/services" in paths
+    assert "acquirer" in [s["name"] for s in client.get("/export/services").json()["services"]]
     step = {"id": "s1", "kind": "action", "target": "http", "action": "send",
             "config": {"connection": "acq"}}
     made = client.post("/scenarios", json={"scenario": {"name": "uses acq", "steps": [step]}})
