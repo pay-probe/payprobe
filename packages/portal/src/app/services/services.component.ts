@@ -21,6 +21,7 @@ import { IconComponent } from "../shared/ui/icon.component";
 import { PageHeaderComponent } from "../shared/ui/page-header.component";
 import { RequestEditorComponent } from "./request-editor.component";
 import { contractName, coverageText } from "./contract.models";
+import { SERVICES_FILE_NAME, saveBlob } from "./save-file";
 import { ServiceAssignComponent } from "./service-assign.component";
 import { ServiceBuildsComponent } from "./service-builds.component";
 import { ServiceContractComponent } from "./service-contract.component";
@@ -99,6 +100,21 @@ type Pane = "none" | "view" | "edit" | "assign" | "request" | "contract";
         >
         <pp-button variant="ghost" icon="plug" (click)="open('assign')"
           >Assign connections</pp-button
+        >
+        <pp-button
+          variant="ghost"
+          icon="download"
+          title="Download every service as one file that Import reads"
+          [disabled]="exporting() || !svc.services().length"
+          (click)="exportFile()"
+          >Export</pp-button
+        >
+        <pp-button
+          variant="ghost"
+          icon="upload"
+          title="Register many services from a file"
+          (click)="open('import')"
+          >Import</pp-button
         >
         <pp-button variant="primary" icon="plus" (click)="open('new')"
           >New service</pp-button
@@ -869,6 +885,9 @@ type Pane = "none" | "view" | "edit" | "assign" | "request" | "contract";
                     (click)="open('new')"
                     >New service</pp-button
                   >
+                  <button class="linkbtn" (click)="open('import')">
+                    or import many from a file
+                  </button>
                 }
               </div>
             }
@@ -1223,6 +1242,8 @@ export class ServicesComponent implements OnInit {
         const name = p.get("name");
         // the same service with another `?request=` keeps its detail
         if (!name || name !== this.selected()) this.show(name);
+        // `/services?assign=1`: the import wizard's "Assign connections"
+        if (!name && q.get("assign")) this.pane.set("assign");
         this.showRequest(name ? q.get("request") : null, q.get("connection"));
         this.showContract(name ? q.get("contract") : null);
       });
@@ -1398,17 +1419,44 @@ export class ServicesComponent implements OnInit {
       .finally(() => (this.agreedToLeave = false));
   }
 
-  async open(pane: "new" | "assign"): Promise<void> {
+  async open(pane: "new" | "import" | "assign"): Promise<void> {
     if (!(await this.confirmDiscard())) return;
-    if (pane === "new") {
-      // a service is created in the wizard (ADR-0022 Decision 50)
+    if (pane !== "assign") {
+      // a service is created in the wizard (ADR-0022 Decision 50), many of
+      // them in the import wizard (Decision 58)
       this.agreedToLeave = true;
       this.router
-        .navigate(["/services", "new", "wizard"])
+        .navigate(["/services", "new", pane === "new" ? "wizard" : "import"])
         .finally(() => (this.agreedToLeave = false));
       return;
     }
     this.pane.set(pane);
+  }
+
+  readonly exporting = signal(false);
+
+  /** Download every service as the file the import reads (Decision 56). */
+  exportFile(): void {
+    this.exporting.set(true);
+    this.svc.exportFile().subscribe({
+      next: (blob) => {
+        this.exporting.set(false);
+        saveBlob(blob, SERVICES_FILE_NAME);
+        this.ui.toast(
+          "success",
+          `Saved as ${SERVICES_FILE_NAME}: ${this.svc.services().length} services, no builds and no connections.`,
+        );
+      },
+      error: (e) => {
+        this.exporting.set(false);
+        this.ui.toast(
+          "error",
+          e?.status === 404
+            ? "This registry is older than the export (ADR-0022 phase 6). Update scenario-service."
+            : `The registry was not exported (HTTP ${e?.status ?? "?"}).`,
+        );
+      },
+    });
   }
 
   closePane(): void {

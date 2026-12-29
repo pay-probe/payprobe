@@ -286,6 +286,57 @@ import { SERVICES_STYLES } from "./services.styles";
           </ul>
         </div>
         <div>
+          <h4>Many services at once: Import and Export</h4>
+          <ul>
+            <li>
+              <strong>Import</strong> registers many services from one JSON
+              file, 500 at most: for each its name and the fields of the service
+              form. Three steps: the file, a review, the import.
+            </li>
+            <li>
+              The <strong>review is a dry run</strong>. The registry says what
+              it would do with every entry: <em>New</em>, <em>Same</em> (already
+              registered with the same fields), <em>Conflict</em>, or
+              <em>Refused</em> with the reason. Nothing is written yet.
+            </li>
+            <li>
+              A <strong>registered name that differs</strong> from the file
+              stops the import until you choose: keep the registered record, or
+              replace its fields with the file. Replacing puts a field the file
+              leaves out back to its default.
+            </li>
+            <li>
+              Import writes <strong>all of the file or none of it</strong>. One
+              refused entry stops everything; correct the file and choose it
+              again.
+            </li>
+            <li>
+              The registry reads the file again when it writes. A change since
+              the review that makes an entry a conflict stops the import. Any
+              other change gets your rule applied as the registry is then, and
+              the result names what was
+              <strong>handled differently than reviewed</strong>.
+            </li>
+            <li>
+              An import <strong>never deletes</strong> a service and never
+              touches a build or a connection. The file holds no build, no
+              connection, no address and no secret.
+            </li>
+            <li>
+              <strong>Export</strong> downloads every service as that same file.
+              Export, edit, import with <em>Replace with the file</em>
+              changes many records at once, and moves a registry to another
+              installation.
+            </li>
+            <li>
+              After an import the services have no interface. Use
+              <strong>Assign connections</strong> to put each connection into
+              its service.
+            </li>
+            <li>Every signed-in user can import and export.</li>
+          </ul>
+        </div>
+        <div>
           <h4>Limits you should know</h4>
           <ul>
             <li>

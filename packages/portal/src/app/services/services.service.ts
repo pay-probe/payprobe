@@ -3,6 +3,7 @@ import { Injectable, computed, inject, signal } from "@angular/core";
 import { Observable, map, tap } from "rxjs";
 
 import { RuntimeConfigService } from "../shared/runtime-config.service";
+import { ImportResult, OnConflict } from "./service-import.model";
 import {
   ListFilter,
   ServiceBody,
@@ -167,6 +168,32 @@ export class ServicesService {
     return this.http
       .get<{ name: string }[]>(`${this.cfg.scenarioApiBase}/environments`)
       .pipe(map((list) => (list ?? []).map((e) => e.name).sort()));
+  }
+
+  /**
+   * Plan the import of a services file, or write it with `apply` (Decision
+   * 52). The body is the file's text as it is. A blocked apply answers 409
+   * or 422 with the plan in `detail`; a registry older than phase 6 answers
+   * 405.
+   */
+  importFile(
+    text: string,
+    onConflict: OnConflict,
+    apply: boolean,
+  ): Observable<ImportResult> {
+    return this.http
+      .post<ImportResult>(`${this.base}/import`, text, {
+        headers: { "Content-Type": "application/json" },
+        params: { on_conflict: onConflict, apply: String(apply) },
+      })
+      .pipe(tap((r) => r.applied && this.reload()));
+  }
+
+  /** Every service as the file the import reads (Decision 56). */
+  exportFile(): Observable<Blob> {
+    return this.http.get(`${this.cfg.scenarioApiBase}/export/services`, {
+      responseType: "blob",
+    });
   }
 
   remove(name: string): Observable<void> {

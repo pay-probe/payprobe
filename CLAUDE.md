@@ -151,7 +151,14 @@ in `docs/adr/`.
    reads it once in `_declared_builds` when a run starts and writes it into
    the stamp; the board and `provenance()` read the stamp, never the
    registry. A stored sign-off is never hashed again. No tool declares a
-   build (`mcp-server/tests/test_no_contract_tool.py`). `service` on `POST /runs` is a
+   build (`mcp-server/tests/test_no_contract_tool.py`). **Many services
+   are written as one batch** (phase 6): `POST /services/import` is a dry
+   run unless `apply=true`, writes all of a file or none of it in one save
+   (`ServiceStore.import_services`, never a loop over `create`), and a
+   replace goes through `_overwritten`, the function a save of the record
+   uses, so builds are kept in one place. The file carries service records
+   only: no build, no membership, no secret. No tool names the import
+   route (same test). `service` on `POST /runs` is a
    selector of its own: with another selector it is a 400, and it never
    falls back to another selection. `with_dependents` is a flag beside
    `service` only (400 alone); the set comes from
@@ -459,8 +466,16 @@ in `docs/adr/`.
   orchestrator + report 845, mcp-server 198, payprobe-assistant 73,
   agent-hub 276, worker 1070), portal build clean and clicked through
   headless against a scratch stack with a real run and a certify, host
-  click-through owed; next in order: phase 6 (bulk registration);
-  statuses in the files are kept truthful.
+  click-through owed; phase 6, bulk registration (`POST /services/import`
+  for a services file, a dry run unless `apply=true`, `on_conflict` `fail`
+  / `skip` / `replace`, all or nothing in one save, `GET /export/services`,
+  the import wizard at `/services/new/import`, Import and Export on the
+  Services page) built 2026-12-29, merged the same day (PR #36),
+  backend green (scenario-service 638, mcp-server 201; no other backend
+  package changed), portal build clean and clicked through headless
+  against a scratch registry, host click-through owed; open: item 21
+  (other contract kinds), item 43 (membership by file), findings 23
+  and 24; statuses in the files are kept truthful.
 - `.claude/skills/payprobe-run-and-operate`, `payprobe-config-and-flags` and
   `payprobe-agents` — operator-grade API/env-flag/agent reference, kept current.
 - `docs/history/` — finished build specs, plans and working notes (accurate at

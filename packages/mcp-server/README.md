@@ -35,7 +35,7 @@ The server exposes three MCP surfaces, not just tools:
 | `validate_scenario` | structure + reference check before saving |
 | `create_scenario` | persist a new scenario |
 | `run_scenario` / `get_run` | start a run and read its per-step results; `run_scenario(service=...)` runs every scenario that covers a registered service, and with `with_dependents=True` also the scenarios of the services that depend on it |
-| `list_services` / `get_service` | the service registry (ADR-0022): the systems under test, their connections per environment, the scenarios that cover each, the build declared per environment and the last result per environment with the build it judged. Read only: no tool declares a build |
+| `list_services` / `get_service` | the service registry (ADR-0022): the systems under test, their connections per environment, the scenarios that cover each, the build declared per environment and the last result per environment with the build it judged. Read only: no tool declares a build and none imports services |
 | `run_trend` | regression-health pass-rate over time |
 | `create_participant_flow` / `save_participant_flow` | author a listening flow (trigger → logic → reply); also get, versions, duplicate/rename, delete |
 | `debug_participant_flow` | run a flow once against a sample message, no listener |

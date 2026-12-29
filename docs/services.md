@@ -9,7 +9,8 @@ can send it, each one call with its checks. An OpenAPI file fills that
 collection and shows which operations nothing calls. Decision record:
 ADR-0022. This page describes phases 1 to 3 (built 2026-12-27), the
 OpenAPI part of phase 4 and phase 5: builds, impact and the New service
-wizard (both built 2026-12-28).
+wizard (both built 2026-12-28), and phase 6: many services from one file
+(built 2026-12-29).
 
 ## The model in four lines
 
@@ -70,6 +71,101 @@ the fields that differ from the saved record.
 | `tags` | 20 at most, 40 characters each |
 | `links` | 20 at most, `{label, url}`. `http` and `https` only, no user or password in the URL |
 | `depends_on` | 50 names at most, each a registered service, not itself |
+
+## Register many systems: import and export
+
+**Services → Import** registers many services from one JSON file. It opens
+a guided setup at `/services/new/import`. Nothing is written before
+**Import** on the last step, and Import writes all of the file or none of
+it.
+
+The file:
+
+```json
+{
+  "kind": "payprobe.services",
+  "version": 1,
+  "services": [
+    {
+      "name": "card-switch",
+      "title": "Card switch",
+      "owner": "Switching team",
+      "tier": "critical",
+      "depends_on": ["hsm"]
+    },
+    { "name": "hsm", "title": "HSM", "tier": "critical" }
+  ]
+}
+```
+
+An entry is the body of `POST /services`: `name` and the fields of the
+table above, with the same bounds. Only `name` is required. `depends_on`
+may name a service of the same file, in any order, or a registered one;
+two entries may name each other. The file holds nothing else: no build, no
+connection, no address, no secret. A file takes 500 entries and 1 MiB at
+most (`MAX_BODY_BYTES`).
+
+| Step | What happens |
+|---|---|
+| 1. File | Choose the file, drop it or paste its text. Pick what happens to a name that is registered with other fields. The browser refuses a file that is not JSON, is another kind of file or is too large, before anything is sent |
+| 2. Review | The registry's dry run: the counts per action and every entry with what would change or why it is refused. Nothing is written. The rule for registered names can be changed here; the plan is read again |
+| 3. Import | One sentence says what is written. **Import** writes it, lists the created and the replaced services, and offers **Assign connections** |
+
+What the registry does with an entry:
+
+| Action | On the page | Meaning |
+|---|---|---|
+| `create` | New | The name is not registered. The import creates it |
+| `unchanged` | Same | Registered with the same fields. Nothing to do, under every rule |
+| `conflict` | Conflict | Registered with other fields, and the rule is `fail` (the default). It blocks the import; `changes` names the fields |
+| `skip` | Kept | Registered with other fields, rule `skip`: the registered record stays |
+| `replace` | Replace | Registered with other fields, rule `replace`: the file's fields are saved over it |
+| `invalid` | Refused | The entry breaks a rule of a service record, names a dependency that is neither registered nor in the file, or shares its name with another entry. It blocks the import |
+
+- **One `conflict` or `invalid` entry blocks the whole file.** Correct the
+  file, or pick `skip` or `replace` for the conflicts.
+- **A replace is a save of the record.** The builds, the creation time and
+  the connections of the service stay. A field the file leaves out goes
+  back to its default: a file with only `name` and `owner` clears the tags,
+  the links and the dependencies of a registered service. The review names
+  the fields that change.
+- **An import never deletes.** A service the file does not name stays
+  registered.
+- The same file a second time changes nothing: every entry is `unchanged`.
+- The registry reads the file again when it writes. When a change since
+  the review makes an entry a conflict or refuses it, the import stops,
+  writes nothing and shows the plan as it is now. Any other change gets the
+  rule applied as the registry is then: under `replace` a record somebody
+  edited in between is overwritten, under `skip` a name somebody
+  registered in between is kept. The result names the entries that were
+  handled differently than the review showed.
+- A key from another answer of the API (`builds`, `connections`,
+  `interfaces`, `scenarios`, `created_at`, `updated_at`) refuses its entry,
+  with a sentence that says where the value belongs.
+- After an import the services have no interface. **Assign connections**
+  puts each connection into its service.
+
+**Services → Export** downloads every service as that file
+(`payprobe-services.json`): name and editable fields, by name. "Export,
+edit, import with *Replace with the file*" changes many records at once,
+and the file moves a registry to another installation. A script calls the
+same routes:
+
+```bash
+# what would this file do? (a dry run: the default)
+curl -sS -X POST "$PAYPROBE/api/scenarios/services/import" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  --data-binary @services.json
+
+# write it; a registered service that differs keeps its record
+curl -sS -X POST "$PAYPROBE/api/scenarios/services/import?apply=true&on_conflict=skip" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  --data-binary @services.json
+
+# the registry as a file
+curl -sS "$PAYPROBE/api/scenarios/export/services" \
+  -H "Authorization: Bearer $TOKEN" -o payprobe-services.json
+```
 
 ## Put connections into a service
 
@@ -511,6 +607,8 @@ show, without chips, with the reason and a "Try again".
 | `GET /services/{name}` | The record plus `interfaces`, `scenarios`, `depends_on_services`, `used_by`. A scenario row carries `request`; when it is `true` also `target`, `action` and `checks`. 404 when unknown |
 | `PUT /services/{name}` | The saved record. The body has no `name` and no `builds` (422); the stored builds are kept. 404, 422, 400 as above |
 | `DELETE /services/{name}` | 204. 409 while a connection names it or a service depends on it; `detail` is `{message, connections, services}`. Nothing is cascaded |
+| `POST /services/import` | The body is the services file. A dry run unless `?apply=true`; `?on_conflict=` is `fail` (default), `skip` or `replace`. 200 with `{applied, dry_run, on_conflict, total, counts, blocked, entries}`; an entry is `{index, name, action, changes, problems}`, a problem `{field, message}`. With `apply`, a blocked file is a 409 (conflicts only) or a 422, the same object in `detail`, nothing written. 422 for a body that is not a services file, 413 above `MAX_BODY_BYTES` |
+| `GET /export/services` | The services file of the whole registry, as a download. No build, no membership, no timestamp |
 | `GET /services/{name}/impact` | `{service, depth, truncated, services, scenarios}`: the dependents and what covers them. `?depth=` 0 to 5. 404 when unknown, 400 for a negative depth |
 | `PUT /services/{name}/builds/{environment}` | Body `{version, source}`. 200 with `{version, source, set_by, set_at}`. 404, 400, 422 as in the Builds table |
 | `DELETE /services/{name}/builds/{environment}` | 204. 404 when the service or the build is not there |
@@ -569,7 +667,13 @@ routes are in the masked-read sweep of
 `scenario-service/tests/test_secrets_masked.py`.
 
 Every route needs the same credential as the other registry routes. No route
-checks a role: every signed-in user can edit every service.
+checks a role: every signed-in user can edit every service, and import and
+export all of them.
+
+`POST /services/import` cannot be mistaken for a service named `import`:
+no `POST /services/{name}` exists, and that service keeps its GET, PUT and
+DELETE. The export lives outside `/services/` for the same reason: `export`
+is a legal service name.
 
 ## Storage and upgrade
 
@@ -668,6 +772,16 @@ The judged build of a board row is read from the stamp of its run.
 - A sign-off frozen after the upgrade has `provenance.services` inside its
   hash. Sign-offs frozen before are not rewritten and keep their hash.
 
+Phase 6 stores nothing new: an import writes the documents `POST /services`
+writes, and `services.json` stays format 1.
+
+- A registry from before phase 6 answers 405 to `POST /services/import`
+  and 404 to `GET /export/services`. The page says the registry is older.
+  Update the registry before the portal.
+- A file exported by one release is read by the same or a newer one. An
+  older release refuses an entry with a field it does not know.
+- A downgrade needs nothing: imported services are ordinary records.
+
 ## Cost
 
 The coverage index is built on the first read after a scenario, a connection
@@ -712,7 +826,37 @@ environment, and the impact route once for a run with dependents. Neither
 is on a message path. A build write rewrites `services.json` once and does
 not rebuild the index. Not measured: PostgreSQL as the scenario store.
 
+Phase 6, measured 2026-12-29 on the same machine, in process, file-backed
+store, with a file of 500 services (97 KB, each with a link, two tags and
+one dependency): dry run 6 ms, apply 8 ms with the one save of
+`services.json` (246 KB), dry run against the registry that holds all 500
+10 ms, export 3 ms. The coverage index is rebuilt once, on the next read.
+
 ## Limits of this version
+
+- **An import carries service records only.** No connection is assigned,
+  no build is declared and no request is created by a file (ADR-0022
+  item 43 for membership). After an import the connections are assigned in
+  the panel, one by one.
+- No role is checked on an import: every signed-in user and every token
+  can write 500 records in one call. `on_conflict=replace` overwrites the
+  fields of every registered service the file names; the earlier values
+  are not kept anywhere. Export first.
+- An import is all or nothing. The entries that pass are not written
+  without the ones that fail.
+- A file is JSON. CSV and YAML are not read, and nothing is fetched from a
+  URL.
+- An entry that breaks the record's rules is not checked for its
+  dependencies in the same dry run; the next one, after the correction,
+  reports them.
+- The write carries no precondition on the reviewed plan. Two people who
+  import or edit at the same time get the rule of the later write.
+- **An export can be larger than an import takes.** The export has no
+  bound; an import takes 500 entries and 1 MiB (about 250 entries when
+  every description is 4,000 characters). Cut a larger file by hand and
+  import the parts dependencies first. A dependency cycle across two parts
+  is refused in both: import one side without the edge, then the full
+  entries with `on_conflict=replace`.
 
 - **A run does not wire the steps of a `call` sub-scenario.** A step inside
   a called sub-scenario that picks a connection dispatches to the

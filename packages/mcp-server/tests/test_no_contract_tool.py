@@ -75,3 +75,31 @@ def test_no_registered_tool_declares_a_build():
 def test_the_registry_serves_the_build_routes_this_test_guards():
     source = (PACKAGES / "scenario-service/api/service_routes.py").read_text()
     assert '"/services/{name}/builds/{environment}"' in source
+
+
+# -- ADR-0022 Decision 57: no model imports services -----------------------------------
+
+IMPORT_ROUTE = "/services/import"
+
+
+def test_no_tool_layer_names_the_services_import_route():
+    """One call writes up to 500 service records, with no journal entry: an
+    assistant write that could not be reverted (invariant 2). A person
+    imports; a model reads the result with ``list_services``."""
+    for source in SOURCES:
+        text = (PACKAGES / source).read_text()
+        assert IMPORT_ROUTE not in text, f"{source} names the services import route"
+
+
+def test_no_registered_tool_imports_services():
+    names = [*agent_toolkit.REGISTRY, *(name for name, _title, _hints in registry.TOOL_SPECS)]
+    assert [n for n in names if "service" in n and "import" in n] == []
+    assert [n for n in names if "service" in n and n not in ("list_services", "get_service")
+            and not n.startswith(("get_service_", "list_service_"))] == [], (
+        "a new tool with 'service' in its name: if it writes a service record, "
+        "ADR-0022 T5 forbids it")
+
+
+def test_the_registry_serves_the_import_route_this_test_guards():
+    source = (PACKAGES / "scenario-service/api/service_routes.py").read_text()
+    assert f'"{IMPORT_ROUTE}"' in source

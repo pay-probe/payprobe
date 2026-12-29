@@ -1,0 +1,234 @@
+// The services import wizard (ADR-0022 Decision 58). The step frame and the
+// shared step content (cards, fields, choices, result lines) come from the
+// connection wizards' styles; this file adds the drop zone, the count chips
+// and the list of entries.
+.spacer {
+  flex: 1;
+}
+.bad {
+  color: var(--color-danger, #dc2626);
+}
+.linkbtn {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--color-primary);
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.82rem;
+  text-decoration: underline;
+}
+details.card > summary small {
+  margin-left: 0.5rem;
+  font-weight: 400;
+}
+// a details element is not a flex column: space its opened content
+details > * + * {
+  margin-top: 0.7rem;
+}
+.drop {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+  padding: 1.1rem 1rem;
+  border: 1px dashed var(--color-border);
+  border-radius: 8px;
+  background: var(--color-bg);
+  font-size: 0.84rem;
+}
+.drop--over {
+  border-color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 8%, transparent);
+}
+.drop--set {
+  border-style: solid;
+  border-left: 3px solid var(--color-primary);
+}
+.drop--bad {
+  border-style: solid;
+  border-left: 3px solid var(--color-danger, #f85149);
+}
+.drop__icon {
+  color: var(--color-muted);
+  display: inline-flex;
+}
+.drop__main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.drop__main strong {
+  overflow-wrap: anywhere;
+}
+.sample {
+  margin: 0;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-bg);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow: auto;
+}
+.rules {
+  margin: 0;
+  padding-left: 1.1rem;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+.choice__head {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-weight: 600;
+  font-size: 0.84rem;
+}
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.28rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+.chip b {
+  font-variant-numeric: tabular-nums;
+}
+.chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.chip--on {
+  border-color: var(--color-primary);
+  background: color-mix(in srgb, var(--color-primary) 10%, transparent);
+}
+.chip[data-tone="danger"] {
+  color: var(--color-danger, #f85149);
+}
+.chip[data-tone="warning"] {
+  color: var(--color-warning, #d29922);
+}
+.chip[data-tone="success"] {
+  color: var(--color-success, #3fb950);
+}
+.chip[data-tone="brand"] {
+  color: var(--color-primary);
+}
+.search {
+  min-width: 200px;
+  background: var(--color-bg);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 13px;
+  font-family: inherit;
+}
+.entries {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  max-height: 420px;
+  overflow: auto;
+}
+.entry {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.7rem;
+  padding: 0.5rem 0.7rem;
+  border-top: 1px solid var(--color-border);
+  border-left: 3px solid transparent;
+  font-size: 0.83rem;
+}
+.entry:first-child {
+  border-top: none;
+}
+.entry[data-action="invalid"] {
+  border-left-color: var(--color-danger, #f85149);
+}
+.entry[data-action="conflict"] {
+  border-left-color: var(--color-warning, #d29922);
+}
+.entry[data-action="create"] {
+  border-left-color: var(--color-success, #3fb950);
+}
+.entry[data-action="replace"] {
+  border-left-color: var(--color-primary);
+}
+.entry__badge {
+  flex: none;
+  width: 84px;
+}
+.entry__main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.entry__name {
+  font-family: monospace;
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+.entry__main small {
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+.entries > .empty {
+  padding: 0.8rem 0.9rem;
+  font-size: 0.82rem;
+  color: var(--color-muted);
+}
+.names {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  max-height: 180px;
+  overflow: auto;
+}
+.names a {
+  font-family: monospace;
+  font-size: 12px;
+  padding: 2px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  color: var(--color-text);
+  text-decoration: none;
+}
+.names a:hover {
+  border-color: var(--color-primary);
+}
+a.choice {
+  text-decoration: none;
+}
+a.choice:hover,
+button.choice:hover {
+  border-color: var(--color-primary);
+}
+@media (max-width: 760px) {
+  .choices,
+  .choices--3 {
+    grid-template-columns: 1fr;
+  }
+  .entry__badge {
+    width: auto;
+  }
+}

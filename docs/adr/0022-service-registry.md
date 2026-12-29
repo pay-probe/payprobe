@@ -1,6 +1,6 @@
 # ADR-0022: A service registry: the systems under test, their interfaces and their coverage
 
-**Status:** Accepted (2026-12-27, on the owner's "start phase 1"). Phase 1 was built the same day and merged as PR #30. Phase 2 (runs and status) was built the same day and merged as PR #32 (57de997); its host click-through and a run against a live stack are owed. **Revised 2026-12-27** on the owner's word that the registry "is like a Postman with collections of methods call" and his choice "calls first": Decisions 24 to 31 make a service a collection of requests, and the remaining phases are reordered (the collection, then contracts as an import into it, then dependencies and builds, then bulk registration). Decisions 1 to 23 and action items 1 to 24 keep their numbers. Phase 3 (the collection) was built the same day and merged on 2026-12-28 as PR #33; its host click-through is owed. Phase 4 (contracts fill the collection) had its details decided on 2026-12-28 (Decisions 32 to 41) and items 19 and 20 were built the same day and merged as PR #34; its host click-through is owed; item 21 (the other contract kinds) is open. Phase 5 (dependencies, builds and provenance) had its details decided on 2026-12-28 (Decisions 42 to 50, with the New service wizard the owner asked for that day) and items 16 to 18 and 34 to 38 were built the same day and merged as PR #35; its host click-through is owed. Phase 6 is not built. The owner asked for a decision ("how to manage the services, I am thinking like a registry"); the decisions of table T1 to T7 were taken for him and stay his to overrule, point by point.
+**Status:** Accepted (2026-12-27, on the owner's "start phase 1"). Phase 1 was built the same day and merged as PR #30. Phase 2 (runs and status) was built the same day and merged as PR #32 (57de997); its host click-through and a run against a live stack are owed. **Revised 2026-12-27** on the owner's word that the registry "is like a Postman with collections of methods call" and his choice "calls first": Decisions 24 to 31 make a service a collection of requests, and the remaining phases are reordered (the collection, then contracts as an import into it, then dependencies and builds, then bulk registration). Decisions 1 to 23 and action items 1 to 24 keep their numbers. Phase 3 (the collection) was built the same day and merged on 2026-12-28 as PR #33; its host click-through is owed. Phase 4 (contracts fill the collection) had its details decided on 2026-12-28 (Decisions 32 to 41) and items 19 and 20 were built the same day and merged as PR #34; its host click-through is owed; item 21 (the other contract kinds) is open. Phase 5 (dependencies, builds and provenance) had its details decided on 2026-12-28 (Decisions 42 to 50, with the New service wizard the owner asked for that day) and items 16 to 18 and 34 to 38 were built the same day and merged as PR #35; its host click-through is owed. Phase 6 (bulk registration) had its details decided on 2026-12-29 (Decisions 51 to 58) and items 22 and 39 to 42 were built the same day and merged as PR #36; its host click-through is owed; item 43 (membership by file) is open. The owner asked for a decision ("how to manage the services, I am thinking like a registry"); the decisions of table T1 to T7 were taken for him and stay his to overrule, point by point.
 **Date:** 2026-12-27
 **Deciders:** David (platform owner)
 
@@ -556,6 +556,80 @@ more advanced experience if it will be provided by wizard style".
     saved record. The path has three segments because `/services/<name>`
     takes every two-segment path and `new` is a legal service name.
 
+### Many services in one file (details of 2026-12-29, phase 6)
+
+Item 22 says what phase 6 adds: an import of a JSON file with a dry run and
+no network call. The points below say how.
+
+51. **The file.** `{"kind": "payprobe.services", "version": 1, "services":
+    [...]}`, the envelope the message-format export uses. An entry is the
+    body of `POST /services`: `name` and the editable fields of Decision 2,
+    checked by the same model (`ServiceCreate`), so the form, the wizard
+    and a file obey one rule. The file holds nothing else. A top-level key
+    outside the three, a `version` above 1 and more than 500 entries refuse
+    the file (422). The request limit of the registry (`MAX_BODY_BYTES`,
+    1 MiB) applies and is not raised: 500 entries of ordinary length are
+    about 100 KB.
+52. **What the file does not carry.** No build: Decision 42 gives the build
+    routes the only write, and a build is a fact of one environment of one
+    installation. No membership: that is a field on the connection
+    (Decision 6), a second store, and "all or nothing" would stop being
+    true. No address and no secret (Decision 3), no request, no timestamp.
+    A key from another answer of the API (`builds`, `connections`,
+    `interfaces`, `scenarios`, `created_at`, `updated_at`) refuses its
+    entry with a sentence that says where the value belongs.
+53. **`POST /services/import` plans; `apply=true` writes.** The body of the
+    request is the file. Without `apply` the call is a dry run, as the
+    migration routes are (`/admin/migrate/*`), and answers 200 with one row
+    per entry: `{index, name, action, changes, problems}` and the counts
+    per action. The actions: `create`; `unchanged` (registered with the
+    same fields); for a name registered with other fields `conflict`
+    (`on_conflict=fail`, the default), `skip` or `replace`; `invalid` with
+    the reasons. `changes` names the fields that differ. An error of the
+    model is reported by field and message, never with the offending
+    input: a link is refused because it carries a password.
+54. **All of the file or none of it.** One `conflict` or `invalid` entry
+    blocks the batch. With `apply` that is a 409 (conflicts only) or a 422,
+    the same list in `detail`, and nothing is written. Otherwise every
+    `create` and `replace` is written in one save of `services.json`: one
+    revision, so the coverage index is rebuilt once. The write plans again
+    under the store's lock. A change since the dry run stops the write
+    only when it makes an entry a `conflict` or `invalid`; otherwise the
+    rule is applied to the registry as it is at that moment (under
+    `replace`, a record somebody edited since the review is overwritten),
+    and the answer says what was done. The call carries no precondition on
+    the reviewed plan.
+55. **Dependencies resolve over the registry and the file.** `depends_on`
+    may name an entry later in the file, and two entries may name each
+    other: a cycle is legal in the registry (Decision 16) and so in a file.
+    The store therefore writes a batch (`ServiceStore.import_services`),
+    never a loop over `create`. A name that is in the file twice refuses
+    both entries.
+56. **An import never deletes, and a replace is a save.** A service the
+    file leaves out stays. `replace` writes through the function a save of
+    the record uses (`_overwritten`): `builds` and `created_at` are kept,
+    and a field the file leaves out goes back to its default, as it would
+    in `PUT /services/{name}`. The same call again is a no-op: every entry
+    reads `unchanged`.
+57. **`GET /export/services` writes the file.** Every service, by name,
+    with the editable fields. "Export, edit, import with `replace`" changes
+    many records at once, and the file moves a registry to another
+    installation. The path is outside `/services/`, where every one-segment
+    name is a service's: `export` is a legal service name, as `new` is
+    (Decision 50). `POST /services/import` shadows nothing, because no
+    `POST /services/{name}` exists; a service named `import` keeps its GET,
+    PUT and DELETE, and a test holds both.
+58. **Import is a wizard; no tool imports.** "Import" on the Services page
+    opens `/services/new/import` in the shared wizard shell, three steps:
+    *File* (choose, drop or paste; the rule for a registered name),
+    *Review* (the dry run: counts per action, every entry with what
+    changes or why it is refused, the rule changeable in place), *Import*
+    (one sentence of what is written, then the result and the next action:
+    assign connections). "Export" on the list downloads the file. No tool
+    in `agent_toolkit.REGISTRY` or the MCP registry names the import
+    route: one call writes up to 500 records with no journal entry
+    (`mcp-server/tests/test_no_contract_tool.py` gains the check).
+
 ### Decisions taken for the owner
 
 | # | Taken | The other way |
@@ -580,6 +654,13 @@ more advanced experience if it will be provided by wizard style".
 | T18 | "Run with dependents" is a flag beside `service` (Decision 47) | The page sends the scenario ids of the impact view |
 | T19 | `system_under_test` is filled only when the run covered exactly one service (Decision 45) | The one covered service that has a build, whatever else the run reached |
 | T20 | A build is declared for a registered environment only (Decision 43) | Any key, as the override matrix accepts |
+| T21 | The file carries service records only (Decision 52) | Membership and builds in the file, so one file registers everything (item 43) |
+| T22 | The call is a dry run unless `apply=true` (Decision 53) | A write by default with a `dry_run` flag, as `POST /formats/import` writes |
+| T23 | A registered name that differs stops the import by default (Decision 53) | Replace by default, so a file is the source of truth |
+| T24 | An export exists, at `GET /export/services` (Decision 57) | No export: the shape is documented and files are written by hand or by a script |
+| T25 | Import is a wizard of three steps (Decision 58) | A dialog on the list with one upload button |
+| T26 | A replace saves the whole record: a field the file leaves out goes back to its default (Decision 56) | A merge: only the keys an entry carries change |
+| T27 | The write applies the rule to the registry as it is then (Decision 54) | A precondition: the write names the reviewed state and is refused when the registry changed |
 
 ## Options considered
 
@@ -724,6 +805,44 @@ sends it as a path with the method guessed from the payload.
   edit of one field walks four steps, and the changed-field marks have no
   place.
 
+### Options for phase 6 (details of 2026-12-29)
+
+**What the file carries.**
+
+- **Option T: service records only (chosen).** Pros: one store, one save,
+  so "all or nothing" is true; the entry is the body of `POST /services`
+  and needs no second rule; the file holds nothing that differs between
+  installations. Cons: after an import the services have no interface;
+  the connections are assigned in the assignment panel.
+- **Option U: records and membership (`connections` per entry).** Pros:
+  one file registers a system with its interfaces. Cons: the membership is
+  written on the connection store, a second file: a failure between the
+  two writes leaves half an import; a connection that belongs to another
+  service needs a rule (move or refuse); `ConnectionStore.upsert` saves a
+  whole document, so a one-field write is a new store operation. Kept as
+  item 43.
+- **Option V: records, membership and builds.** Pros: an installation is
+  moved whole. Cons: a build is a fact of one environment; importing it
+  would stamp runs with a version nobody declared there.
+
+**What a call does by default.**
+
+- **Option W: a dry run; `apply=true` writes (chosen).** Pros: a call
+  made by mistake changes nothing; the page shows the plan before the
+  write with the same function. Cons: a script must pass the flag.
+- **Option X: write by default, `dry_run=true` plans.** Pros: the shape
+  of `POST /formats/import`. Cons: one call with a wrong file and
+  `on_conflict=replace` rewrites 500 records.
+
+**Whether an export exists.**
+
+- **Option Y: `GET /export/services` (chosen).** Pros: the product writes
+  the file it reads, so nobody learns the shape from a document; bulk
+  edits become "export, edit, import". Cons: one more route to keep in
+  the masked-read sweep.
+- **Option Z: no export.** Pros: nothing to build. Cons: the first file
+  is written from the guide by hand, and a registry cannot be copied.
+
 ## Trade-off analysis
 
 | | A tags | B label | C record (chosen) | D stored lists | E project | F endpoints | G external |
@@ -867,7 +986,54 @@ sends it as a path with the method guessed from the payload.
   declared build then reads "not tested yet". That is the safe side; a
   stored column would keep the value.
 
+**Details of 2026-12-29 (bulk registration)**
+
+- Easier: an installation with hundreds of systems is registered from one
+  file, reviewed before it is written. The same file is a bulk edit and a
+  copy of the registry.
+- Easier: a wrong file costs nothing. The dry run is the default, one bad
+  entry stops everything, and the second call with the same file is a
+  no-op.
+- Harder: one call writes up to 500 records and no role is checked: every
+  signed-in user and every token can import, as every one can edit a
+  service (Decision 4). `on_conflict=replace` with a wrong file rewrites
+  every record it names. The builds and the memberships are kept; the
+  earlier values of the fields are not, and no journal records them.
+- Harder: `replace` puts a field the file leaves out back to its default.
+  A file written by hand with only `name` and `owner` clears the tags, the
+  links and the dependencies of a registered service. The review names
+  the fields that change.
+- Harder: the entry is held to the model of the release that reads it. A
+  file exported by a newer release with a field this one does not know is
+  refused entry by entry; `version` is raised only when the envelope
+  changes.
+- Harder: after an import the services have no interface until the
+  connections are assigned by hand.
+- Harder: the review and the write are two calls. Under `replace` a record
+  somebody edited in between is overwritten, and under `skip` a name
+  somebody registered in between is kept; neither stops the write. The
+  answer lists every entry with what was done, and the page names the
+  entries that were handled differently than the review showed.
+- Harder: an export has no bound and an import takes 500 entries and
+  1 MiB. A larger registry is exported whole and imported in parts cut by
+  hand, dependencies first. A dependency cycle across two parts is refused
+  in both: import one side without the edge, then the full entries with
+  `replace`.
+- Revisit: a precondition on the write (the store revision of the review,
+  refused on mismatch), if imports by several people at once become real.
+- Revisit: membership by file (item 43), when an installation is too
+  large for the assignment panel.
+- Revisit: a role on the import, with server-side roles (assessment
+  item 9).
+
 **Out of scope here:**
+
+- Membership, builds, connections, requests and scenarios in the services
+  file. Scenarios and formats have their own export.
+- CSV, YAML and a fetch of the file from a URL.
+- A partial import: the entries that pass, written without the ones that
+  fail.
+- Deleting the services a file does not name (a sync).
 
 - Verifying a declared build against the running system.
 - A wizard for editing a service. Editing stays the form.
@@ -1498,10 +1664,75 @@ the host click-through against the running stack.
 
 ### Phase 6 (was phase 5): bulk registration (S)
 
-22. [ ] `POST /services/import` for a JSON file, with a dry run that lists
+Details decided 2026-12-29 (Decisions 51 to 58). Items 22 and 39 to 42
+built the same day, merged as PR #36. Verified on the
+build day, per package from `packages/`: scenario-service 638 passed (603
+before), mcp-server 201 (198 before); no other backend package changed.
+Portal: production build exit 0 with the 11 warnings `main` has,
+`prettier --check` clean, model specs 97 passed under a scratch runner
+(15 new), golden paths 4 of 4, a headless click-through in Chrome against
+a scratch registry.
+Ten mutations of the store and the file reader and three of the page's
+model were each caught by a test. Cost, in process on an Apple M2,
+2026-12-29, file-backed store, a file of 500 services (97 KB): dry run
+6 ms, apply 8 ms with the save, dry run against the full registry 10 ms,
+export 3 ms. Not done: the owner's click-through on the running stack.
+
+22. [x] `POST /services/import` for a JSON file, with a dry run that lists
     what would be created; no network call.
+    - `scenario-service/api/service_import.py`: the envelope, the entry
+      check through `ServiceCreate`, the plan (`run_import`) and
+      `export_document`. `ServiceStore.import_services` checks the batch
+      and writes it in one save.
+    - *Found while implementing:* `create()` checks `depends_on` against
+      what is registered, so a loop over it cannot import two entries that
+      name each other, and stops half way on the first bad entry. The
+      store got a batch write.
+    - *Found while implementing:* a replace is the same write as a save of
+      the record, and phase 5 had fixed that save to keep the builds. Both
+      now write through one function (`_overwritten`), so a later change
+      cannot fix one and miss the other.
+    - *Found while implementing:* pydantic reports the offending input
+      with an error. For a link refused because it carries a password that
+      is the password. The reader drops the input and the test sends a
+      canary.
+    - *Found while implementing:* an entry that breaks the model is not
+      checked for its dependencies in the same pass. After the file is
+      corrected the next dry run reports them.
+39. [x] `GET /export/services` (Decision 57), in the masked-read sweep. A
+    test creates services named `import` and `export` and reads, saves and
+    deletes them.
+40. [x] Tests: `scenario-service/tests/test_service_import.py` (35): dry
+    run writes nothing, apply is one save, the dry run equals the apply, a
+    cycle in a file, one bad entry blocks, the three rules for a
+    registered name, replace keeps builds, a change between the dry run
+    and the write, the envelope, the bounds, the canary, the round trip of
+    an export. `mcp-server`: no tool layer names
+    the import route (3).
+41. [x] Portal: the import wizard at `/services/new/import`
+    (`service-import.component.ts`, the pure rules in
+    `service-import.model.ts` with 15 specs), Import and Export on the
+    Services page, `/services?assign=1` opens the assignment panel, two
+    icons (`upload`, `download`), the page guide and the Docs card.
+    - *Found while implementing:* a registry from before this phase
+      answers 405 to the import (the path is then only a service's name)
+      and 404 to the export. The page says "older than the import".
+    - *Found while implementing:* the write can meet a registry that
+      changed since the review. When the change makes an entry a conflict
+      or refuses it, the page goes back to the review with the new plan
+      and says that nothing was written. When it does not (rule `replace`
+      or `skip`), the write goes through, and the result names every entry
+      that was handled differently than the review showed.
+42. [x] Docs: `docs/services.md`, ATLAS, `CLAUDE.md`, the skill
+    `payprobe-run-and-operate`, the page guide.
 
 ### Open, not assigned to a phase
+
+43. [ ] Membership by file (Option U): an entry names its connections and
+    the import sets `service` on each. It needs a one-field write on the
+    connection store, a rule for a connection that belongs to another
+    service, and an answer to a failure between the two stores. The
+    owner's decision; until then the assignment panel assigns.
 
 23. [ ] Wire the steps of `call` sub-scenarios (defect 3): the four
     `_attach_*` passes walk `subflows` too. It changes where existing

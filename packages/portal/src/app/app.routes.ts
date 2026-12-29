@@ -202,6 +202,16 @@ export const routes: Routes = [
           ),
       },
       {
+        // ADR-0022 Decision 58: import services from a file. Three segments
+        // for the same reason as the wizard above.
+        path: "services/new/import",
+        data: { title: "Import services" },
+        loadComponent: () =>
+          import("./services/service-import.component").then(
+            (m) => m.ServiceImportComponent,
+          ),
+      },
+      {
         // ADR-0022: the systems under test. One config for the list and
         // the detail (see servicesMatcher).
         matcher: servicesMatcher,
