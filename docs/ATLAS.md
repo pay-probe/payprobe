@@ -819,8 +819,8 @@ the gRPC, ISO 8583 and Avro contract kinds are open; phase 5 merged
 2026-12-28 (PR #35): a declared build per service
 and environment, frozen into the run stamp and named by the sign-off, the
 judged build on the status board, the impact view with "Run with
-dependents", the New service wizard; phase 6 built 2026-12-29 on
-`feat/adr-0022-bulk-registration`: many services from one file with a dry
+dependents", the New service wizard; phase 6 merged 2026-12-29
+(PR #36): many services from one file with a dry
 run (`POST /services/import`), the export of the registry as that file,
 the import wizard; membership by file is open). The finished build specs of the major
 subsystems live in `docs/history/`, in the order they landed;

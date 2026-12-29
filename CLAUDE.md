@@ -470,7 +470,7 @@ in `docs/adr/`.
   for a services file, a dry run unless `apply=true`, `on_conflict` `fail`
   / `skip` / `replace`, all or nothing in one save, `GET /export/services`,
   the import wizard at `/services/new/import`, Import and Export on the
-  Services page) built 2026-12-29 on `feat/adr-0022-bulk-registration`,
+  Services page) built 2026-12-29, merged the same day (PR #36),
   backend green (scenario-service 638, mcp-server 201; no other backend
   package changed), portal build clean and clicked through headless
   against a scratch registry, host click-through owed; open: item 21
