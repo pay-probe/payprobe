@@ -110,8 +110,9 @@ import { SERVICES_STYLES } from "./services.styles";
         @if (viaCall(); as n) {
           <p class="muted note">
             {{ n }} of the scenarios reach these services only through a call
-            node. A run does not wire the steps of a called sub-scenario yet, so
-            their result says less than it seems.
+            node. Their result counts for these services only when the
+            orchestrator wires sub-scenarios (off by default; see Settings,
+            System).
           </p>
         }
         <details class="list">

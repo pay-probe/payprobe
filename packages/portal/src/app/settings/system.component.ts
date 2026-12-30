@@ -181,6 +181,26 @@ import { StatusInfo, SystemInfo, SystemService } from "./system.service";
               </span>
             </div>
             <div class="row">
+              <span
+                class="k"
+                title="Whether a run wires the steps of a call sub-scenario to the connection they pick, like a scenario's own steps. Set PAYPROBE_WIRE_SUB_SCENARIOS=1 on the orchestrator to turn it on."
+                >Sub-scenario steps wired</span
+              >
+              <span
+                class="badge"
+                [class.ok]="s.runtime.sub_scenarios_wired === true"
+                [class.muted-badge]="s.runtime.sub_scenarios_wired !== true"
+              >
+                {{
+                  s.runtime.sub_scenarios_wired === true
+                    ? "on"
+                    : s.runtime.sub_scenarios_wired === false
+                      ? "off (default)"
+                      : "not reported"
+                }}
+              </span>
+            </div>
+            <div class="row">
               <span class="k">Version</span
               ><span class="val">{{ s.version }}</span>
             </div>

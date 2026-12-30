@@ -349,10 +349,15 @@ import { SERVICES_STYLES } from "./services.styles";
               environment defines an adapter of its own for the step.
             </li>
             <li>
-              Coverage marked <span class="chip">via call</span> is a forecast
-              only. A run does not wire the steps of a called sub-scenario to
-              the connection they pick, so such a run can file
-              <strong>no result</strong> for the service.
+              Coverage marked <span class="chip">via call</span> is delivered by
+              a run only when the orchestrator wires sub-scenarios
+              (<code>PAYPROBE_WIRE_SUB_SCENARIOS=1</code>). That setting is
+              <strong>off by default</strong>, because it changes where the
+              steps of existing sub-scenarios dial. Off, a step inside a called
+              sub-scenario does not use the connection it picked, and such a run
+              can file <strong>no result</strong> for the service. Settings,
+              System shows how the orchestrator is set: "Sub-scenario steps
+              wired".
             </li>
             <li>
               <strong>Owner is information.</strong> It restricts nothing: every
