@@ -490,7 +490,7 @@ in `docs/adr/`.
   default off, `_wired_documents`, the load refusals on the wired
   documents, a WARNING that names what the setting would change,
   `sub_scenarios_wired` on `GET /system` and the System panel) built
-  2026-12-30 on `fix/adr-0022-wire-call-subflows`, orchestrator + report
+  2026-12-30, merged the same day (PR #37), orchestrator + report
   875, checked on a scratch registry and orchestrator with two loopback
   listeners, off and on; open: item 21 (other contract kinds), item 43
   (membership by file), item 44 (the load refusals with the setting off),

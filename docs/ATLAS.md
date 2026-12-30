@@ -828,8 +828,8 @@ judged build on the status board, the impact view with "Run with
 dependents", the New service wizard; phase 6 merged 2026-12-29
 (PR #36): many services from one file with a dry
 run (`POST /services/import`), the export of the registry as that file,
-the import wizard; membership by file is open; item 23 built 2026-12-30 on
-`fix/adr-0022-wire-call-subflows`: a run wires the steps of `call`
+the import wizard; membership by file is open; item 23 merged 2026-12-30
+(PR #37): a run wires the steps of `call`
 sub-scenarios behind `PAYPROBE_WIRE_SUB_SCENARIOS`, off by default, the
 default waits for the owner's run). The finished build specs of the major
 subsystems live in `docs/history/`, in the order they landed;
