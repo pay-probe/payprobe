@@ -144,9 +144,15 @@ This area burned the most iterations; the current model is the third design.
   and their builds, read from that stamp only; the stamp is frozen when
   the run starts, so the rule still holds. The status board (`service_status`, one row per service and
   environment) is a projection of finished runs: it keeps the run that
-  finished last and nothing edits it. Known gap: a run does not wire the
-  steps of a `call` sub-scenario to the connection they pick, so the index's
-  `via call` promises more than a run delivers (ADR-0022 item 23).
+  finished last and nothing edits it. A run wires the steps of a `call`
+  sub-scenario to the connection they pick only with
+  `PAYPROBE_WIRE_SUB_SCENARIOS=1` (ADR-0022 item 23, built 2026-12-30). The
+  default is off because the setting moves where existing sub-scenario
+  steps dial, so until an installation sets it the index's `via call`
+  promises more than a run delivers. Which documents a run build wires is
+  answered once, by `_wired_documents`: the wiring passes and the load
+  refusals read it, and it gives a shared sub-scenario document once,
+  because a step wired twice is read as a step of another type.
 - **A service is a collection, and a request is a scenario with one step.**
   The owner's model is a Postman collection: the calls of a service, each
   one sendable. A request record of its own was rejected: it would be a
@@ -822,7 +828,10 @@ judged build on the status board, the impact view with "Run with
 dependents", the New service wizard; phase 6 merged 2026-12-29
 (PR #36): many services from one file with a dry
 run (`POST /services/import`), the export of the registry as that file,
-the import wizard; membership by file is open). The finished build specs of the major
+the import wizard; membership by file is open; item 23 built 2026-12-30 on
+`fix/adr-0022-wire-call-subflows`: a run wires the steps of `call`
+sub-scenarios behind `PAYPROBE_WIRE_SUB_SCENARIOS`, off by default, the
+default waits for the owner's run). The finished build specs of the major
 subsystems live in `docs/history/`, in the order they landed;
 `docs/history/PROGRESS.md` and `docs/history/project-review.md` capture the
 mid-project hardening pass. The

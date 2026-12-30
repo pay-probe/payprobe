@@ -204,8 +204,11 @@ of that service. The rule is the one a run uses
 
 The list is a forecast, not a record of a run. It assumes
 `PAYPROBE_DEFAULT_CONNECTION_RESOLUTION` is on (the default) and cannot see an
-adapter that an environment defines inline under the same name. The record of
-what a run reached is the run stamp below.
+adapter that an environment defines inline under the same name. Coverage
+marked `via call` is delivered by a run only when the orchestrator wires
+sub-scenarios (`PAYPROBE_WIRE_SUB_SCENARIOS=1`, off by default, see
+"Sub-scenarios: when a `call` node counts"). The record of what a run
+reached is the run stamp below.
 
 ## Requests: the collection
 
@@ -477,6 +480,63 @@ reaches, the ids of the scenarios that reach it.
   Services page. It is not part of the run summary. A sign-off frozen from
   phase 5 on reads the services and their builds from it into its
   provenance.
+
+## Sub-scenarios: when a `call` node counts
+
+A `call` node runs another scenario as a sub-scenario. Whether the steps of
+that sub-scenario are wired like a scenario's own steps is one orchestrator
+setting, `PAYPROBE_WIRE_SUB_SCENARIOS`. It is **off by default**, because
+turning it on changes where the steps of existing sub-scenarios dial.
+
+| A step inside a sub-scenario | Off (default) | On |
+|---|---|---|
+| picks a connection or a group | dials the environment's adapter named by its `target`; the pick is not used | dials the connection or the group |
+| picks nothing | dials the environment's adapter named by its `target` | dials the default connection of its type, if there is one |
+| is pinned to another environment | the pin is not used | takes that environment's values |
+| names a message format | packs with the adapter's own table | packs with the format; the format's encoding binds the adapter |
+| in the stamp, on the board, in a sign-off | not counted, unless a scenario's own step placed the same connection | counted like any step |
+| under a load run | not judged by the refusals for provider connections and database probes | judged like any step |
+
+- **Before turning it on, read the orchestrator log.** While the setting is
+  off, a run that holds such a step writes one WARNING, once per distinct
+  finding in that process:
+  `2 step(s) of call sub-scenarios keep their catalog target: step 's1' of
+  'issuer flow' dials 'tcp_iso8583', not 'issuer_conn'; ...`. It names each
+  step, the adapter it dials today and the connection it would dial. Ten
+  steps are named, the rest are counted.
+- **Look for `(no connection of that name is registered)` in that line.**
+  Nothing used the picks inside sub-scenarios before, so one can name a
+  connection that was deleted since. Off, that step passes on the
+  environment's adapter. On, it is pointed at a name no adapter carries and
+  fails with `Unknown adapter '<name>'`, as it would in a scenario. A pick
+  that names a participant group carries the same mark and is fine: open
+  the step and check which of the two it is.
+- **Turn it on:** set `PAYPROBE_WIRE_SUB_SCENARIOS=1` in the environment of
+  the orchestrator (the compose files pass the variable, default `0`) and
+  start the orchestrator again. `1`, `true` and `yes` turn it on.
+- **Turn it off:** unset it or set `0`, and start the orchestrator again.
+  Nothing is stored: the setting is read once, when the orchestrator
+  starts, and applied when a run is built.
+- **See how it is set:** Settings, System shows "Sub-scenario steps wired"
+  (`runtime.sub_scenarios_wired` of `GET /system` on the orchestrator). An
+  orchestrator from before 2026-12-30 reports nothing and the panel says
+  "not reported".
+- **What can change when it is on:** a sub-scenario step dials another
+  host; a step whose pick names nothing fails; a message format that cannot
+  be read stops the run with a 404, and two formats with different
+  encodings on one adapter with a 400; a run stamps more services, so a new
+  sign-off lists them and names no `system_under_test` when it now covers
+  more than one. Stored sign-offs do not change.
+- **A host that is down** is found by the phase 1 health check, which
+  reads sub-scenario steps. The scenario that calls the sub-scenario is not
+  marked BLOCKED for it: blocking reads a scenario's own steps only. It
+  runs, its `call` step fails, and the run is failed. That rule is older
+  than the setting; the setting changes which host is checked.
+- A security run reads its endpoints from the wired steps. With the setting
+  on, a connection picked inside a sub-scenario must be a target of the
+  authorisation record, or the start is refused.
+- Fixture scenarios are wired the same way. A step inside a loop container
+  of a sub-scenario is a step like any other.
 
 ## Run a service
 
@@ -858,13 +918,21 @@ one dependency): dry run 6 ms, apply 8 ms with the one save of
   is refused in both: import one side without the edge, then the full
   entries with `on_conflict=replace`.
 
-- **A run does not wire the steps of a `call` sub-scenario.** A step inside
-  a called sub-scenario that picks a connection dispatches to the
+- **A run wires the steps of a `call` sub-scenario only with
+  `PAYPROBE_WIRE_SUB_SCENARIOS=1`, and the default is off.** Off, a step
+  inside a called sub-scenario that picks a connection dispatches to the
   environment's adapter named by its `target`, not to the connection. The
-  list marks such coverage `via call`: it is a forecast only. A run by
+  list marks such coverage `via call`: it is then a forecast only. A run by
   service includes those scenarios, and can file no result for the service.
   The stamp counts a sub-scenario step only when the run placed its target.
-  Open as ADR-0022 item 23.
+  Turning the default on is ADR-0022 item 45.
+- **With that setting off, the load refusals do not read sub-scenario
+  steps.** A database probe or a provider adapter that the environment
+  defines under the `target` of a sub-scenario step is dialled at the
+  target TPS and not refused (ADR-0022 item 44). With the setting on they
+  are read.
+- The Services page does not read how the orchestrator is set. Its text
+  about `via call` describes both cases and points at Settings, System.
 - **The usage guard is the assistant's.** `DELETE /connections/{name}` and
   the MCP tool `delete_connection` do not ask for the usage: a person in the
   portal and a model on MCP can delete a connection that scenarios use. Open
@@ -888,7 +956,7 @@ one dependency): dry run 6 ms, apply 8 ms with the one save of
   network canvas or traffic.
 - A run with dependents includes scenarios that reach a dependent only
   through a `call` node; such a run can file no result for that dependent
-  (item 23).
+  unless sub-scenarios are wired (`PAYPROBE_WIRE_SUB_SCENARIOS=1`).
 - The New service wizard has no transaction. A failed write leaves a
   service that exists with less than was asked; the last step lists it and
   retries. Leaving that screen loses the list: the service page then shows

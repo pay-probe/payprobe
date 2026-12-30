@@ -117,6 +117,11 @@ transaction, so a probe step would query the database at the target TPS; the
 request is refused with a 400 unless the connection carries `load_ok: true`
 (per environment), mirroring the `external: true` rule for provider sandboxes.
 Mocked probes (`mode: mock`, or `mock: true` on the adapter) are exempt.
+The refusal reads a scenario's own steps. A probe step inside a `call`
+sub-scenario is read only when the orchestrator wires sub-scenarios
+(`PAYPROBE_WIRE_SUB_SCENARIOS=1`, off by default). Off, a probe adapter that
+the environment defines under such a step's `target` is queried at the
+target TPS and not refused (ADR-0022 item 44).
 
 **Diagnostics.** `GET /diagnostics?layers=databases` reports, per probe
 connection: reachable, whether the session refused a write, whether writes are
