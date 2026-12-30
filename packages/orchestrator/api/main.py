@@ -936,6 +936,87 @@ _DEFAULT_CONNECTION_RESOLUTION = os.environ.get(
     "PAYPROBE_DEFAULT_CONNECTION_RESOLUTION", "1"
 ).lower() not in ("0", "false", "no")
 
+#: ADR-0022 item 23: a run wires the steps of ``call`` sub-scenarios the way
+#: it wires a scenario's own steps (the connection a step picked, the default
+#: of its type, a group, a pinned environment, a message format). Default OFF:
+#: it changes where the steps of existing sub-scenarios dial, so an
+#: installation turns it on after a run in its own environment. Off, a step
+#: inside a sub-scenario keeps its catalog target and dispatches to the
+#: environment's adapter of that name, as before.
+_WIRE_SUB_SCENARIOS = os.environ.get(
+    "PAYPROBE_WIRE_SUB_SCENARIOS", "0"
+).lower() in ("1", "true", "yes")
+
+
+def _wired_documents(scenarios: list[dict]) -> list[dict]:
+    """The scenario documents whose steps a run build wires: the scenarios
+    and, with ``_WIRE_SUB_SCENARIOS`` on, the sub-scenarios under their
+    ``subflows``.
+
+    One level of that map holds every reachable sub-scenario
+    (``_attach_subflows`` fetches them transitively), and the worker reads no
+    other level (``batch_targets``, ``_run_call_node``). The same document
+    hangs under every scenario that reaches it, so each one is given once:
+    wiring a step twice would read the connection it was pointed at as its
+    catalog target."""
+    if not _WIRE_SUB_SCENARIOS:
+        return scenarios
+    out: list[dict] = []
+    seen: set[int] = set()
+    for sc in scenarios:
+        subflows = sc.get("subflows")
+        for doc in (sc, *(subflows.values() if isinstance(subflows, dict) else ())):
+            if isinstance(doc, dict) and id(doc) not in seen:
+                seen.add(id(doc))
+                out.append(doc)
+    return out
+
+
+#: What the notice below already said, so a nightly run does not repeat it.
+_SUB_SCENARIO_NOTICES: set[str] = set()
+
+
+def _note_unwired_sub_steps(scenarios: list[dict], conns: list[dict]) -> None:
+    """With ``_WIRE_SUB_SCENARIOS`` off, say once what it would change: the
+    steps of sub-scenarios that keep their catalog target although they
+    picked a connection or their type has a default one. One WARNING per
+    distinct finding in this process (``_apply_format_encoding`` warns the
+    same way while its flag is off). A pick that names no registered
+    connection is marked: wired, that step would dial a group of that name
+    or nothing at all. Nothing is changed here."""
+    defaults = _resolution.defaults_by_type(conns) if _DEFAULT_CONNECTION_RESOLUTION else {}
+    # an empty list is also what an unreachable registry leaves: no mark then
+    known = {doc.get("name") for doc in conns if isinstance(doc, dict)}
+    found: set[str] = set()
+    for sc in scenarios:
+        subflows = sc.get("subflows")
+        for sid, sub in (subflows.items() if isinstance(subflows, dict) else ()):
+            if not isinstance(sub, dict):
+                continue
+            for step in sub.get("steps") or []:
+                pick = _resolution.step_pick(step)
+                wired = pick or (_resolution.default_for(step, defaults) or {}).get("name")
+                if wired and wired != step.get("target"):
+                    mark = " (no connection of that name is registered)" \
+                        if known and wired not in known else ""
+                    found.add(
+                        f"step '{step.get('id')}' of '{sub.get('name') or sid}' dials "
+                        f"'{step.get('target')}', not '{wired}'{mark}")
+    if not found:
+        return
+    shown = sorted(found)
+    text = "; ".join(shown[:10]) + (f"; and {len(shown) - 10} more" if len(shown) > 10 else "")
+    if text in _SUB_SCENARIO_NOTICES:
+        return
+    if len(_SUB_SCENARIO_NOTICES) >= 200:
+        _SUB_SCENARIO_NOTICES.clear()
+    _SUB_SCENARIO_NOTICES.add(text)
+    log.warning(
+        "%d step(s) of call sub-scenarios keep their catalog target: %s. "
+        "PAYPROBE_WIRE_SUB_SCENARIOS=1 wires them like a scenario's own steps "
+        "(ADR-0022 item 23)", len(shown), text)
+
+
 #: Connection metadata keys that are not worker adapter config. ``service``
 #: (ADR-0022) is registry membership: the worker never sees it.
 _NON_ADAPTER_KEYS = {"name", "environments", "environment_overrides", "default", "service"}
@@ -991,10 +1072,14 @@ async def _attach_connections(
        universal TCP adapter handles it for whichever named instance resolves.
 
     Returns what it placed and which connection names which service, for the
-    run's service stamp (ADR-0022). Only a scenario's own steps are wired: a
-    step inside a ``call`` sub-scenario keeps its catalog target.
+    run's service stamp (ADR-0022). Which documents are wired is answered by
+    ``_wired_documents``: a scenario's own steps, and the steps of its
+    ``call`` sub-scenarios when ``_WIRE_SUB_SCENARIOS`` is on. Off, a step
+    inside a sub-scenario keeps its catalog target.
     """
     wiring = _Wiring()
+    given = scenarios
+    scenarios = _wired_documents(scenarios)
     # only the connections a step actually selects — never pull every saved
     # connection into the run (that would make warmup try to reach every host).
     referenced = {
@@ -1006,11 +1091,15 @@ async def _attach_connections(
     # With default-connection resolution on we must run even when no step names a
     # connection (unbound steps still resolve to a type default).
     if not referenced and not _DEFAULT_CONNECTION_RESOLUTION:
+        if not _WIRE_SUB_SCENARIOS:
+            _note_unwired_sub_steps(given, [])
         return wiring
     try:
         conns = await _http_get_json(f"{SCENARIO_API_URL}/connections")
     except Exception:  # noqa: BLE001
         conns = []
+    if not _WIRE_SUB_SCENARIOS:
+        _note_unwired_sub_steps(given, conns)
     adapters = env.setdefault("adapters", {})
     for doc in conns:
         name = doc.get("name")
@@ -1116,6 +1205,7 @@ async def _attach_groups(env: dict, scenarios: list[dict]) -> dict[str, list[str
     Returns the member connections of each group it inlined, keyed as the
     step named the group (name or id), for the run's service stamp."""
     inlined: dict[str, list[str]] = {}
+    scenarios = _wired_documents(scenarios)
     referenced = {
         (step.get("config") or {}).get("connection")
         for sc in scenarios
@@ -1171,6 +1261,7 @@ async def _attach_message_formats(env: dict, scenarios: list[dict]) -> None:
     is the final adapter name. An unresolvable format is a 404: a step that
     named a dialect must not run against another one.
     """
+    scenarios = _wired_documents(scenarios)
     wanted: dict[str, str] = {}  # fid -> first step id that names it
     for sc in scenarios:
         for step in sc.get("steps", []):
@@ -1249,6 +1340,7 @@ async def _attach_step_environments(env: dict, scenarios: list[dict]) -> None:
     an unreachable scenario-service, or a missing adapter leaves the step on its
     default target rather than failing the run.
     """
+    scenarios = _wired_documents(scenarios)
     referenced = {
         step.get("environment_override")
         for sc in scenarios
@@ -2346,6 +2438,9 @@ def _external_load_targets(
     """
     refused: set[str] = set()
     adapters = env.get("adapters") or {}
+    # the steps a run wires are the steps judged: with sub-scenarios wired, a
+    # provider connection picked inside one is refused like any other
+    scenarios = _wired_documents(scenarios)
 
     def _check(name: str | None) -> None:
         if not name:
@@ -2380,6 +2475,7 @@ def _probe_load_targets(env: dict, scenarios: list[dict], conn_index: dict[str, 
     adapters = env.get("adapters") or {}
     if env.get("mode") == "mock":
         return []  # a mocked probe queries nothing; the default mix runs every example this way
+    scenarios = _wired_documents(scenarios)
 
     def _check(name: str | None) -> None:
         if not name:
@@ -2412,7 +2508,7 @@ def _unbound_probe_steps(
     dead end."""
     adapters = env.get("adapters") or {}
     out: list[tuple[str, str]] = []
-    for sc in scenarios:
+    for sc in _wired_documents(scenarios):
         for step in sc.get("steps", []):
             if step.get("kind", "action") != "action":
                 continue
@@ -8571,6 +8667,8 @@ async def system() -> dict:
             "run_store_durable": getattr(run_store, "durable", False),
             "run_control": type(run_control).__name__,
             "tracing_configured": bool(os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT")),
+            # ADR-0022 item 23: whether a run wires the steps of sub-scenarios
+            "sub_scenarios_wired": _WIRE_SUB_SCENARIOS,
         },
         "observability": {
             "metrics": "/metrics",

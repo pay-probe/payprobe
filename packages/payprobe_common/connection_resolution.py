@@ -18,7 +18,9 @@ The rule, as the run applies it:
    steps reach (see :func:`call_ids`).
 
 The index is a forecast: it assumes default-connection resolution is on (the
-default) and it cannot see an environment's inline adapters. The record of
+default) and it cannot see an environment's inline adapters. The orchestrator
+applies the rule to the steps of a ``call`` sub-scenario only with
+``PAYPROBE_WIRE_SUB_SCENARIOS`` on (off by default). The record of
 what a run reached is written by the orchestrator, with its real flags.
 
 Pure functions over plain dicts. No I/O, no service imports.

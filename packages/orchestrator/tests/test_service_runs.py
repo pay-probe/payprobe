@@ -172,15 +172,30 @@ async def test_the_stamp_names_what_each_scenario_reaches(registry):
 
 
 async def test_a_step_inside_a_called_sub_scenario_is_not_wired_so_it_is_not_stamped(registry):
-    """Recorded defect (ADR-0022, defect 3): the attach functions wire a
-    scenario's own steps only. The sub-scenario picks ``fraud_http``; the run
-    leaves its step on the catalog target and never places the connection.
-    The stamp records what the run does, not what the editor shows."""
+    """ADR-0022 defect 3, the state with ``PAYPROBE_WIRE_SUB_SCENARIOS`` off
+    (the default): the attach functions wire a scenario's own steps only. The
+    sub-scenario picks ``fraud_http``; the run leaves its step on the catalog
+    target and never places the connection. The stamp records what the run
+    does, not what the editor shows."""
     env, scs, _label, covers = await m._resolve_run_covered(_req(scenario_ids=["sc-parent"]))
     sub_step = scs[0]["subflows"]["sc-sub"]["steps"][0]
     assert sub_step["target"] == "http"            # not re-pointed at fraud_http
     assert "fraud_http" not in env["adapters"]     # and the connection is not in the run
     assert covers == {}
+
+
+async def test_with_sub_scenarios_wired_the_step_reaches_its_connection_and_is_stamped(
+    registry, monkeypatch,
+):
+    """The same run with the setting on (item 23): the step is pointed at the
+    connection it picked, the connection is in the run, the service is
+    stamped. ``test_sub_scenario_wiring.py`` holds the rest."""
+    monkeypatch.setattr(m, "_WIRE_SUB_SCENARIOS", True)
+    env, scs, _label, covers = await m._resolve_run_covered(_req(scenario_ids=["sc-parent"]))
+    sub_step = scs[0]["subflows"]["sc-sub"]["steps"][0]
+    assert sub_step["target"] == "fraud_http"
+    assert env["adapters"]["fraud_http"]["base_url"] == "http://fraud.test"
+    assert covers == {"sc-parent": ["fraud-api"]}
 
 
 async def test_a_sub_scenario_step_counts_when_the_run_does_place_its_target(registry, monkeypatch):
