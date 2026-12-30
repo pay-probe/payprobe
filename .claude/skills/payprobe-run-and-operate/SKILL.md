@@ -768,9 +768,13 @@ and need the same auth as the other `/formats` calls.
   `service_status` in the run database (`RUN_DB`).
 - `GET /connections/{name}/usage` (scenario-service): the scenarios that
   reach a connection and how (`pick`, `group`, `default`). The assistant's
-  and the agents' `delete_connection` refuse while it lists any, and when it
-  cannot be read. `DELETE /connections/{name}` itself and the MCP tool
-  `delete_connection` do not ask (ADR-0022 item 24).
+  and the agents' `delete_connection` and the MCP tool `delete_connection`
+  refuse while it lists any, and when it cannot be read (the MCP tool since
+  2026-12-30: a failed tool call that says "nothing was deleted", no
+  argument skips it). The Connections page shows the list before a delete
+  and before a rename and lets the person decide. `DELETE
+  /connections/{name}` itself asks nothing, by decision: the journal revert
+  deletes through it (ADR-0022 item 24, Decisions 62 to 64).
 - Models read services with `list_services` and `get_service` (assistant,
   agents, MCP); `get_service` adds the board rows as `status` and shows
   `builds`. No tool writes a service or declares a build. A tool that saves a connection can set `service`; the

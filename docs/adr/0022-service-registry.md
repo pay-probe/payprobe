@@ -1,6 +1,6 @@
 # ADR-0022: A service registry: the systems under test, their interfaces and their coverage
 
-**Status:** Accepted (2026-12-27, on the owner's "start phase 1"). Phase 1 was built the same day and merged as PR #30. Phase 2 (runs and status) was built the same day and merged as PR #32 (57de997); its host click-through and a run against a live stack are owed. **Revised 2026-12-27** on the owner's word that the registry "is like a Postman with collections of methods call" and his choice "calls first": Decisions 24 to 31 make a service a collection of requests, and the remaining phases are reordered (the collection, then contracts as an import into it, then dependencies and builds, then bulk registration). Decisions 1 to 23 and action items 1 to 24 keep their numbers. Phase 3 (the collection) was built the same day and merged on 2026-12-28 as PR #33; its host click-through is owed. Phase 4 (contracts fill the collection) had its details decided on 2026-12-28 (Decisions 32 to 41) and items 19 and 20 were built the same day and merged as PR #34; its host click-through is owed; item 21 (the other contract kinds) is open. Phase 5 (dependencies, builds and provenance) had its details decided on 2026-12-28 (Decisions 42 to 50, with the New service wizard the owner asked for that day) and items 16 to 18 and 34 to 38 were built the same day and merged as PR #35; its host click-through is owed. Phase 6 (bulk registration) had its details decided on 2026-12-29 (Decisions 51 to 58) and items 22 and 39 to 42 were built the same day and merged as PR #36; its host click-through is owed; item 43 (membership by file) is open. Item 23 (a run wires the steps of `call` sub-scenarios, Decisions 59 to 61) was built 2026-12-30 on the owner's "fix the call sub-scenarios finding" and merged as PR #37, behind `PAYPROBE_WIRE_SUB_SCENARIOS`, which is off by default; turning the default on (item 45) waits for a run in his environment. The owner asked for a decision ("how to manage the services, I am thinking like a registry"); the decisions of table T1 to T7 were taken for him and stay his to overrule, point by point.
+**Status:** Accepted (2026-12-27, on the owner's "start phase 1"). Phase 1 was built the same day and merged as PR #30. Phase 2 (runs and status) was built the same day and merged as PR #32 (57de997); its host click-through and a run against a live stack are owed. **Revised 2026-12-27** on the owner's word that the registry "is like a Postman with collections of methods call" and his choice "calls first": Decisions 24 to 31 make a service a collection of requests, and the remaining phases are reordered (the collection, then contracts as an import into it, then dependencies and builds, then bulk registration). Decisions 1 to 23 and action items 1 to 24 keep their numbers. Phase 3 (the collection) was built the same day and merged on 2026-12-28 as PR #33; its host click-through is owed. Phase 4 (contracts fill the collection) had its details decided on 2026-12-28 (Decisions 32 to 41) and items 19 and 20 were built the same day and merged as PR #34; its host click-through is owed; item 21 (the other contract kinds) is open. Phase 5 (dependencies, builds and provenance) had its details decided on 2026-12-28 (Decisions 42 to 50, with the New service wizard the owner asked for that day) and items 16 to 18 and 34 to 38 were built the same day and merged as PR #35; its host click-through is owed. Phase 6 (bulk registration) had its details decided on 2026-12-29 (Decisions 51 to 58) and items 22 and 39 to 42 were built the same day and merged as PR #36; its host click-through is owed; item 43 (membership by file) is open. Item 23 (a run wires the steps of `call` sub-scenarios, Decisions 59 to 61) was built 2026-12-30 on the owner's "fix the call sub-scenarios finding" and merged as PR #37, behind `PAYPROBE_WIRE_SUB_SCENARIOS`, which is off by default; turning the default on (item 45) waits for a run in his environment. Item 24 (the delete of a connection in use outside the assistant, Decisions 62 to 64) was built 2026-12-30 on the owner's "fix the connection delete finding", on the branch `fix/adr-0022-connection-delete-guard`: the MCP tool `delete_connection` asks the usage first and refuses, and the Connections page shows who uses a connection before a delete and a rename; the route stays as it is; its host click-through is owed; items 46 and 47 are open. The owner asked for a decision ("how to manage the services, I am thinking like a registry"); the decisions of table T1 to T7 were taken for him and stay his to overrule, point by point.
 **Date:** 2026-12-27
 **Deciders:** David (platform owner)
 
@@ -89,7 +89,11 @@ It does not know that they exist as systems. Read on 2026-12-27 at
    only.** `DELETE /connections/{name}` answers 204 for a connection that
    scenarios use, and the MCP tool `delete_connection` calls that route
    directly. A person in the portal and a model on MCP can still delete a
-   connection in use. Both were so before this ADR. Open: item 24.
+   connection in use. Both were so before this ADR.
+   *Closed 2026-12-30 (item 24, Decisions 62 to 64).* The MCP tool asks the
+   usage first and refuses a connection in use. The Connections page shows
+   who uses a connection before a delete and before a rename, and the person
+   decides. The route still deletes without asking, by decision.
 
 ## Decision
 
@@ -682,6 +686,45 @@ no network call. The points below say how.
     walks `subflows`), so that connection is compared with the
     authorisation record. The worker is not changed.
 
+### The delete of a connection in use (details of 2026-12-30, item 24)
+
+62. **Each caller a model uses asks before it deletes.** The assistant and
+    the agents ask through the tool layer (item 15). The MCP tool
+    `delete_connection` reads `GET /connections/{name}/usage` first. One
+    answer lets the delete through: the usage of that very connection, with
+    an empty `scenarios` list and `total` 0. A connection in use is refused
+    with the count and up to five scenario names. An error, a 404, another
+    shape or the usage of another name is refused too: the tool fails
+    closed. A refusal is a failed tool call that says "nothing was deleted".
+    The tool takes the name and no argument that skips the question. The
+    name is quoted as one path segment in both calls: unquoted, `sw?x` read
+    the usage of `sw` and deleted `sw`. A delete answers `{deleted: name}`.
+    The MCP server stays free of `payprobe_common` (its image ships
+    `mcp_server` only), so the wording of the refusal is written twice; the
+    rule is not, it is the registry's index in both.
+63. **The route asks nothing.** `DELETE /connections/{name}` answers 204
+    for a connection in use, as before. The assistant's journal reverts a
+    created connection through it (`restore_one`, invariant 2): a route
+    that refused a connection in use could not take back a connection the
+    assistant made once a scenario picked it. A person who saw the list
+    deletes through it too. No model reaches the route but through the two
+    tools of Decision 62. A script with a token is a person's script and is
+    not asked. Two tests pin it: the route's 204, and the revert of a
+    create while a scenario picks the connection.
+64. **A person is told, then decides.** The Connections page reads the
+    usage before it asks. The confirmation gives the count, up to five
+    scenarios with how each reaches the connection (a step picks it, through
+    a group, as the default of its type) and what follows; the button reads
+    "Delete anyway". With no scenario it says so. When the usage cannot be
+    read it says that it was not checked, never "unused", and the button
+    reads "Delete without the check". **A rename is a delete of the old
+    name**: the page writes the new name and deletes the old one, and the
+    registry repoints nothing. Before a rename the page asks in the same
+    way when a step picks the old name or a group lists it. A scenario that
+    reaches the connection only as the default of its type is not asked
+    about: the renamed record carries the default flag. Delete acts on the
+    stored name, not on a name typed into the form and not saved.
+
 ### Decisions taken for the owner
 
 | # | Taken | The other way |
@@ -715,6 +758,11 @@ no network call. The points below say how.
 | T27 | The write applies the rule to the registry as it is then (Decision 54) | A precondition: the write names the reviewed state and is refused when the registry changed |
 | T28 | Sub-scenarios are wired behind a setting that is off by default (Decision 60) | On by default with `0` as the way back, as the three older flags are today |
 | T29 | With the setting off the load refusals read a scenario's own steps only, as before (Decision 61, item 44) | They read sub-scenario steps always: a load run that starts today could be refused |
+| T30 | `DELETE /connections/{name}` asks no usage; the callers ask (Decision 63) | The route answers 409 for a connection in use unless a `force` parameter is sent, which the revert and the page would send |
+| T31 | The MCP tool has no argument that skips the question (Decision 62) | A `force` argument on the tool |
+| T32 | No setting for the MCP refusal: the way back is a revert of the commit, as for the assistant's guard (item 15) | A flag, off by default |
+| T33 | A person may delete or rename a connection in use after seeing who uses it (Decision 64) | The page refuses, as the tools do |
+| T34 | A rename that leaves picks behind is asked about, not repointed (Decision 64) | The registry repoints steps and groups when a connection is renamed |
 
 ## Options considered
 
@@ -915,6 +963,28 @@ sends it as a path with the method guessed from the payload.
   moves where existing steps dial on the day of the upgrade, with no way
   back short of the previous image. Change control refuses that.
 
+### Options for item 24 (details of 2026-12-30)
+
+- **Option AE: each caller asks before the route; the route stays
+  (chosen).** Pro: the journal revert needs no way around a guard; no
+  change for a REST caller; a registry older than the MCP server answers
+  the usage read with 404 and the tool refuses. Con: three callers ask (the
+  tool layer, the MCP tool, the page); two calls with a gap between them,
+  so a scenario saved between the read and the delete is not seen; a script
+  with a token is not asked.
+- **Option AF: the route answers 409 for a connection in use unless
+  `force=true`.** Pro: one place, read and delete under one lock. Con: the
+  revert and the page must send `force`, so every caller that matters
+  carries the way around; a 409 for every REST caller on the day of the
+  upgrade.
+- **Option AG: an opt-in guard on the route (`if_unused=true`), sent by the
+  MCP tool.** Pro: one place and no change for other callers. Con: a
+  registry older than the MCP server ignores the unknown parameter and
+  deletes. It fails open where the usage read fails closed.
+- **Option AH: take `delete_connection` out of the MCP registry.** Pro:
+  nothing to guard. Con: it removes the delete of an unused connection,
+  which is harmless, and the assistant's tool stays anyway.
+
 ## Trade-off analysis
 
 | | A tags | B label | C record (chosen) | D stored lists | E project | F endpoints | G external |
@@ -939,8 +1009,8 @@ sends it as a path with the method guessed from the payload.
   run can include the services that call it.
 - The sign-off names the build it judged.
 - The connection delete guard can use the index instead of a text search
-  (defect 2). Built in phase 2 for the assistant tool layer; see defect 4
-  for the two paths it does not cover.
+  (defect 2). Built in phase 2 for the assistant tool layer, and on
+  2026-12-30 for the MCP tool and the Connections page (Decisions 62 to 64).
 
 **Harder**
 
@@ -1375,7 +1445,7 @@ and a run against a live stack.
     - A bare step whose `target` spells a connection's name is not a use;
       the text search counted it. Pinned by a test.
     - The guard is the tool layer's (invariant 6). Defect 4 records what it
-      does not cover.
+      did not cover; item 24 closed it on 2026-12-30.
 
 ### Phase 3: the collection (L)
 
@@ -1839,6 +1909,15 @@ export 3 ms. Not done: the owner's click-through on the running stack.
     Then `0` stays as the way back, as for the three older flags, and the
     "forecast only" wording for `via call` goes.
 
+46. [ ] Quote path arguments in the MCP tools. About 140 URLs in
+    `mcp_server/tools.py` take an id or a name unquoted, so `?` or `#` in an
+    argument cuts the path and the call reads or writes another record.
+    `delete_connection` and a few others quote already. (S)
+47. [ ] Decide whether the usage of a connection names what is not a
+    scenario: the participant groups that list it, the participant flows
+    whose trigger names it, the networks built from those, the connections
+    that inherit from it (`extends`). Today the three callers of Decisions
+    62 and 64 ask about scenarios only. (M)
 23. [x] Wire the steps of `call` sub-scenarios (defect 3): the four
     `_attach_*` passes walk `subflows` too. It changes where existing
     sub-scenario steps dial, so it needs the owner's decision and a flag
@@ -1885,8 +1964,36 @@ export 3 ms. Not done: the owner's click-through on the running stack.
       dials and the connection it would dial.
     - The index's `via call` is delivered by a run when the setting is on.
       It stays a forecast only while it is off, and the page says both.
-24. [ ] Decide the delete of a connection in use outside the assistant
-    (defect 4). Recommended: the MCP tool `delete_connection` asks
-    `/connections/{name}/usage` first and refuses, and the portal's delete
-    confirmation shows the count; the route stays as it is, because the
-    assistant's journal revert deletes through it.
+24. [x] The delete of a connection in use outside the assistant (defect 4,
+    Decisions 62 to 64). Built 2026-12-30 on the branch
+    `fix/adr-0022-connection-delete-guard`: the MCP tool `delete_connection`
+    asks `/connections/{name}/usage` first and refuses
+    (`mcp_server/tools.py`, `mcp-server/tests/test_delete_connection_guard.py`);
+    the Connections page shows who uses a connection before a delete and a
+    rename (`connections/connection-usage.model.ts`, the shared confirm
+    dialog lists lines); the route stays as it is, pinned by
+    `test_the_delete_route_asks_no_usage_by_decision` and
+    `test_reverting_a_created_connection_deletes_it_while_a_scenario_picks_it`.
+    *Found while implementing:*
+    - The MCP tool put the name into the URL unquoted. `delete_connection`
+      with `sw?x` deleted `sw`. This tool quotes the name now; the other
+      tools of `mcp_server/tools.py` do not (item 46).
+    - The portal renames by writing the new name and deleting the old one.
+      Nothing repointed or warned: steps that picked the old name failed at
+      the next run with `Unknown adapter`. The page asks first now
+      (Decision 64). A rename through the API is two calls and is not asked.
+    - The page's Delete button sent the name typed into the form (read in
+      the code of `remove`, not reproduced on `main`). An unsaved new name
+      asked for a record that does not exist; a name that matched another
+      stored connection would have deleted that one, after a confirmation
+      that named it. The button acts on the stored name now.
+    - The usage of an unknown connection is a 404, not an empty list, so a
+      mistyped name is refused and never read as "unused". A test holds it.
+    - The usage lists scenarios. A participant group that lists the
+      connection, a participant flow whose trigger names it and a
+      connection that inherits from it (`extends`) are not in the answer
+      (item 47). The page says "No scenario uses it".
+    - No other code deletes a connection: `ConnectionStore.delete` is called
+      by the route and by the tool layer's backend, `ConnectionStore.rename`
+      by nothing, and the portal sends the DELETE from the two places that
+      ask now.

@@ -188,6 +188,33 @@ An outbound connection is an **interface**: PayProbe calls the service. An
 inbound connection is a **stand-in**: PayProbe listens in place of the
 service.
 
+## Delete or rename a connection that scenarios use
+
+The registry knows which scenarios reach a connection
+(`GET /connections/{name}/usage`): a step picks it, a step picks a group it
+is a member of, or it is the default of a step's type.
+
+| Who deletes | What happens |
+|---|---|
+| The assistant, an agent | Refused while a scenario reaches the connection, and when the registry cannot answer |
+| The MCP tool `delete_connection` | The same refusal. The tool has no argument that skips the question |
+| A person, on the Connections page | The confirmation shows the count and up to five scenarios with how each reaches the connection. The person decides: "Delete anyway" |
+| `DELETE /connections/{name}` called directly | Deleted. The route asks nothing |
+
+After the delete the steps no longer reach the connection. A step that
+picks it fails at the next run with `Unknown adapter '<name>'` until it is
+repointed.
+
+The page asks before a **rename** too. A rename writes the new name and
+deletes the old one, and nothing is repointed: a step that picks the old
+name and a group that lists it keep the old name. A scenario that reaches
+the connection only as the default of its type is not asked about, because
+the renamed record carries the default flag.
+
+When the page cannot read the usage it says that it was not checked and the
+button reads "Delete without the check" or "Rename without the check". It
+never shows "No scenario uses it" for a question that was not answered.
+
 ## How "covers" is worked out
 
 A scenario covers a service when one of its action steps reaches a connection
@@ -674,7 +701,7 @@ show, without chips, with the reason and a "Try again".
 | `DELETE /services/{name}/builds/{environment}` | 204. 404 when the service or the build is not there |
 | `GET /connections?service=<name>` | The connections of one service; `none` gives the ones with no service |
 | `PUT /connections/{name}` with `service` | 400 when the name is not registered, 422 when it is not a valid name |
-| `GET /connections/{name}/usage` | `{connection, scenarios, total}`: the scenarios with a step that reaches the connection. Each is `{id, name, how}`; `how` lists `pick`, `group`, `default`. 404 when unknown |
+| `GET /connections/{name}/usage` | `{connection, scenarios, total}`: the scenarios with a step that reaches the connection. Each is `{id, name, how}`; `how` lists `pick`, `group`, `default`. 404 when unknown, never an empty list. The assistant tool, the MCP tool `delete_connection` and the Connections page read it before a delete |
 | `GET /connections/{name}/actions` | `{connection, type, mode, service, actions}`: what a request on this connection can pick. Each action is `{target, name, label, source, group, payload_hint, params, response_fields}`; `source` is `connection` for the connection's own named actions and queries, `catalog` for the step catalog. An own action that the contract describes also carries `operation`, `summary` and `sample`. Names and shapes only, no configuration value. An empty list for a type with no catalog target. 404 when unknown |
 | `PUT /connections/{name}/contract` | The body is the OpenAPI 3 document, JSON or YAML; `?file_name=` is kept for display. 200 with the contract view plus `changes` (`added`, `removed`, `changed`, 100 ids each at most, and the whole counts). 404, 400, 413 as in the table above |
 | `GET /connections/{name}/contract` | `{connection, kind, title, version, openapi, file_name, sha256, size, uploaded_at, uploaded_by, server_paths, operation_count, covered, with_request, operations, unmatched_actions}`. An operation is `{id, name, method, path, summary, tag, deprecated, params, body, payload, responses, issue, offered, state, action, requests, scenarios}`; `state` is `request`, `scenario` or `none`. `lost_actions` lists the action names that steps use and the connection does not hold: `{name, sends, steps, requests, operation}`. 404 when the connection has no contract |
@@ -719,6 +746,13 @@ first. It refuses while a scenario reaches the connection: by a step that
 picks it, through a group it is a member of, or as the default of a step's
 type. It also refuses when the registry cannot answer. A bare step whose
 `target` merely spells the connection's name is not a use.
+
+The MCP tool `delete_connection` asks the same route and refuses in the
+same cases. Only one answer lets it delete: the usage of that very
+connection with an empty list. A 404, an error or any other answer is a
+failed tool call that says "nothing was deleted". The name is quoted as one
+path segment, so `sw?x` asks about `sw?x` and not about `sw`. A delete
+answers `{deleted: name}`.
 
 An interface in `GET /services/{name}` shows the address (`host:port`, a URL
 without user information, or a broker), the channel (subject or topic) and the
@@ -933,10 +967,21 @@ one dependency): dry run 6 ms, apply 8 ms with the one save of
   are read.
 - The Services page does not read how the orchestrator is set. Its text
   about `via call` describes both cases and points at Settings, System.
-- **The usage guard is the assistant's.** `DELETE /connections/{name}` and
-  the MCP tool `delete_connection` do not ask for the usage: a person in the
-  portal and a model on MCP can delete a connection that scenarios use. Open
-  as ADR-0022 item 24.
+- **`DELETE /connections/{name}` asks no usage**, by decision (ADR-0022
+  Decision 63): the assistant's journal revert deletes through it. The
+  assistant tool, the MCP tool and the Connections page ask before they call
+  it. A script that calls the route with a token is not asked.
+- The question and the delete are two calls. A scenario saved between them
+  is not seen.
+- The usage lists scenarios only. A participant group that lists the
+  connection, a participant flow whose trigger names it and a connection
+  that inherits from it (`extends`) are not in the answer (ADR-0022
+  item 47).
+- A rename through the API (`PUT` the new name, `DELETE` the old one)
+  repoints nothing and is not asked about. Only the Connections page asks.
+- Most MCP tools put an id or a name into the URL unquoted, so `?` or `#`
+  in an argument cuts the path (ADR-0022 item 46). `delete_connection`
+  quotes its name.
 - A board row is keyed by names. A service deleted and registered again
   under the same name shows the rows of its predecessor. A row for a deleted
   or renamed environment stays; nothing removes it.
