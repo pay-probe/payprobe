@@ -367,6 +367,14 @@ import { SERVICES_STYLES } from "./services.styles";
               A service is <strong>not deleted</strong> while a connection names
               it or another service depends on it. Nothing is cascaded.
             </li>
+            <li>
+              <strong>Deleting or renaming a connection</strong> (Configure,
+              Connections) first shows which scenarios use it and how. You
+              decide: after "Delete anyway" a step that picks the connection
+              fails until it is repointed. A rename repoints nothing, so the
+              steps and groups that name the old name keep it. The assistant,
+              the agents and the MCP tool refuse to delete a connection in use.
+            </li>
           </ul>
         </div>
       </div>

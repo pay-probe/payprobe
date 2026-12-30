@@ -24,7 +24,14 @@ import { UiService } from "./ui.service";
       <div class="confirm-backdrop" (click)="ui.resolveConfirm(false)"></div>
       <div class="confirm" role="dialog" aria-modal="true">
         <h3>{{ req.title }}</h3>
-        <p>{{ req.message }}</p>
+        <p [class.confirm__lead]="req.details.length">{{ req.message }}</p>
+        @if (req.details.length) {
+          <ul class="confirm__details">
+            @for (line of req.details; track $index) {
+              <li>{{ line }}</li>
+            }
+          </ul>
+        }
         <div class="confirm__actions">
           <button class="btn" (click)="ui.resolveConfirm(false)">Cancel</button>
           <button
@@ -103,6 +110,27 @@ import { UiService } from "./ui.service";
         font-size: var(--text-sm);
         color: var(--text-secondary);
         white-space: pre-line;
+      }
+
+      .confirm p.confirm__lead {
+        margin-bottom: var(--space-3);
+      }
+
+      .confirm__details {
+        margin: 0 0 var(--space-5);
+        padding: var(--space-2) var(--space-3) var(--space-2) var(--space-5);
+        max-height: 180px;
+        overflow-y: auto;
+        border: 1px solid var(--border);
+        border-radius: var(--radius-md);
+        background: var(--bg-subtle);
+        font-size: var(--text-sm);
+        color: var(--text-primary);
+        overflow-wrap: anywhere;
+      }
+
+      .confirm__details li + li {
+        margin-top: var(--space-1);
       }
 
       .confirm__actions {
