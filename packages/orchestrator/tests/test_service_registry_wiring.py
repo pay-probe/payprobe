@@ -141,6 +141,40 @@ async def test_the_run_and_the_index_name_the_same_connections_for_every_step(re
         assert ran == indexed == expected[step["id"]], (step["id"], ran, indexed)
 
 
+async def test_with_sub_scenarios_wired_the_two_agree_on_the_steps_of_a_sub_scenario_too(
+    registry, monkeypatch,
+):
+    """The index reads a ``call`` node as what its sub-scenario's steps reach
+    (``via: "call"``). With ``PAYPROBE_WIRE_SUB_SCENARIOS`` on the run wires
+    those steps by the same rule, so the forecast holds (ADR-0022 item 23)."""
+    monkeypatch.setattr(m, "_WIRE_SUB_SCENARIOS", True)
+    sub = copy.deepcopy(SCENARIOS[0])
+    parent = {"id": "parent", "name": "calls it", "subflows": {sub["id"]: sub}, "steps": [
+        {"id": "go", "kind": "call", "target": "", "config": {"scenario_id": sub["id"]}}]}
+    env = {"mode": "real", "adapters": {}}
+    await m._attach_connections(env, [parent], "uat")
+    await m._attach_groups(env, [parent])
+
+    names = set(registry)
+    original = {s["id"]: s for s in SCENARIOS[0]["steps"]}
+    reached = set()
+    for step in sub["steps"]:
+        ran = _reached_by_the_run(step, env, names)
+        indexed = sorted(resolution.step_connections(original[step["id"]], registry, _groups_index()))
+        assert ran == indexed, (step["id"], ran, indexed)
+        reached |= set(ran)
+    assert reached == {"sw_backup", "sw_auth", "hsm_cmd", "iss_a", "iss_b", "iss_off"}
+
+    # off, none of it: the sub-scenario is run as it is stored
+    monkeypatch.setattr(m, "_WIRE_SUB_SCENARIOS", False)
+    sub = copy.deepcopy(SCENARIOS[0])
+    parent["subflows"] = {sub["id"]: sub}
+    env = {"mode": "real", "adapters": {}}
+    await m._attach_connections(env, [parent], "uat")
+    await m._attach_groups(env, [parent])
+    assert sub == SCENARIOS[0] and env["adapters"] == {}
+
+
 async def test_with_default_resolution_off_the_index_can_be_told_so(registry, monkeypatch):
     """The index assumes the default flag. A caller that knows the flag is off
     (the orchestrator, for the run stamp of phase 2) passes it."""

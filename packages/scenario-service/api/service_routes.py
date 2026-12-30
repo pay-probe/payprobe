@@ -189,7 +189,8 @@ class ImpactScenario(BaseModel):
     #: The services of the impact set this scenario covers.
     services: list[str]
     #: ``direct`` when a step of the scenario reaches one of them, ``call``
-    #: when only a sub-scenario does (a forecast only, item 23).
+    #: when only a sub-scenario does (delivered by a run only when the
+    #: orchestrator wires sub-scenarios, ADR-0022 item 23).
     via: str
     request: bool = False
 

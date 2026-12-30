@@ -23,10 +23,12 @@ Limits, stated where a reader would assume otherwise:
   is the orchestrator's record.
 * An ``http`` node dials the URL typed into the node. It reaches no
   connection, so it covers no service.
-* ``via: "call"`` is what the editor shows, not what a run does today. The
-  orchestrator wires a scenario's own steps only: a step inside a called
-  sub-scenario keeps its catalog target (ADR-0022, defect 3). The run's
-  stamp says what was reached.
+* ``via: "call"`` is what the editor shows. A run delivers it only when the
+  orchestrator wires sub-scenarios (``PAYPROBE_WIRE_SUB_SCENARIOS=1``, off
+  by default, ADR-0022 item 23). Off, the orchestrator wires a scenario's
+  own steps only and a step inside a called sub-scenario keeps its catalog
+  target. The index cannot see that setting. The run's stamp says what was
+  reached.
 * The cache lives in this process. The scenario side is checked against the
   database on every read (one aggregate statement), the file-backed
   registries by their in-process revision. Two scenario-service processes

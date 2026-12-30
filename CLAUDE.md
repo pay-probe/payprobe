@@ -141,7 +141,15 @@ in `docs/adr/`.
    stored on it. **How a step reaches a connection lives once**, in
    `payprobe_common/connection_resolution.py`; the orchestrator and the
    registry's coverage index both call it. Never write the rule a second
-   time. A run is stamped with the services it reached (`runs.services`,
+   time. **Which scenario documents a run build wires lives once too**, in
+   `_wired_documents` (`orchestrator/api/main.py`): the scenarios and, with
+   `PAYPROBE_WIRE_SUB_SCENARIOS=1` (default off, ADR-0022 item 23), the
+   `call` sub-scenarios under `subflows`, each document once. The four
+   `_attach_*` passes and the load refusals call it. A new pass over the
+   steps of a run calls it too and never loops over `subflows` itself: one
+   sub-scenario document is shared by the scenarios of a run, and a step
+   wired twice is read as a step of another type. Do not turn the default
+   on without the owner's word (item 45). A run is stamped with the services it reached (`runs.services`,
    read from the wired run, a column of its own so no sign-off hash moves);
    the status board `service_status` is a projection of finished runs that
    only `record_service_status` writes. **A build is declared, frozen at
@@ -334,7 +342,10 @@ in `docs/adr/`.
   sandboxes a provider pack installs) are **refused by load runs by design**
   (ADR-0009 — load-testing a provider's sandbox violates its ToS). Don't "fix"
   the 400; point the load at the provider simulator (saved-simulator `kind`
-  `stripe`/`adyen`/`paypal`). The `/diagnostics` **providers layer** reports
+  `stripe`/`adyen`/`paypal`). This refusal and the database-probe one
+  (ADR-0012) read a scenario's own steps; the steps of a `call`
+  sub-scenario are read only with `PAYPROBE_WIRE_SUB_SCENARIOS=1`
+  (ADR-0022 item 44, open). The `/diagnostics` **providers layer** reports
   each one as credential-set / token-obtainable / reachable. Provider specifics
   live in the pack's *data*, never in a per-provider adapter class — the `http`
   adapter (+ oauth2/form) and the generic `mcp` adapter cover them. See
@@ -440,8 +451,9 @@ in `docs/adr/`.
   green (orchestrator 766, scenario-service 532, mcp-server 192,
   payprobe-assistant 73, agent-hub 275, worker 1064), portal build clean and
   clicked through headless against a scratch stack, host click-through
-  owed; two findings open for David (a run does not wire the steps of
-  `call` sub-scenarios; the REST and MCP connection delete ask no usage);
+  owed; two findings open for David at that time (a run does not wire the
+  steps of `call` sub-scenarios, built behind a setting 2026-12-30; the
+  REST and MCP connection delete ask no usage);
   phase 4, contracts fill the collection (an OpenAPI 3 file per `http`
   connection in `contracts.json`, `PUT|GET|DELETE
   /connections/{name}/contract`, `POST /connections/{name}/contract/requests`,
@@ -473,9 +485,17 @@ in `docs/adr/`.
   Services page) built 2026-12-29, merged the same day (PR #36),
   backend green (scenario-service 638, mcp-server 201; no other backend
   package changed), portal build clean and clicked through headless
-  against a scratch registry, host click-through owed; open: item 21
-  (other contract kinds), item 43 (membership by file), findings 23
-  and 24; statuses in the files are kept truthful.
+  against a scratch registry, host click-through owed; item 23 (a run
+  wires the steps of `call` sub-scenarios: `PAYPROBE_WIRE_SUB_SCENARIOS`,
+  default off, `_wired_documents`, the load refusals on the wired
+  documents, a WARNING that names what the setting would change,
+  `sub_scenarios_wired` on `GET /system` and the System panel) built
+  2026-12-30, merged the same day (PR #37), orchestrator + report
+  875, checked on a scratch registry and orchestrator with two loopback
+  listeners, off and on; open: item 21 (other contract kinds), item 43
+  (membership by file), item 44 (the load refusals with the setting off),
+  item 45 (the default of the setting, the owner's run first), finding 24;
+  statuses in the files are kept truthful.
 - `.claude/skills/payprobe-run-and-operate`, `payprobe-config-and-flags` and
   `payprobe-agents` — operator-grade API/env-flag/agent reference, kept current.
 - `docs/history/` — finished build specs, plans and working notes (accurate at

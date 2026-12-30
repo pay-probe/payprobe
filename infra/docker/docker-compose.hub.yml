@@ -179,6 +179,10 @@ services:
       # file. Unset, it lives in memory and is lost with the container.
       PAYPROBE_SECURITY_MODULE: ${PAYPROBE_SECURITY_MODULE:-0}
       SECURITY_DB: /data/security.db
+      # A run wires the steps of `call` sub-scenarios to the connection they
+      # pick only when this is 1 (ADR-0022 item 23). Off by default: it changes
+      # where the steps of existing sub-scenarios dial.
+      PAYPROBE_WIRE_SUB_SCENARIOS: ${PAYPROBE_WIRE_SUB_SCENARIOS:-0}
       SCENARIO_API_URL: http://scenario-service:8000
       AUTH_API_URL: http://auth-service:8300
       MCP_API_URL: http://mcp-server:8200

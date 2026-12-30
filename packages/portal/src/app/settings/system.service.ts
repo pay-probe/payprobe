@@ -19,6 +19,8 @@ export interface SystemInfo {
     run_store_durable: boolean;
     run_control: string;
     tracing_configured: boolean;
+    /** ADR-0022 item 23. Absent on an orchestrator from before 2026-12-30. */
+    sub_scenarios_wired?: boolean;
   };
   observability: Record<string, string>;
 }

@@ -747,8 +747,13 @@ and need the same auth as the other `/formats` calls.
 - "No chip for my run": the run must name an environment
   (`environment_name`, no inline `environment`), reach a connection of the
   service, and be none of cancelled, debug, security, load. A service
-  covered only `via call` often gets no row: a run does not wire
-  sub-scenario steps to the connection they pick (ADR-0022 item 23).
+  covered only `via call` gets no row while `PAYPROBE_WIRE_SUB_SCENARIOS`
+  is off (the default): the run then does not wire sub-scenario steps to
+  the connection they pick. The orchestrator log names those steps in one
+  WARNING ("step(s) of call sub-scenarios keep their catalog target").
+  Set the variable to `1` on the orchestrator and start it again; read
+  "Sub-scenarios: when a `call` node counts" in `docs/services.md` first,
+  because it changes where those steps dial.
 - "Chips missing on the whole page": the board comes from the orchestrator;
   the page says so under the list head. An orchestrator older than phase 2
   answers 404 there, and the page keeps Run off.

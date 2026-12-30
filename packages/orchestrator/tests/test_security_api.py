@@ -773,6 +773,35 @@ async def test_a_sub_scenario_is_checked_like_the_scenario_that_calls_it(stack, 
     assert approved.received == []
 
 
+async def test_a_connection_picked_inside_a_sub_scenario_is_held_to_the_record(
+    stack, switch, monkeypatch,
+):
+    """With sub-scenarios wired (ADR-0022 item 23) a step inside one dials the
+    connection it picked. The endpoints of a security run are read from the
+    wired documents, so that connection is compared with the record too."""
+    approved, other, (port, other_port) = switch
+    world(stack, port, {"id": "go", "kind": "call", "config": {"scenario_id": "sub"}})
+    stack.registry.connections = [{"name": "issuer", **tcp_cfg(other_port), "mode": "client"}]
+    stack.registry.scenarios["sub"] = scenario(
+        "sub", auth_step(config={"connection": "issuer"}))
+    record = await stack.approved(port)
+
+    # off: the pick is not used, the step dials the environment's own adapter
+    run_id = (await stack.start(record["id"], "sc-1")).json()["run_id"]
+    assert (await stack.finished(run_id))["status"] == "passed"
+    assert (len(sent(approved)), other.received) == (1, [])
+
+    monkeypatch.setattr(m, "_WIRE_SUB_SCENARIOS", True)
+    res = await stack.start(record["id"], "sc-1")
+    assert res.status_code == 403 and f"tcp://127.0.0.1:{other_port}" in res.json()["detail"]
+    assert (len(sent(approved)), other.received) == (1, [])  # nothing more was sent
+
+    stack.registry.connections[0]["port"] = port  # the connection is the approved target
+    run_id = (await stack.start(record["id"], "sc-1")).json()["run_id"]
+    assert (await stack.finished(run_id))["status"] == "passed"
+    assert (len(sent(approved)), other.received) == (2, [])
+
+
 async def test_an_environment_in_mock_mode_starts_nothing(stack, switch):
     _a, _o, (port, _) = switch
     world(stack, port, mode="mock")

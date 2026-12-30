@@ -98,6 +98,7 @@ Drift check:
 | `PAYPROBE_RUN_FIXTURES` | `1` (ON) | ADR-0012: `POST /runs` accepts `fixtures: {before: [ids], after: [ids]}` (saved scenarios run once around the run; a failed before-fixture BLOCKs everything, after-fixtures run in a finally and never change the verdict; outcomes under `summary.fixtures`, sign-off report and provenance, never in gates). `0` ⇒ a request naming fixtures is refused with 400 (escape hatch). Flipped ON 2026-09-25 after a real-environment run against the live registry + compose PostgreSQL. | ops | `packages/orchestrator/api/main.py:_RUN_FIXTURES`, `_resolve_run_fixtures` |
 | `PAYPROBE_ISO8583_FORMAT_ENCODING` | `1` (ON) | ADR-0011: a simulator bound to a Message Format also takes the format's wire `encoding` profile (ascii / binary / axis dict), a legacy `framing.encoding` is folded away, and a format whose encoding disagrees with the config's own is a 400. `0`/`false`/`no` = pre-ADR posture (only DE table + presence bind; disagreement logged). Flipped ON 2026-09-24 after a real-environment run — reversibility escape hatch, not an experiment. | ops | `packages/orchestrator/api/main.py:_ISO8583_FORMAT_ENCODING`, `_apply_format_encoding` |
 | `PAYPROBE_DEFAULT_CONNECTION_RESOLUTION` | `1` (ON) | Action steps naming no connection resolve to the default connection for their adapter type (docs/history/DEFAULT-CONNECTION-MODEL-SPEC.md); graceful fallback to env inline adapter when no default exists. `0`/`false`/`no` disables entirely. | ops | `packages/orchestrator/api/main.py:_DEFAULT_CONNECTION_RESOLUTION` (~line 514) |
+| `PAYPROBE_WIRE_SUB_SCENARIOS` | `0` (OFF) | ADR-0022 item 23: a run wires the steps of `call` sub-scenarios like a scenario's own steps (the connection or group a step picked, the default of its type, a pinned environment, a message format), counts them in the service stamp, and the load refusals for provider connections and database probes judge them. `1`/`true`/`yes` turns it on. Off: a step inside a sub-scenario keeps its catalog target and dials the environment's adapter of that name; the orchestrator logs one WARNING per distinct finding naming the steps that would change. Off by default because it moves where existing sub-scenario steps dial; turning the default on is ADR-0022 item 45 and needs the owner's run first. State is on `GET /system` (`runtime.sub_scenarios_wired`) and the System panel. Passed by the four compose files. | ops | `packages/orchestrator/api/main.py:_WIRE_SUB_SCENARIOS`, `_wired_documents` |
 | `DISABLE_SCHEDULER` | unset (scheduler ON) | `1` ⇒ don't start the background schedule loop. Used by virtually every orchestrator test; also an ops kill switch. | test/ops | `packages/orchestrator/api/main.py:_start_scheduler` (~line 1868) |
 | `DISABLE_SIMULATOR_AUTOSTART` | unset (autostart ON) | `1` ⇒ skip auto-starting saved simulators flagged `enabled` on boot. | test/ops | `packages/orchestrator/api/main.py:_autostart_simulators` (~line 3810) |
 | `DISABLE_PARTICIPANT_AUTOSTART` | unset (autostart ON) | `1` ⇒ skip restoring persisted participant listeners + topology runs on boot. | test/ops | `packages/orchestrator/api/main.py:_autostart_runtime` (~line 3852) |
@@ -420,6 +421,11 @@ Drift check:
   `PAYPROBE_CONNECTION_OVERRIDE_WINS`, `PAYPROBE_DEFAULT_CONNECTION_RESOLUTION`
   — both migrations are complete; the flags exist to honor the reversibility
   non-negotiable. Do not remove them without change control.
+- **Behaviour change waiting for its flip (default OFF):**
+  `PAYPROBE_WIRE_SUB_SCENARIOS` (ADR-0022 item 23, 2026-12-30). On, the
+  steps of `call` sub-scenarios dial the connection they picked. The
+  default turns only on the owner's word, after a run in his environment
+  (ADR-0022 item 45).
 - **Dev-only, never in prod:** `PAYPROBE_ALLOW_UNAUTH_CODE`,
   `PAYPROBE_ENV=dev` (opens the auth gate), `MCP_DNS_REBIND_PROTECTION=0`,
   compose defaults `AUTH_JWT_SECRET=dev-insecure-change-me` and

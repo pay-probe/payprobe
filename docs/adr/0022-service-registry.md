@@ -1,6 +1,6 @@
 # ADR-0022: A service registry: the systems under test, their interfaces and their coverage
 
-**Status:** Accepted (2026-12-27, on the owner's "start phase 1"). Phase 1 was built the same day and merged as PR #30. Phase 2 (runs and status) was built the same day and merged as PR #32 (57de997); its host click-through and a run against a live stack are owed. **Revised 2026-12-27** on the owner's word that the registry "is like a Postman with collections of methods call" and his choice "calls first": Decisions 24 to 31 make a service a collection of requests, and the remaining phases are reordered (the collection, then contracts as an import into it, then dependencies and builds, then bulk registration). Decisions 1 to 23 and action items 1 to 24 keep their numbers. Phase 3 (the collection) was built the same day and merged on 2026-12-28 as PR #33; its host click-through is owed. Phase 4 (contracts fill the collection) had its details decided on 2026-12-28 (Decisions 32 to 41) and items 19 and 20 were built the same day and merged as PR #34; its host click-through is owed; item 21 (the other contract kinds) is open. Phase 5 (dependencies, builds and provenance) had its details decided on 2026-12-28 (Decisions 42 to 50, with the New service wizard the owner asked for that day) and items 16 to 18 and 34 to 38 were built the same day and merged as PR #35; its host click-through is owed. Phase 6 (bulk registration) had its details decided on 2026-12-29 (Decisions 51 to 58) and items 22 and 39 to 42 were built the same day and merged as PR #36; its host click-through is owed; item 43 (membership by file) is open. The owner asked for a decision ("how to manage the services, I am thinking like a registry"); the decisions of table T1 to T7 were taken for him and stay his to overrule, point by point.
+**Status:** Accepted (2026-12-27, on the owner's "start phase 1"). Phase 1 was built the same day and merged as PR #30. Phase 2 (runs and status) was built the same day and merged as PR #32 (57de997); its host click-through and a run against a live stack are owed. **Revised 2026-12-27** on the owner's word that the registry "is like a Postman with collections of methods call" and his choice "calls first": Decisions 24 to 31 make a service a collection of requests, and the remaining phases are reordered (the collection, then contracts as an import into it, then dependencies and builds, then bulk registration). Decisions 1 to 23 and action items 1 to 24 keep their numbers. Phase 3 (the collection) was built the same day and merged on 2026-12-28 as PR #33; its host click-through is owed. Phase 4 (contracts fill the collection) had its details decided on 2026-12-28 (Decisions 32 to 41) and items 19 and 20 were built the same day and merged as PR #34; its host click-through is owed; item 21 (the other contract kinds) is open. Phase 5 (dependencies, builds and provenance) had its details decided on 2026-12-28 (Decisions 42 to 50, with the New service wizard the owner asked for that day) and items 16 to 18 and 34 to 38 were built the same day and merged as PR #35; its host click-through is owed. Phase 6 (bulk registration) had its details decided on 2026-12-29 (Decisions 51 to 58) and items 22 and 39 to 42 were built the same day and merged as PR #36; its host click-through is owed; item 43 (membership by file) is open. Item 23 (a run wires the steps of `call` sub-scenarios, Decisions 59 to 61) was built 2026-12-30 on the owner's "fix the call sub-scenarios finding" and merged as PR #37, behind `PAYPROBE_WIRE_SUB_SCENARIOS`, which is off by default; turning the default on (item 45) waits for a run in his environment. The owner asked for a decision ("how to manage the services, I am thinking like a registry"); the decisions of table T1 to T7 were taken for him and stay his to overrule, point by point.
 **Date:** 2026-12-27
 **Deciders:** David (platform owner)
 
@@ -81,6 +81,10 @@ It does not know that they exist as systems. Read on 2026-12-27 at
    Proven by `test_a_step_inside_a_called_sub_scenario_is_not_wired_so_it_is_not_stamped` in
    `orchestrator/tests/test_service_runs.py`. The index marks such coverage
    `via call`, so it forecasts coverage a run does not deliver. Open: item 23.
+   *Closed behind a setting 2026-12-30 (item 23, Decisions 59 to 61).* With
+   `PAYPROBE_WIRE_SUB_SCENARIOS=1` the four passes wire the steps of a
+   sub-scenario too. The setting is off by default, so the lines above still
+   describe an installation that has not set it.
 4. *Found in phase 2.* **The usage guard covers the assistant tool layer
    only.** `DELETE /connections/{name}` answers 204 for a connection that
    scenarios use, and the MCP tool `delete_connection` calls that route
@@ -630,6 +634,54 @@ no network call. The points below say how.
     route: one call writes up to 500 records with no journal entry
     (`mcp-server/tests/test_no_contract_tool.py` gains the check).
 
+### Sub-scenarios are wired (details of 2026-12-30, item 23)
+
+59. **One answer to "which documents does a run build wire".**
+    `_wired_documents` in `orchestrator/api/main.py` gives the scenarios of
+    the run and, with the setting on, the sub-scenarios under their
+    `subflows`. The four passes (`_attach_connections`, `_attach_groups`,
+    `_attach_step_environments`, `_attach_message_formats`) call it, so a
+    step inside a sub-scenario is wired by the rule of Decision 10 and by no
+    second one. It reads one level of the map: `_attach_subflows` fills that
+    level transitively and the worker reads no other (`batch_targets`,
+    `_run_call_node`). One sub-scenario document hangs under every scenario
+    of the run that reaches it, so the function gives each document once. A
+    step wired twice would have the connection it was pointed at read as its
+    catalog target, and a bare `http` step would end on the ISO 8583 default.
+60. **A setting, off by default.** `PAYPROBE_WIRE_SUB_SCENARIOS` (`1`,
+    `true` or `yes`), read by the orchestrator at start; the compose files
+    pass it with the default `0`. Off, a run is built as before, byte for
+    byte. On, a step inside a sub-scenario:
+    - dials the connection or the group it picked, and no longer the
+      environment's adapter named by its `target`;
+    - with no pick, dials the default connection of its type;
+    - pinned to another environment, takes that environment's values;
+    - naming a message format, packs with it, and the format's wire
+      encoding binds the adapter (a format that cannot be read is a 404, two
+      encodings on one adapter a 400, as for a scenario's own steps);
+    - is health-checked in phase 1 at the host it now dials. A host that
+      is down does not mark the calling scenario BLOCKED, because blocking
+      reads a scenario's own steps (`scenario_targets`): the scenario runs,
+      its `call` step fails and the run is failed, as before the setting;
+    - fails with `Unknown adapter` when its pick names nothing. No run read
+      these picks before, so one can name a connection deleted since;
+    - is counted by the stamp, so the board gets a row and a new sign-off
+      lists the service in `provenance.services`. A run that covered one
+      service and now covers two no longer names `system_under_test`
+      (Decision 45). Stored sign-offs are not hashed again.
+    While it is off the orchestrator logs one WARNING per distinct finding:
+    the steps of sub-scenarios that keep their catalog target and the
+    connection each would dial, with a mark on a pick that names no
+    registered connection. `GET /system` reports the state as
+    `runtime.sub_scenarios_wired`, and the System panel shows it.
+61. **The refusals follow the wiring.** The load refusals for a provider
+    connection (ADR-0009) and a database probe (ADR-0012) judge the
+    documents `_wired_documents` gives, so a connection picked inside a
+    sub-scenario is refused under load like any other. The endpoints of a
+    security run are read from the wired documents already (`run_endpoints`
+    walks `subflows`), so that connection is compared with the
+    authorisation record. The worker is not changed.
+
 ### Decisions taken for the owner
 
 | # | Taken | The other way |
@@ -661,6 +713,8 @@ no network call. The points below say how.
 | T25 | Import is a wizard of three steps (Decision 58) | A dialog on the list with one upload button |
 | T26 | A replace saves the whole record: a field the file leaves out goes back to its default (Decision 56) | A merge: only the keys an entry carries change |
 | T27 | The write applies the rule to the registry as it is then (Decision 54) | A precondition: the write names the reviewed state and is refused when the registry changed |
+| T28 | Sub-scenarios are wired behind a setting that is off by default (Decision 60) | On by default with `0` as the way back, as the three older flags are today |
+| T29 | With the setting off the load refusals read a scenario's own steps only, as before (Decision 61, item 44) | They read sub-scenario steps always: a load run that starts today could be refused |
 
 ## Options considered
 
@@ -843,6 +897,24 @@ sends it as a path with the method guessed from the payload.
 - **Option Z: no export.** Pros: nothing to build. Cons: the first file
   is written from the guide by hand, and a registry cannot be copied.
 
+### Options for item 23 (details of 2026-12-30)
+
+- **Option AA: the orchestrator wires sub-scenario documents by the rule it
+  has, behind a setting (chosen).** One function says which documents; the
+  passes and the refusals read it. Pro: one rule, no worker change, off is
+  the old behaviour exactly. Con: two states to hold until the default
+  turns.
+- **Option AB: the worker resolves the pick when a nested step runs.**
+  Pro: the orchestrator's passes stay as they are. Con: the connection must
+  still be placed in the run by the orchestrator, and "which connection a
+  step reaches" gets a second home, against Decision 10.
+- **Option AC: flatten a sub-scenario into its caller at run build.** Pro:
+  every step is a scenario's own. Con: step ids, variables passed by the
+  `call` node, the call depth limit and the report all change shape.
+- **Option AD: wire always, no setting.** Pro: nothing to turn on. Con: it
+  moves where existing steps dial on the day of the upgrade, with no way
+  back short of the previous image. Change control refuses that.
+
 ## Trade-off analysis
 
 | | A tags | B label | C record (chosen) | D stored lists | E project | F endpoints | G external |
@@ -936,7 +1008,8 @@ sends it as a path with the method guessed from the payload.
 - Revisit: the view reads the connection's base `actions`. An environment
   override that carries its own `actions` is not compared.
 - Revisit: steps reached through a `call` sub-scenario are not counted as
-  covering an operation (item 23).
+  covering an operation. The contract view reads a scenario's own steps;
+  item 23 changed the run, not that view.
 - Revisit: `contracts.json` is one file, rewritten on every upload and
   delete, and held in memory. A stored contract of 2 000 operations is
   about 1 MB. When an installation holds hundreds of large contracts it
@@ -1025,6 +1098,27 @@ sends it as a path with the method guessed from the payload.
   large for the assignment panel.
 - Revisit: a role on the import, with server-side roles (assessment
   item 9).
+
+**Details of 2026-12-30 (sub-scenarios wired, item 23)**
+
+- Easier: with the setting on, a step runs against the connection the
+  editor shows, whether it sits in a scenario or in a sub-scenario. `via
+  call` is then what a run delivers, and a run by service files a result
+  for a service that is covered only through a call.
+- Easier: an operator sees what the setting would change before he sets
+  it. The WARNING names each step, the adapter it dials today and the
+  connection it would dial.
+- Harder: two behaviours exist until the default turns (item 45). Every
+  sentence about `via call` has to say which one it describes.
+- Harder: with the setting on, the wiring writes into a sub-scenario
+  document that several scenarios of the run share. A new pass over the
+  steps of a run takes its documents from `_wired_documents`; a loop of its
+  own over `subflows` wires a step twice.
+- Harder: turning it on can change a result. A sub-scenario step moves to
+  another host, a step with a stale pick fails, a format that cannot be
+  read stops the run, and a new sign-off lists more services.
+- Revisit: the default (item 45), after the owner's run.
+- Revisit: the load refusals while the setting is off (item 44).
 
 **Out of scope here:**
 
@@ -1733,12 +1827,64 @@ export 3 ms. Not done: the owner's click-through on the running stack.
     connection store, a rule for a connection that belongs to another
     service, and an answer to a failure between the two stores. The
     owner's decision; until then the assignment panel assigns.
+44. [ ] With `PAYPROBE_WIRE_SUB_SCENARIOS` off, the load refusals of
+    ADR-0009 and ADR-0012 do not read the steps of a sub-scenario. A
+    database probe or a provider adapter that the environment defines under
+    a sub-scenario step's own `target` is dialled at the target TPS and not
+    refused. It was so before item 23. Reading those steps always would
+    refuse load runs that start today, so it is the owner's decision (T29);
+    turning the setting on closes it.
+45. [ ] Turn `PAYPROBE_WIRE_SUB_SCENARIOS` on by default, after a run in
+    the owner's environment with the setting on and the WARNING lines read.
+    Then `0` stays as the way back, as for the three older flags, and the
+    "forecast only" wording for `via call` goes.
 
-23. [ ] Wire the steps of `call` sub-scenarios (defect 3): the four
+23. [x] Wire the steps of `call` sub-scenarios (defect 3): the four
     `_attach_*` passes walk `subflows` too. It changes where existing
     sub-scenario steps dial, so it needs the owner's decision and a flag
     with the default off (change control, reversibility). Until then the
     index's `via call` is a forecast only.
+    Built 2026-12-30 on the owner's "fix the call sub-scenarios finding",
+    merged as PR #37 (Decisions 59 to 61):
+    `_WIRE_SUB_SCENARIOS`, `_wired_documents` and `_note_unwired_sub_steps`
+    in `orchestrator/api/main.py`, the setting in the four compose files,
+    `sub_scenarios_wired` on `GET /system` and a row on the System panel,
+    `orchestrator/tests/test_sub_scenario_wiring.py` (27 tests) and one test
+    each in `test_service_runs.py`, `test_service_registry_wiring.py` and
+    `test_security_api.py`. Verified that day, from `packages/`:
+    orchestrator and report_service 875 passed (845 before); 17 mutation
+    checks on the new lines, all caught (one survived first and got a
+    stronger test); a scratch registry and a scratch
+    orchestrator from the branch with two ISO 8583 listeners on loopback:
+    off, the step of the sub-scenario sent to the environment's adapter, the
+    stamp was `{}` and the board empty; on, it sent to the connection it
+    picked, the stamp named the service, the board got its row, a run by
+    service ran both scenarios green, and a load run through the caller
+    sent to the picked connection. No worker file changed.
+    - *Found while implementing.* The same sub-scenario document hangs
+      under every scenario of a run. Wired once per scenario, a step lost
+      its catalog target on the second pass and a bare `http` step ended on
+      the ISO 8583 default. `_wired_documents` gives each document once;
+      `test_a_sub_scenario_shared_by_many_scenarios_is_wired_once` holds it.
+    - *Found while implementing.* The load refusals read a scenario's own
+      steps only. With sub-scenarios wired, a provider connection picked
+      inside one would have been dialled under load. They read the wired
+      documents now. The same reading is missing while the setting is off
+      (item 44).
+    - *Found while implementing.* A security run already reads its
+      endpoints from the wired documents, sub-scenarios included. With the
+      setting on, a connection picked inside a sub-scenario that is not on
+      the record refuses the start (403); a test holds it.
+    - *Found while implementing.* A pick inside a sub-scenario that names
+      nothing registered was never read. Wired, that step fails with
+      `Unknown adapter`. The WARNING marks such a pick, and a test holds
+      the outcome.
+    - *Found while implementing.* Nothing told an operator what the setting
+      would change in his own registry. While it is off, the orchestrator
+      logs one WARNING per distinct finding with the step, the adapter it
+      dials and the connection it would dial.
+    - The index's `via call` is delivered by a run when the setting is on.
+      It stays a forecast only while it is off, and the page says both.
 24. [ ] Decide the delete of a connection in use outside the assistant
     (defect 4). Recommended: the MCP tool `delete_connection` asks
     `/connections/{name}/usage` first and refuses, and the portal's delete
