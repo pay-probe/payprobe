@@ -123,6 +123,20 @@ def test_delete_connection_refused_while_the_index_names_a_scenario(backend):
     assert not any("/scenarios" in url for url in reads)  # no scan of the scenarios
 
 
+def test_the_revert_of_a_create_deletes_without_asking_the_usage(backend):
+    """ADR-0022 item 24: the registry's delete route asks no usage because
+    this revert goes through it. A scenario picked the connection after the
+    assistant made it; the revert still removes it, in one DELETE."""
+    ctx = _ctx()
+    assert dispatch(ctx, "upsert_connection", {"name": "made", "config": {"port": 1}})["ok"]
+    backend.usage["made"] = [{"id": "sc_1", "name": "Picks it", "how": ["pick"]}]
+    assert dispatch(ctx, "delete_connection", {"name": "made"})["guardrail"] is True
+    backend.seen.clear()
+    assert restore_journal(ctx.journal.dump()) == 1
+    assert "made" not in backend.connections
+    assert [m for m, url in backend.seen if "/connections/made" in url] == ["DELETE"]
+
+
 def test_delete_connection_refused_when_the_registry_cannot_say(backend, monkeypatch):
     """Fail closed: an older scenario-service without the usage route, or one
     that does not answer, leaves the connection where it is."""

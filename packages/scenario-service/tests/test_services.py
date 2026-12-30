@@ -567,6 +567,23 @@ def test_the_usage_of_a_connection_follows_the_rule_of_a_run(client):
     assert client.get("/connections/u_ghost/usage").status_code == 404
 
 
+def test_the_delete_route_asks_no_usage_by_decision(client):
+    """ADR-0022 item 24. The route deletes a connection that scenarios use:
+    the assistant's journal revert deletes through it (invariant 2), and a
+    person who confirmed the list in the portal deletes through it. The
+    question is asked before the route: by the assistant tool, by the MCP
+    tool ``delete_connection`` and by the Connections page. A guard added
+    here must keep those three callers working, so this test fails first."""
+    conn(client, "d_used", adapter="tcp", host="a.test", port=1)
+    scenario(client, "D picks it", [action("s1", connection="d_used")])
+    assert usage(client, "d_used") == {"D picks it": ["pick"]}
+    assert client.delete("/connections/d_used").status_code == 204
+    assert client.get("/connections/d_used").status_code == 404
+    # the usage of a connection that is gone is a 404, not an empty list:
+    # a caller that asks first cannot read "unused" for a name it mistyped
+    assert client.get("/connections/d_used/usage").status_code == 404
+
+
 def test_the_tool_layer_reads_the_registry_the_way_the_routes_answer(client, monkeypatch):
     """ADR-0022 Decision 22: `list_services` and `get_service`. The in-process
     backend calls the functions the routes call, so a model and the portal

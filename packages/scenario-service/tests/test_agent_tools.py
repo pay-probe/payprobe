@@ -233,6 +233,26 @@ def test_delete_connection_revert_restores():
     assert restored is not None and restored.port == 7000
 
 
+def test_reverting_a_created_connection_deletes_it_while_a_scenario_picks_it():
+    """Why ``DELETE /connections/{name}`` asks no usage (ADR-0022, item 24).
+    The revert of a journalled create deletes through the backend. If the
+    backend refused a connection in use, a connection the assistant made
+    could not be taken back once a scenario picked it, and invariant 2
+    (every assistant write is reversible from data) would not hold. The
+    guard is asked by the tool a model calls, not by the delete itself."""
+    ctx = _ctx()
+    assert dispatch(ctx, "upsert_connection",
+                    {"name": "made_by_tool", "config": {"port": 5000}})["ok"]
+    _scenario(ctx, "Picks it", [_step("s1", connection="made_by_tool")])
+    # the tool a model calls is refused ...
+    refused = dispatch(ctx, "delete_connection", {"name": "made_by_tool"})
+    assert refused["ok"] is False and refused["guardrail"] is True
+    assert ctx.stores.connections.get("made_by_tool") is not None
+    # ... and the revert of the create still takes the connection back
+    ctx.journal.revert(ctx)
+    assert ctx.stores.connections.get("made_by_tool") is None
+
+
 def test_save_table_and_revert():
     ctx = _ctx()
     out = dispatch(ctx, "save_table",
