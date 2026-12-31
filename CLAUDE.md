@@ -506,9 +506,9 @@ in `docs/adr/`.
   outside the assistant: the MCP tool `delete_connection` asks
   `/connections/{name}/usage` first and refuses, the Connections page shows
   who uses a connection before a delete and a rename, the route stays
-  unguarded for the journal revert) built 2026-12-30 on
-  `fix/adr-0022-connection-delete-guard`, mcp-server 229, scenario-service
-  640, payprobe-assistant 74, portal build clean and both dialogs seen
+  unguarded for the journal revert) built 2026-12-30, merged 2026-12-31
+  (PR #38), mcp-server 229, scenario-service 640, payprobe-assistant 74,
+  portal build clean and both dialogs seen
   headless against a scratch registry, host click-through owed; open:
   item 21 (other contract kinds), item 43 (membership by file), item 44
   (the load refusals with the setting off), item 45 (the default of the
