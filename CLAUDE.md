@@ -127,9 +127,19 @@ in `docs/adr/`.
    registry is the bouncer. "Referenced" is answered by the registry's index
    (`GET /connections/{name}/usage`, the run's own rule, ADR-0022), through
    the one backend op `connection_usage`; the handler refuses when the
-   registry cannot answer. Do not bring a text search back. The guard is the
-   tool layer's: the REST route and the MCP tool `delete_connection` do not
-   ask it (ADR-0022 item 24, open).
+   registry cannot answer. Do not bring a text search back. **The question
+   is asked before the route, never by it** (ADR-0022 item 24, Decisions 62
+   to 64): `DELETE /connections/{name}` answers 204 for a connection in use
+   because the journal revert of a created connection deletes through it
+   (invariant 2). The three callers ask: the tool-layer handler, the MCP
+   tool `delete_connection` (stdlib only, it cannot import
+   `payprobe_common`; it deletes only on the usage of that very connection
+   with an empty list, takes no argument that skips the question, and
+   quotes the name as one path segment) and the Connections page, which
+   shows who uses a connection before a delete and a rename and lets the
+   person decide. A new caller that deletes a connection for a model asks
+   the usage first and fails closed. Do not guard the route without a way
+   for the revert, and do not give a tool a `force`.
 7. **Connections have a single `port`** for both directions (`listen_port` is
    legacy, folded on read, self-heals). Direction is `mode`. Per-environment
    values come from the override matrix — the connection is the shape, the
@@ -492,9 +502,18 @@ in `docs/adr/`.
   `sub_scenarios_wired` on `GET /system` and the System panel) built
   2026-12-30, merged the same day (PR #37), orchestrator + report
   875, checked on a scratch registry and orchestrator with two loopback
-  listeners, off and on; open: item 21 (other contract kinds), item 43
-  (membership by file), item 44 (the load refusals with the setting off),
-  item 45 (the default of the setting, the owner's run first), finding 24;
+  listeners, off and on; item 24 (the delete of a connection in use
+  outside the assistant: the MCP tool `delete_connection` asks
+  `/connections/{name}/usage` first and refuses, the Connections page shows
+  who uses a connection before a delete and a rename, the route stays
+  unguarded for the journal revert) built 2026-12-30, merged 2026-12-31
+  (PR #38), mcp-server 229, scenario-service 640, payprobe-assistant 74,
+  portal build clean and both dialogs seen
+  headless against a scratch registry, host click-through owed; open:
+  item 21 (other contract kinds), item 43 (membership by file), item 44
+  (the load refusals with the setting off), item 45 (the default of the
+  setting, the owner's run first), item 46 (unquoted path arguments in the
+  MCP tools), item 47 (the usage of what is not a scenario);
   statuses in the files are kept truthful.
 - `.claude/skills/payprobe-run-and-operate`, `payprobe-config-and-flags` and
   `payprobe-agents` — operator-grade API/env-flag/agent reference, kept current.

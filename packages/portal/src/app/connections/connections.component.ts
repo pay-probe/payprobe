@@ -12,6 +12,7 @@ import {
 import { takeUntilDestroyed } from "@angular/core/rxjs-interop";
 import { FormsModule } from "@angular/forms";
 import { ActivatedRoute, RouterLink } from "@angular/router";
+import { firstValueFrom } from "rxjs";
 
 import { ThemeService } from "../shared/theme.service";
 import { UiService } from "../shared/ui.service";
@@ -60,6 +61,7 @@ import {
   ConnectionTestResult,
   ConnectionsService,
 } from "./connections.service";
+import { deleteNotice, renameNotice } from "./connection-usage.model";
 import { ConnectionTypePickerComponent } from "./wizard/type-picker.component";
 import { EnvironmentsService } from "../environments/environments.service";
 import { ScenarioApiService } from "../constructor/scenario-api.service";
@@ -1092,31 +1094,72 @@ export class ConnectionsComponent implements OnInit {
     }
     d.name = name;
     d.environmentOverrides = this.serializeOverrides();
-    this.store.save(d, this.originalName() ?? undefined).subscribe({
-      next: () => {
-        this.originalName.set(name);
-        this.dirty.set(false);
-        this.ui.toast("success", `Saved connection “${name}”`);
-      },
-      error: (err) =>
-        this.ui.toast(
-          "error",
-          this.apiError(err, "Save failed — is the service running?"),
-        ),
+    const original = this.originalName();
+    const write = () =>
+      this.store.save(d, original ?? undefined).subscribe({
+        next: () => {
+          this.originalName.set(name);
+          this.dirty.set(false);
+          this.ui.toast("success", `Saved connection “${name}”`);
+        },
+        error: (err) =>
+          this.ui.toast(
+            "error",
+            this.apiError(err, "Save failed — is the service running?"),
+          ),
+      });
+    if (original && original !== name) {
+      // A rename writes the new name and deletes the old one: the second
+      // way this page deletes a connection (ADR-0022 item 24).
+      void this.confirmRename(original, name).then((ok) => {
+        if (ok) write();
+      });
+      return;
+    }
+    write();
+  }
+
+  /** A rename does not repoint the steps and groups that name the old name.
+   *  Ask only when a scenario names it, or when that could not be read. */
+  private async confirmRename(
+    original: string,
+    name: string,
+  ): Promise<boolean> {
+    const notice = renameNotice(
+      original,
+      name,
+      await firstValueFrom(this.store.usage(original)),
+    );
+    if (!notice) return true;
+    return this.ui.confirm(notice.message, {
+      title: "Rename connection",
+      confirmLabel: notice.confirmLabel,
+      details: notice.details,
+      danger: true,
     });
   }
 
+  /** Delete after the person saw who uses the connection. The registry's
+   *  delete route asks nothing (ADR-0022 item 24: the assistant's journal
+   *  revert deletes through it), so the question is asked here. The name is
+   *  the stored one: a name typed into the form and not saved is no record. */
   async remove(i: Connection): Promise<void> {
-    const ok = await this.ui.confirm(`Delete connection “${i.name}”?`, {
+    const name = this.originalName() ?? i.name;
+    const notice = deleteNotice(
+      name,
+      await firstValueFrom(this.store.usage(name)),
+    );
+    const ok = await this.ui.confirm(notice.message, {
       title: "Delete connection",
-      confirmLabel: "Delete",
+      confirmLabel: notice.confirmLabel,
+      details: notice.details,
       danger: true,
     });
     if (!ok) return;
-    this.store.remove(i.name).subscribe({
+    this.store.remove(name).subscribe({
       next: () => {
-        if (this.originalName() === i.name) this.cancel();
-        this.ui.toast("success", `Deleted “${i.name}”`);
+        if (this.originalName() === name) this.cancel();
+        this.ui.toast("success", `Deleted “${name}”`);
       },
       error: () => this.ui.toast("error", "Delete failed."),
     });

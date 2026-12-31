@@ -192,9 +192,57 @@ def save_connection(name: str, draft: dict) -> dict:
     return _request("PUT", f"{SCENARIO_API}/connections/{name}", draft)
 
 
+#: scenarios named in a refused delete (the count says how many there are)
+_MAX_NAMED_USES = 5
+
+
+def _connection_in_use(name: str, segment: str) -> str | None:
+    """Why connection ``name`` is not deleted, or None when no scenario uses
+    it (ADR-0022, defect 4). The registry's index answers, by the rule a run
+    applies. Only one answer lets a delete through: the usage of this very
+    connection with an empty list. An error, another shape or the usage of
+    another name refuses: a guard that cannot see is not a guard that
+    passes."""
+    cannot = f"cannot check which scenarios use connection '{name}'"
+    try:
+        usage = _request("GET", f"{SCENARIO_API}/connections/{segment}/usage")
+    except Exception as exc:  # noqa: BLE001 - any failure refuses the delete
+        return f"{cannot} ({exc}); nothing was deleted"
+    uses = usage.get("scenarios") if isinstance(usage, dict) else None
+    total = usage.get("total") if isinstance(usage, dict) else None
+    if (not isinstance(uses, list) or usage.get("connection") != name
+            or type(total) is not int or total != len(uses)):
+        return (f"{cannot} (the registry did not answer with the usage of "
+                "this connection); nothing was deleted")
+    if not uses:
+        return None
+    named = ", ".join(
+        f"'{u.get('name') or u.get('id')}'"
+        + (" (as the default of its type)" if u.get("how") == ["default"] else "")
+        for u in (u if isinstance(u, dict) else {} for u in uses[:_MAX_NAMED_USES])
+    )
+    more = f" and {len(uses) - _MAX_NAMED_USES} more" if len(uses) > _MAX_NAMED_USES else ""
+    return (f"connection '{name}' is still used by {len(uses)} scenario(s): "
+            f"{named}{more}; nothing was deleted. Repoint or remove those "
+            "steps first")
+
+
 def delete_connection(name: str) -> dict:
-    """Delete a saved connection."""
-    return _request("DELETE", f"{SCENARIO_API}/connections/{name}")
+    """Delete a saved connection that no scenario uses. The tool first reads
+    ``GET /connections/{name}/usage`` and refuses while a scenario reaches the
+    connection: by a step that picks it, through a group it is a member of,
+    or as the default connection of a step's type. It also refuses when the
+    registry cannot answer. When it refuses, nothing is deleted and the error
+    names the scenarios (``get_scenario`` reads one): repoint or remove those
+    steps, then call it again. There is no option that skips the question. A
+    person deletes a connection in use on the Connections page, which shows
+    the same list before it asks. Returns ``{deleted: name}``."""
+    segment = urllib.parse.quote(name, safe="")
+    in_use = _connection_in_use(name, segment)
+    if in_use:
+        raise RuntimeError(in_use)
+    _request("DELETE", f"{SCENARIO_API}/connections/{segment}")
+    return {"deleted": name}
 
 
 def list_message_formats() -> list[dict]:

@@ -9,6 +9,8 @@ export interface Toast {
 export interface ConfirmRequest {
   title: string;
   message: string;
+  /** Lines listed under the message (what the action touches). */
+  details: string[];
   confirmLabel: string;
   danger: boolean;
   resolve: (confirmed: boolean) => void;
@@ -34,12 +36,18 @@ export class UiService {
 
   confirm(
     message: string,
-    options: { title?: string; confirmLabel?: string; danger?: boolean } = {},
+    options: {
+      title?: string;
+      confirmLabel?: string;
+      danger?: boolean;
+      details?: string[];
+    } = {},
   ): Promise<boolean> {
     return new Promise((resolve) => {
       this.confirmRequest.set({
         title: options.title ?? "Are you sure?",
         message,
+        details: options.details ?? [],
         confirmLabel: options.confirmLabel ?? "Confirm",
         danger: options.danger ?? false,
         resolve,

@@ -1,7 +1,8 @@
 import { HttpClient } from "@angular/common/http";
 import { Injectable, computed, inject, signal } from "@angular/core";
-import { Observable, map, switchMap, tap } from "rxjs";
+import { Observable, catchError, map, of, switchMap, tap } from "rxjs";
 
+import { ConnectionUsage, readUsage } from "./connection-usage.model";
 import { RuntimeConfigService } from "../shared/runtime-config.service";
 import {
   Connection,
@@ -164,6 +165,21 @@ export class ConnectionsService {
           )
         : put();
     return op.pipe(tap(() => this.reload()));
+  }
+
+  /** Which scenarios reach a connection (`GET /connections/{name}/usage`,
+   *  ADR-0022), read before a delete or a rename is confirmed. Null when the
+   *  registry did not answer with the usage of this connection: the caller
+   *  shows "could not check", never "unused". */
+  usage(name: string): Observable<ConnectionUsage | null> {
+    return this.http
+      .get<unknown>(
+        `${this.base}/connections/${encodeURIComponent(name)}/usage`,
+      )
+      .pipe(
+        map((body) => readUsage(name, body)),
+        catchError(() => of(null)),
+      );
   }
 
   remove(name: string): Observable<void> {

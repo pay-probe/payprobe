@@ -831,7 +831,11 @@ run (`POST /services/import`), the export of the registry as that file,
 the import wizard; membership by file is open; item 23 merged 2026-12-30
 (PR #37): a run wires the steps of `call`
 sub-scenarios behind `PAYPROBE_WIRE_SUB_SCENARIOS`, off by default, the
-default waits for the owner's run). The finished build specs of the major
+default waits for the owner's run; item 24 merged 2026-12-31
+(PR #38): the MCP tool `delete_connection`
+asks the usage of a connection first and refuses one in use, the Connections
+page shows who uses a connection before a delete and a rename, and the
+route itself asks nothing because the journal revert deletes through it). The finished build specs of the major
 subsystems live in `docs/history/`, in the order they landed;
 `docs/history/PROGRESS.md` and `docs/history/project-review.md` capture the
 mid-project hardening pass. The

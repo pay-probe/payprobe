@@ -30,6 +30,7 @@ The server exposes three MCP surfaces, not just tools:
 |---|---|
 | `list_step_catalog` | every target + action (with params & response fields) — **start here** |
 | `list_connections` / `list_message_formats` | saved connections / ISO formats |
+| `delete_connection` | deletes a connection no scenario uses. It reads `GET /connections/{name}/usage` first and refuses while a scenario reaches the connection, and when the registry cannot answer: a failed call that says "nothing was deleted". No argument skips the question (ADR-0022 item 24) |
 | `list_scenarios` / `get_scenario` | browse saved scenarios |
 | `assist_scenario` | draft/extend a flow from a sentence (grounded in the catalog) |
 | `validate_scenario` | structure + reference check before saving |
